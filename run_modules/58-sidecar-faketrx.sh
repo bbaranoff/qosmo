@@ -39,6 +39,14 @@ mod_sidecar_faketrx_start() {
         extra=(--trx "MODEM@${TRX_BB_IP}:${MODEM_BB_PORT}")
         mod_say "second MS (modem GPRS) : --trx ${TRX_BB_IP}:${MODEM_BB_PORT}"
     fi
+    # More MS (osmo-operator scripts/ms-flotte.sh, start.sh FLOTTE_FAKETRX=N):
+    # the FIRST MS of fake_trx is implicit (-p, MS#2); each extra one is its own
+    # --trx, trxcon + mobile started by ms-flotte.sh once the stack is up.
+    local _k
+    for _k in $(seq 1 "${FLOTTE_FAKETRX:-0}"); do
+        extra+=(--trx "FLOTTE$_k@${TRX_BB_IP}:$(( ${FLOTTE_FAKETRX_PORT0:-6900} + 10 * (_k - 1) ))")
+    done
+    [ "${FLOTTE_FAKETRX:-0}" -gt 0 ] && mod_say "MS supplementaires (flotte) : ${FLOTTE_FAKETRX} x --trx a partir de ${FLOTTE_FAKETRX_PORT0:-6900}"
     mod_say "journal  : $log"
     setsid stdbuf -oL -eL "$FAKETRX_PYTHON" "$FAKETRX_PY" \
         -b "$TRX_BIND_IP" -R "$TRX_BTS_IP" -r "$TRX_BB_IP" \

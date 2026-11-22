@@ -3978,11 +3978,64 @@ static void bsp_enreg_burst(uint8_t tn, uint32_t fn, const int16_t *iq, int n)
     g_enreg_n++;
 }
 
+/* EXPORT OF THE DSP INPUT (observability). The I/Q of every burst handed to
+ * the DSP here - after the GMSK modulation of the bits the bridge sends, i.e.
+ * what the mask-ROM really demodulates - copied as complex64 (float32 I,Q,
+ * one sample per symbol, 270.833 ksps) into a FIFO, read by the web console
+ * (osmo-egprs-web, spectrum "Entree du DSP", source dsp-in). The FIFO is opened
+ * O_RDWR|O_NONBLOCK: QEMU never blocks on it, a full FIFO (nobody reading)
+ * just drops. All-zero bursts (empty slots) are not exported.
+ * CALYPSO_BSP_IQ_FIFO=<path> (default /dev/shm/dsp_iq.fifo), =0 disables. */
+static void bsp_iq_exporter(const int16_t *iq, int n_int16)
+{
+    static int fd = -2;
+    if (fd == -2) {
+        const char *p = calypso_getenv("CALYPSO_BSP_IQ_FIFO");
+        struct stat st;
+        fd = -1;
+        if (!p || !*p) {
+            p = "/dev/shm/dsp_iq.fifo";
+        }
+        if (strcmp(p, "0") != 0) {
+            if (stat(p, &st) != 0) {
+                mkfifo(p, 0666);
+            }
+            if (stat(p, &st) == 0 && S_ISFIFO(st.st_mode)) {
+                fd = open(p, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+            }
+            BSP_LOG("IQ-EXPORT -> %s (%s)", p, fd >= 0 ? "ok" : "impossible");
+        }
+    }
+    if (fd < 0 || !iq || n_int16 < 2) {
+        return;
+    }
+    int n = n_int16 > 2 * BSP_IQ_MAX_I16 ? 2 * BSP_IQ_MAX_I16 : n_int16;
+    n &= ~1;
+    int nonzero = 0;
+    for (int i = 0; i < n; i++) {
+        if (iq[i]) {
+            nonzero = 1;
+            break;
+        }
+    }
+    if (!nonzero) {
+        return;
+    }
+    float buf[2 * BSP_IQ_MAX_I16];
+    for (int i = 0; i < n; i++) {
+        buf[i] = iq[i] / 32768.0f;
+    }
+    if (write(fd, buf, n * sizeof(float)) < 0) {
+        /* EAGAIN: FIFO full, nobody reading - dropped on purpose */
+    }
+}
+
 void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
                           const int16_t *iq, int n_int16)
 {
     bsp.bursts_seen++;
     bsp_enreg_burst(tn, fn, iq, n_int16);
+    bsp_iq_exporter(iq, n_int16);
     /* [2026-09-19] Publish the frame of the burst being handed over. The global
      * existed (c54x_internal.h) but nothing ever wrote it, so every consumer
      * read 0 — including the rhea-dma transfer trace, which could not be lined
