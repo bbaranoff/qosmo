@@ -144,6 +144,7 @@ typedef struct CalypsoTRX {
     int      tick_phase;        /* 0: frame start, 1: waiting for phase A + the ARM's l1_sync */
     bool     deux_phases;       /* set while pont_echange() must flag the TICK */
     bool     phase_a_recue;     /* DONE|PHASE_A of this frame collected */
+    bool     pont_phase_a_watch;
     bool     go_inutile;        /* single-phase DSP answered a final DONE already */
     uint64_t eoi_cible;         /* frame_eoi to reach before the TICK goes out */
     unsigned eoi_attentes, eoi_timeouts;
@@ -170,6 +171,52 @@ static CalypsoTRX *g_trx;
 static volatile uint32_t g_wall_fn;
 static volatile bool g_wall_running;
 static pthread_t g_wall_thread;
+
+static bool pont_event_wake(void)
+{
+    static int enabled = -1;
+
+    if (enabled < 0) {
+        const char *e = getenv("CALYPSO_PONT_EVENT_WAKE");
+        enabled = e && !strcmp(e, "1");
+    }
+    return enabled;
+}
+
+static void pont_watch_phase_a(CalypsoTRX *s, bool enabled);
+
+static void pont_phase_a_readable(void *opaque)
+{
+    CalypsoTRX *s = opaque;
+
+    pont_watch_phase_a(s, false);
+    if (s->tick_phase == 1 && !s->phase_a_recue && runstate_is_running()) {
+        timer_mod_anticipate_ns(s->tdma_timer,
+                                qemu_clock_get_ns(QEMU_CLOCK_REALTIME));
+    }
+}
+
+static void pont_watch_phase_a(CalypsoTRX *s, bool enabled)
+{
+    if (s->pont_fd < 0 || s->pont_phase_a_watch == enabled) {
+        return;
+    }
+    s->pont_phase_a_watch = enabled;
+    qemu_set_fd_handler(s->pont_fd, enabled ? pont_phase_a_readable : NULL,
+                        NULL, enabled ? s : NULL);
+}
+
+void calypso_trx_frame_eoi(void)
+{
+    CalypsoTRX *s = g_trx;
+
+    if (s && s->pont_fd >= 0 && s->tick_phase == 1 && s->phase_a_recue &&
+        pont_event_wake()) {
+        /* Recheck the EOI target in tdma_tick, outside the INTH write. */
+        timer_mod_anticipate_ns(s->tdma_timer,
+                                qemu_clock_get_ns(QEMU_CLOCK_REALTIME));
+    }
+}
 
 uint16_t *calypso_api_ram(void)
 {
@@ -233,14 +280,19 @@ static bool pont_send(CalypsoTRX *s, uint32_t type, uint32_t a, uint32_t b, uint
 
 static bool pont_recv(CalypsoTRX *s, CalypsoPontMsg *m, int timeout_ms)
 {
-    struct pollfd pfd = { .fd = s->pont_fd, .events = POLLIN };
-    int rc = poll(&pfd, 1, timeout_ms);
-    if (rc <= 0) {
+    if (timeout_ms) {
+        struct pollfd pfd = { .fd = s->pont_fd, .events = POLLIN };
+        if (poll(&pfd, 1, timeout_ms) <= 0) {
+            return false;
+        }
+    }
+    ssize_t n = recv(s->pont_fd, m, sizeof(*m), MSG_DONTWAIT);
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
         return false;
     }
-    ssize_t n = recv(s->pont_fd, m, sizeof(*m), 0);
     if (n != (ssize_t)sizeof(*m)) {
         fprintf(stderr, "[trx] DSP bridge: connection lost (recv=%zd)\n", n);
+        pont_watch_phase_a(s, false);
         close(s->pont_fd);
         s->pont_fd = -1;
         return false;
@@ -1078,6 +1130,7 @@ static void tdma_tick(void *opaque)
         if (!s->phase_a_recue) {
             CalypsoPontMsg m;
             if (pont_recv(s, &m, 0) && m.type == PONT_DONE) {
+                pont_watch_phase_a(s, false);
                 if (m.a & PONT_DONE_PHASE_A) {
                     s->phase_a_recue = true;
                 } else {
@@ -1180,6 +1233,7 @@ static void tdma_tick(void *opaque)
                         s->fn, s->eoi_timeouts);
             }
         }
+        pont_watch_phase_a(s, false);
         s->tick_phase = 0;
         if (!s->go_inutile) {
             pont_send(s, PONT_GO, s->fn, 0, 0);
@@ -1301,6 +1355,10 @@ static void tdma_tick(void *opaque)
         s->phase_a_recue = false;
         s->go_inutile = false;
         s->tick_phase = 1;
+        if (pont_event_wake()) {
+            pont_watch_phase_a(s, true);
+        }
+        /* Keep the retry timer for UART service and the existing timeouts. */
         timer_mod_ns(s->tdma_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + PONT_RETRY_NS);
         return;
     }

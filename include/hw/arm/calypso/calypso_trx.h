@@ -62,6 +62,8 @@
 #define ULPD_GSM_TIMER        0x28
 
 void calypso_trx_init(MemoryRegion *sysmem, qemu_irq *irqs);
+/* Wake the lockstep timer when the ARM acknowledges a frame interrupt. */
+void calypso_trx_frame_eoi(void);
 /* RESET_DSP line of the CNTL_RST register (calypso_soc.c): with an external
  * DSP, the asserted -> released edge restarts the C54x boot ROM (PONT_RESET). */
 void calypso_trx_dsp_reset_line(bool active);

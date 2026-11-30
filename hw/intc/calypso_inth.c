@@ -4,6 +4,7 @@
 #include "hw/irq.h"
 #include "hw/sysbus.h"
 #include "hw/arm/calypso/calypso_inth.h"
+#include "hw/arm/calypso/calypso_trx.h"
 
 static void calypso_inth_update(CalypsoINTHState *s)
 {
@@ -164,6 +165,7 @@ static void calypso_inth_write(void *opaque, hwaddr offset, uint64_t value,
         }
         if ((value & 1) && s->last_num == 4) {
             s->frame_eoi++;          /* l1_sync() of the firmware is over */
+            calypso_trx_frame_eoi();
         }
         calypso_inth_update(s);
         break;
