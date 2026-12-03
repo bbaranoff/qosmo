@@ -118,6 +118,9 @@ typedef struct CalypsoTRX {
     MemoryRegion tpu_iomem;
     MemoryRegion tpu_ram_iomem;
     uint16_t tpu_regs[CALYPSO_TPU_SIZE / 2];
+    bool dsp_en_a_relire;        /* DSP_EN written, not read back yet (tpu_read) */
+    bool dsp_en_du;              /* consumed before that read: owed once */
+    unsigned long dsp_en_rendus;
     uint16_t tpu_ram[CALYPSO_TPU_RAM_SIZE / 2];
     MemoryRegion tsp_iomem;
     uint16_t tsp_regs[CALYPSO_TSP_SIZE / 2];
@@ -783,14 +786,63 @@ static uint64_t tpu_read(void *o, hwaddr off, unsigned sz)
     if (off == TPU_IT_DSP_PG) {
         return s->dsp_page;
     }
+    /* [2026-12-03] DSP_EN READ BACK AT LEAST ONCE (CALYPSO_TPU_DSP_EN_RELU=1, the TI firmware).
+     * The TI layer 1 arms the DSP frame interrupt with
+     *     TPU_CTRL |= 0x10;  while (!(TPU_CTRL & 0x10));
+     * (Magnetite, RAM 0x8125da: orr/strh then ldrh / lsr #5 / bcc). On silicon the bit stays set
+     * until the frame. Here the TICK consumes it (pont_tick_b) from the timer, which may run
+     * BETWEEN the write and the first read: the loop then never ends. The ARM stays in it with
+     * its interrupts on - the frames go on, but no task runs any more (keypad dead, no SIM
+     * poll, screen frozen) and DSP_EN is never set again (the DSP gets no frame interrupt:
+     * 0 instruction per frame, d_fn frozen - the call of 22:18 lost its TCH after one second).
+     * Seen live: PC=0x8125e4 on every sample, TPU_CTRL=0x0400. So a DSP_EN consumed before the
+     * firmware read it back is shown ONCE to the next read. */
+    if (off == TPU_CTRL) {
+        uint16_t v = s->tpu_regs[TPU_CTRL / 2];
+        s->dsp_en_a_relire = false;
+        if (s->dsp_en_du) {
+            s->dsp_en_du = false;
+            v |= TPU_CTRL_DSP_EN;
+            s->dsp_en_rendus++;
+            if (s->dsp_en_rendus <= 5 || s->dsp_en_rendus % 100 == 0) {
+                fprintf(stderr, "[tpu] DSP_EN consumed by the TICK before the firmware read it back: "
+                                "shown once to this read (fn=%u, %lu times)\n", (unsigned)s->fn, s->dsp_en_rendus);
+            }
+        }
+        return v;
+    }
     return (off / 2 < CALYPSO_TPU_SIZE / 2) ? s->tpu_regs[off / 2] : 0;
+}
+
+/* DSP_EN leaves TPU_CTRL: owed to the firmware if it has not read it back yet (see tpu_read). */
+static void tpu_dsp_en_consommer(CalypsoTRX *s)
+{
+    static int relu = -1;
+    if (relu < 0) { const char *e = getenv("CALYPSO_TPU_DSP_EN_RELU"); relu = (e && *e == '1'); }
+    if (relu && s->dsp_en_a_relire && (s->tpu_regs[TPU_CTRL / 2] & TPU_CTRL_DSP_EN)) {
+        s->dsp_en_du = true;
+    }
+    s->dsp_en_a_relire = false;
+    s->tpu_regs[TPU_CTRL / 2] &= (uint16_t)~TPU_CTRL_DSP_EN;
 }
 
 static void tpu_write(void *o, hwaddr off, uint64_t val, unsigned sz)
 {
     CalypsoTRX *s = o;
+    /* DSP_EN RISING in this write, and only then (see tpu_read): a later read-modify-write that
+     * merely keeps the bit (TPU_CTRL |= EN) is not followed by a read-back. Counting those made
+     * the bit "owed" on nearly every frame (2100 times in 4576 frames, first try) and the next
+     * read-modify-write then wrote it back: a DSP frame interrupt on frames without a page. */
+    bool dsp_en_monte = off == TPU_CTRL && (val & TPU_CTRL_DSP_EN) &&
+                        !(s->tpu_regs[TPU_CTRL / 2] & TPU_CTRL_DSP_EN);
     if (off / 2 < CALYPSO_TPU_SIZE / 2) {
         s->tpu_regs[off / 2] = val;
+    }
+    if (off == TPU_CTRL) {
+        if (dsp_en_monte) {
+            s->dsp_en_a_relire = true;
+        }
+        s->dsp_en_du = false;
     }
     if (off == TPU_CTRL && (val & TPU_CTRL_EN)) {
         s->tpu_regs[TPU_CTRL / 2] &= ~(TPU_CTRL_EN | TPU_CTRL_IDLE);
@@ -1016,7 +1068,7 @@ static uint32_t pont_tick_b(CalypsoTRX *s)
                 !(s->tpu_regs[TPU_INT_CTRL / 2] & ICTRL_DSP_FRAME);
     if (arme) {
         b |= CALYPSO_PONT_TICK_IRQ_TRAME;
-        s->tpu_regs[TPU_CTRL / 2] &= (uint16_t)~TPU_CTRL_DSP_EN;
+        tpu_dsp_en_consommer(s);
     }
     return b;
 }
@@ -1404,7 +1456,7 @@ static void tdma_tick(void *opaque)
      * and log "MCU CPU overload" in a loop. Here the DSP is considered done
      * within the frame: the bit is acknowledged before the next frame. */
     if (s->pont_fd < 0) {
-        s->tpu_regs[TPU_CTRL / 2] &= (uint16_t)~TPU_CTRL_DSP_EN;
+        tpu_dsp_en_consommer(s);
     }
     calypso_timer_lost_frame_tick(s->fn);
     qemu_irq_raise(s->irqs[CALYPSO_IRQ_TPU_FRAME]);
