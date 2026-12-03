@@ -2585,9 +2585,18 @@ static int sb_double_on(void)
      * rebuild itself (the BTS does not go faster than real time), and long
      * calls then end in "LOS during dedicated mode" with a downlink TCH that
      * degrades progressively (a_dd err, FIRE). CALYPSO_BSP_SB_DOUBLE=1 enables. */
-    if (on < 0) { const char *e = calypso_getenv("CALYPSO_BSP_SB_DOUBLE"); on = (e && *e == '1') ? 1 : 0;
-                  if (on) BSP_LOG("SB_DOUBLE on: the next SCH is also delivered (form D) in the window of attempt 1"); }
-    return on;
+    /* [2026-12-03] ...BUT ON DURING THE FIRST SYNCHRONISATION (no value: 2). The osmocom firmware
+     * computes its SB window from the FB (prim_fbsb.c: toa - 23, twice): the ROM's TOA of 7 frames
+     * + 5 bits becomes 6 frames + 1209 bits, a shift of 4836 qbits the bench does not apply to the
+     * burst. One time in two the window then opens on the FCCH frame, one frame before the SCH,
+     * and every SB of the attempt fails (rssi: "Sync" 3 times out of 6, layer1: FBSB retried).
+     * Before the BCCH lock there is no call and no bridge margin to protect: the SCH that follows
+     * the FCCH goes into that window. Measured on rssi, 6 sync attempts: 3/6 -> 6/6.
+     * CALYPSO_BSP_SB_DOUBLE=0: never; =1: always (the old opt-in). */
+    if (on < 0) { const char *e = calypso_getenv("CALYPSO_BSP_SB_DOUBLE"); on = (e && *e) ? atoi(e) : 2;
+                  if (on == 1) BSP_LOG("SB_DOUBLE on: the next SCH is also delivered (form D) in the window of attempt 1");
+                  if (on == 2) BSP_LOG("SB_DOUBLE during the first synchronisation only (before the BCCH lock)"); }
+    return on == 1 || (on == 2 && !g_bcch_verrou);
 }
 /* a_sch[0..4] of R page pg: words (0x50|0x78 + 0x1E)/2 of the API RAM (calypso_api.h) */
 static const uint16_t *sc_a_sch(int pg)
