@@ -1138,9 +1138,15 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
          * measured downlink magnitude (CALYPSO_PM_RSSI, default 1) */
         static int rssi_on = -1;
         if (rssi_on < 0) rssi_on = calypso_gate("CALYPSO_PM_RSSI", 1);
-        if (rssi_on && ((addr >= 0x0834 && addr <= 0x0836) || (addr >= 0x0848 && addr <= 0x084A)))
+        /* [2026-12-03] ONLY ONCE THE L1 OF THE ROM RUNS (an IDLE executed since the reset). The
+         * power model stands in for the measurement that L1 stores in a_pm / D_PM. A boot loader
+         * is not that L1: the osmocom-bb DSP dumper (bl_stage3.S, never idle) uses the whole API
+         * RAM as its transfer buffer, through gadgets of the ROM, and six words of every block
+         * came out as the model (0x0980) instead of the memory read. */
+        const bool rom_ecrit = s->idle_vu;
+        if (rom_ecrit && rssi_on && ((addr >= 0x0834 && addr <= 0x0836) || (addr >= 0x0848 && addr <= 0x084A)))
             val = calypso_bsp_rssi_apm_suivante(NULL);   /* next window, in order (calypso_bsp.c) */
-        if (addr == 0x0831 || addr == 0x0845) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
+        if (rom_ecrit && (addr == 0x0831 || addr == 0x0845)) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
         /* mailbox monitor also on the fast path (see data_read) */
         calypso_mbx(MBX_DSP_WR, addr, val, s->data[addr], s->pc, 0, s->insn_count);
         data_write_locked(s, addr, val);
@@ -1341,11 +1347,12 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
                  * = data[0x28+12+0x800] = data[0x834..0x836]; page 1 =
                  * data[0x3C+12+0x800] = data[0x848..0x84A]. 0x830/0x844 are
                  * a_serv_demod, not a_pm. */
-                if (rssi_on && ((addr >= 0x0834 && addr <= 0x0836) ||
+                const bool rom_ecrit = s->idle_vu;   /* see the fast path above */
+                if (rom_ecrit && rssi_on && ((addr >= 0x0834 && addr <= 0x0836) ||
                             (addr >= 0x0848 && addr <= 0x084A))) {
                     val = calypso_bsp_rssi_apm_suivante(NULL);   /* next window, in order (calypso_bsp.c) */
                 }
-                if (addr == 0x0831 || addr == 0x0845) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
+                if (rom_ecrit && (addr == 0x0831 || addr == 0x0845)) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
             }
         }
         if (sent && addr == 0x08f8) {

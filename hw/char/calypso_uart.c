@@ -459,7 +459,19 @@ static void calypso_uart_write(void *opaque, hwaddr offset,
 
 
 
-            (void)qemu_chr_fe_write(&s->chr, &ch, 1);
+            /* [2026-12-03] NO BYTE LOST ON THE HOST SIDE. qemu_chr_fe_write() is non-blocking:
+             * when the pty is full (osmocon reads slower than the firmware prints) the byte was
+             * silently dropped. The firmware's own pacing does not help: its delay_ms() is a
+             * busy loop, far shorter here than on the phone. compal_dsp_dump prints 650 kB in
+             * one go and its dump stopped making sense after three blocks. The write now waits
+             * for the reader (a pty nobody opened still drops, the backend says "not connected").
+             * CALYPSO_UART_TX_BLOQUANT=0 restores the non-blocking write. */
+            {
+                static int bloquant = -1;
+                if (bloquant < 0) { const char *e = getenv("CALYPSO_UART_TX_BLOQUANT"); bloquant = (e && *e == '0') ? 0 : 1; }
+                if (bloquant) (void)qemu_chr_fe_write_all(&s->chr, &ch, 1);
+                else          (void)qemu_chr_fe_write(&s->chr, &ch, 1);
+            }
 
             if (s->label && !strcmp(s->label, "modem")) {
                 calypso_l1_do_uart_tx_byte(ch);

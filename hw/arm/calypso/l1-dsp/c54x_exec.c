@@ -2308,6 +2308,7 @@ int c54x_exec_one(C54xState *s)
                 return consumed + s->lk_used;
             }
             s->idle = true;
+            s->idle_vu = true;
             return 0;
         }
         /* ================================================================
@@ -3667,6 +3668,16 @@ int c54x_exec_one(C54xState *s)
                  * BC pmad,TC,NC,BIO). The ACC heuristic only targets f820/f830; ROM:
                  * f824 x1, f825 x3, f82a x1. The group 2 fields are ANDed (SPRU172C);
                  * BIO is not modelled (true). */
+                /* [2026-12-03] CALYPSO_C54X_BC_TC=1: the REAL TC on every BC TC/NTC, whatever the
+                 * previous opcode. Without it a `bc X, tc` that does not directly follow a CMPM/BITF
+                 * is decided on A == 0, which has nothing to do with the instruction. Seen with the
+                 * osmocom-bb DSP dumper (bl_stage3.S): `bit *AR5,15 ; bcd ... ; ldm ; stlm ;
+                 * bc _read_rom_data, tc` chose the PROGRAM read for a DROM read (A = the address,
+                 * never 0), and `bc _read_data, tc` after a delay-slot NOP WROTE the API RAM into
+                 * the data memory instead of reading it. */
+                static int bc_tc_tous = -1;
+                if (bc_tc_tous < 0) bc_tc_tous = calypso_gate("CALYPSO_C54X_BC_TC", 0);
+                if (bc_tc_tous) tc_strict = true;
                 static int bctc_combo = -1;
                 if (bctc_combo < 0) bctc_combo = calypso_gate("CALYPSO_C54X_BCTC_COMBO", 0);
                 if (bctc_combo && (op & 0x0F) != 0) {

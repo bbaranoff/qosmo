@@ -274,6 +274,7 @@ typedef struct C54xState {
     /* State */
     bool     running;
     bool     idle;       /* IDLE instruction executed */
+    bool     idle_vu;    /* an IDLE was executed since the reset: the L1 of the ROM runs (not a boot loader) */
     bool     blob_loaded; /* Test fixture: set by c54x_set_initial_pc().
                            * Suppresses the secondary c54x_reset() that
                            * normally fires when ARM writes DSP_DL_STATUS_READY,

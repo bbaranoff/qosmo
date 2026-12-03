@@ -6643,6 +6643,36 @@ int c54x_run(C54xState *s, int n_insns)
          * on every iteration: the SD values tested against d_sd_min_thr_tchfs
          * were never computed, and B_BFI was set on 100 % of the speech
          * frames. CALYPSO_RPTB_GE=1 restores the old test. */
+        /* [2026-12-03] A CALL THAT IS THE LAST INSTRUCTION OF THE BLOCK. The hardware compares
+         * the fetch address with REA: once the last word of the block is fetched, the next
+         * address is RSA (or REA+1 when BRC is exhausted), whatever the instruction does. A call
+         * ending exactly at REA therefore comes back INTO the loop. The sequential test below
+         * never saw it (the call leaves the block, its RET lands on REA+1 non-sequentially): the
+         * block ran ONCE. That is the read loop of the osmocom-bb DSP dumper (bl_stage3.S,
+         * `rptb ; call drom_read_xplt` / `prom_read_xplt`): one word copied per block, the rest of
+         * the API RAM stale, a "ROM dump" without any relation to the ROM. Here the return
+         * address just pushed (REA+1) becomes RSA and BRC is counted down, or the block ends.
+         * CALYPSO_RPTB_CALL_FIN=0 restores the previous behaviour. */
+        {
+            static int call_fin = -1;
+            if (call_fin < 0) { const char *e = getenv("CALYPSO_RPTB_CALL_FIN"); call_fin = (e && *e == '0') ? 0 : 1; }
+            if (call_fin && s->rptb_active && !s->rpt_active && consumed == 0 &&
+                exec_pc <= s->rea &&
+                s->data[s->sp] == (uint16_t)(s->rea + 1)) {
+                const uint16_t opx = prog_fetch(s, exec_pc);
+                const int mots = (opx == 0xF074 || (opx & 0xFF00) == 0xF900) ? 2
+                               : (opx == 0xF4E3 || opx == 0xF5E3) ? 1 : 0;
+                if (mots && (uint16_t)(exec_pc + mots - 1) == s->rea) {
+                    if (s->brc > 0) {
+                        s->brc--;
+                        s->data[s->sp] = s->rsa;
+                    } else {
+                        s->rptb_active = false;
+                        s->st1 &= ~ST1_BRAF;
+                    }
+                }
+            }
+        }
         static int rptb_ge = -1;
         if (rptb_ge < 0) { const char *e = getenv("CALYPSO_RPTB_GE"); rptb_ge = (e && *e == '1') ? 1 : 0; }
         const bool rptb_fin = rptb_ge
@@ -6929,6 +6959,7 @@ int c54x_load_registers(C54xState *s, const char *path)
 
 void c54x_reset(C54xState *s)
 {
+    s->idle_vu = false;
     g_boot_trace = 50;
     s->blob_loaded = false;  /* explicit reset exits dsp-blob fixture mode */
     s->a = 0; s->b = 0;   /* mode c54x is a clean datasheet reset: A = B = 0.
