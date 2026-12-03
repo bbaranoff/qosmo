@@ -5273,14 +5273,33 @@ int c54x_exec_one(C54xState *s)
              * `RPT #N ; READA *ARx+` copies from the wrong ROM region and fills
              * the dispatch table at 0x4380+ with garbage (0xf074), so the BACC
              * lands in the LUT instead of the real FB handler at 0xab38. */
+            /* [2026-12-03] THE PAGE COMES FROM A(22-16), NOT FROM XPC. Proof by the silicon: the
+             * osmocom-bb DSP dumper (bl_stage3.S) runs in page 0 and reads PROM1..PROM3 with
+             * `ldu @addr_lo,A ; add @addr_hi,16,A ; reada *AR2+` (prom_read_xplt = ROM 0x7213:
+             * reada ; add #1,A ; ret). On the phone that yields the three pages
+             * (c54x_exe/rom/calypso_dsp.txt); with XPC as the page the emulation returned page 0
+             * three times (32644 + 32691 + 8181 wrong words). The note above (SPRU131G) describes
+             * the devices without extended addressing. CALYPSO_C54X_READA_PAGE=0 restores XPC. */
+            static int reada_page_on = -1;
+            static uint8_t reada_page;
+            if (reada_page_on < 0) reada_page_on = calypso_gate("CALYPSO_C54X_READA_PAGE", 1);
             uint16_t psrc;
             if (!s->rpt_active || s->rpt_fresh) {
                 psrc = (uint16_t)(s->a & 0xFFFF);
+                reada_page = (uint8_t)((s->a >> 16) & 0x7F);
                 s->rpt_fresh = false;
             } else {
                 psrc = s->mvpd_src;
             }
-            uint16_t v = prog_read(s, psrc);
+            uint16_t v;
+            if (reada_page_on) {
+                const uint8_t xpc_avant = s->xpc;
+                s->xpc = reada_page;
+                v = prog_read(s, psrc);
+                s->xpc = xpc_avant;
+            } else {
+                v = prog_read(s, psrc);
+            }
             data_write(s, addr, v);
             s->mvpd_src = psrc + 1;
             { /* Cap of 200: the first loop (rpt #0x4d, 77 copies) consumes a cap
