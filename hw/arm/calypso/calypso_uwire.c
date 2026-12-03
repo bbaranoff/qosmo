@@ -67,8 +67,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(CalypsoUwireState, CALYPSO_UWIRE)
  *                     page 0x75, RAM write 0x5c, RGB332 with bits 7 and 5 swapped; 98x67
  *   4  s6b33b1x       Pirelli DP-L10 (fb_s6b33b1x.c): NOT on uWire but on CS4
  *                     (0x02800000): commands and parameters at +0 (column 0x42, page
- *                     0x43, two parameters each), RGB565 pixels at +2; 128x128 */
-enum { LCD_AUCUN, LCD_C139, LCD_SSD1963, LCD_SSD1783, LCD_S6B33B1X };
+ *                     0x43, two parameters each), RGB565 pixels at +2; 128x128
+ *   5  k2xx           Sony Ericsson K200i/K220i (se_k2xx, fb_k2xx.c): same controller
+ *                     family on CS3 (0x02000000) behind a CL761: commands at +0 (column
+ *                     0x43, page 0x42), pixels at +2 written TWICE, one « RBG323 » byte;
+ *                     +4/+6 are the CL761 registers (ignored); 128x128 */
+enum { LCD_AUCUN, LCD_C139, LCD_SSD1963, LCD_SSD1783, LCD_S6B33B1X, LCD_K2XX };
 #define MAGNIFY   3
 #define SHM_DEFAULT "/dev/shm/calypso_lcd"
 #define SHM_HDR   32
@@ -261,15 +265,27 @@ static void cs4_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
 {
     CalypsoUwireState *s = opaque;
 
+    bool k2 = s->lcd_type == LCD_K2XX;
+
+    if (off >= 4) {                         /* K2xx: the CL761 registers */
+        return;
+    }
+    if (off >= 2 && k2) {                   /* each pixel twice; RRR BB GGG -> RGB332 */
+        uint8_t d = value;
+        if ((s->ecrit = !s->ecrit)) {
+            return;
+        }
+        fenetre_pixel(s, rgb332_to_565((d & 0xe0) | (d & 7) << 2 | ((d >> 3) & 3)), 0);
+        return;
+    }
     if (off >= 2) {                         /* display RAM, RGB565; 4 invisible columns */
         fenetre_pixel(s, (uint16_t)value, 4);
         return;
     }
+    s->ecrit = false;
     if (s->cmd >= 0 && s->np < s6b_params(s->cmd)) {
-        if (s->cmd == 0x42) {
-            fenetre_param(s, true, value & 0xff);
-        } else if (s->cmd == 0x43) {
-            fenetre_param(s, false, value & 0xff);
+        if (s->cmd == 0x42 || s->cmd == 0x43) {
+            fenetre_param(s, (s->cmd == 0x42) != k2, value & 0xff);
         } else {
             s->np++;
         }
@@ -405,8 +421,8 @@ static void uwire_realize(DeviceState *dev, Error **errp)
     if (s->lcd_enabled && !s->lcd_type) {
         s->lcd_type = LCD_C139;             /* the former boolean property */
     }
-    s->w = s->lcd_type == LCD_S6B33B1X ? 128 : s->lcd_type == LCD_SSD1783 ? 98 : LCD_W;
-    s->h = s->lcd_type == LCD_S6B33B1X ? 128 : s->lcd_type == LCD_SSD1783 ? 67 : LCD_H;
+    s->w = s->lcd_type >= LCD_S6B33B1X ? 128 : s->lcd_type == LCD_SSD1783 ? 98 : LCD_W;
+    s->h = s->lcd_type >= LCD_S6B33B1X ? 128 : s->lcd_type == LCD_SSD1783 ? 67 : LCD_H;
     s->xe = s->w - 1;
     s->ye = s->h - 1;
     s->shm_fd = -1;
@@ -419,6 +435,9 @@ static void uwire_realize(DeviceState *dev, Error **errp)
     if (s->lcd_type == LCD_S6B33B1X) {
         memory_region_init_io(&s->cs4, OBJECT(dev), &cs4_ops, s, "calypso.cs4-lcd", 4);
         memory_region_add_subregion(get_system_memory(), 0x02800000, &s->cs4);
+    } else if (s->lcd_type == LCD_K2XX) {
+        memory_region_init_io(&s->cs4, OBJECT(dev), &cs4_ops, s, "calypso.cs3-lcd", 8);
+        memory_region_add_subregion(get_system_memory(), 0x02000000, &s->cs4);
     }
     env = getenv("CALYPSO_LCD_SHM");
     s->shm_path = g_strdup(env && *env ? env : SHM_DEFAULT);
@@ -434,9 +453,10 @@ static void uwire_realize(DeviceState *dev, Error **errp)
             }
             c139_export(s);
             static const char *const noms[] = { "", "C139 / TD014 (uWire CS0)", "SSD1963, J100i (uWire CS0)",
-                                                "SSD1783, C155 (uWire CS0)", "S6B33B1X, Pirelli DP-L10 (CS4)" };
+                                                "SSD1783, C155 (uWire CS0)", "S6B33B1X, Pirelli DP-L10 (CS4)",
+                                                "K2xx, Sony Ericsson K200i/K220i (CS3)" };
             fprintf(stderr, "[c139lcd] %s %dx%d colour screen: shared image %s\n",
-                    noms[s->lcd_type <= LCD_S6B33B1X ? s->lcd_type : 0], s->w, s->h, s->shm_path);
+                    noms[s->lcd_type <= LCD_K2XX ? s->lcd_type : 0], s->w, s->h, s->shm_path);
         }
     }
     s->flush = timer_new_ms(QEMU_CLOCK_REALTIME, c139_flush_cb, s);

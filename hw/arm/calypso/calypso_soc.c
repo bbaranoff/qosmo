@@ -268,7 +268,7 @@ static void calypso_soc_realize(DeviceState *dev, Error **errp)
         /* [2026-12-03] also the colour panels of the other osmocom-bb boards
          * (calypso_uwire.c): td014 = c139 (compal_e86), ssd1963 (se_j100), ssd1783
          * (compal_e99), s6b33b1x (pirelli_dpl10, on CS4). */
-        static const char *const types[] = { "", "c139", "ssd1963", "ssd1783", "s6b33b1x" };
+        static const char *const types[] = { "", "c139", "ssd1963", "ssd1783", "s6b33b1x", "k2xx" };
         uint32_t type = 0;
         for (uint32_t i = 1; lcd && i < ARRAY_SIZE(types); i++) {
             if (!strcmp(lcd, types[i]) || (i == 1 && !strcmp(lcd, "td014"))) {
