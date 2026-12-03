@@ -2128,6 +2128,17 @@ static void bsp_bcch_calage(uint32_t tick, unsigned p, bool nb)
 {
     static uint8_t arme[7];
     static int tard, tot;
+    /* [2026-12-03] THE DEDICATED PHASE IS NOT "NO BCCH READ". This function is not called while a
+     * dedicated channel is armed: after a location updating of 7 s (A5/1, Magnetite) the watchdog
+     * below counted 1506 frames without BCCH and unlocked a correct offset at the very frame of the
+     * release; bsp_ccch_calage(), no longer held by the lock, then moved it by one frame and the
+     * phone lost the cell it had just registered on. A gap between two calls is time spent outside
+     * idle mode: the watchdog skips it. CALYPSO_BSP_BCCH_GARDE_DEDIE=0: old behaviour. */
+    {   static uint32_t prec; static int garde = -1;
+        if (garde < 0) { const char *e = calypso_getenv("CALYPSO_BSP_BCCH_GARDE_DEDIE"); garde = !(e && *e == '0'); }
+        if (garde && g_bcch_verrou && (uint32_t)(tick - prec) > 51u) g_bcch_vu_tick += tick - prec;
+        prec = tick;
+    }
     if (p >= 1 && p <= 6) {
         arme[p] = nb;
         if (nb) g_bcch_vu_tick = tick;
@@ -2172,6 +2183,15 @@ static void bsp_ccch_calage(uint32_t tick, unsigned p, bool nb)
     if (on < 0) { const char *e = calypso_getenv("CALYPSO_BSP_CCCH_CALAGE"); on = !(e && *e == '0'); }
     if (!on) return;
     if (nb && debut >= 0 && (int)p == prec_p + 1) { prec_p = (int)p; return; }   /* la serie continue */
+    /* [2026-12-03] THE SCH FRAME IN FRONT OF THE BLOCK IS NOT THE BLOCK. The TI layer 1 (Magnetite)
+     * opens an NB-sized window on the SCH frame that precedes the block it reads (p51 1 before the
+     * BCCH 2..5, 11 before the paging block 12..15): a series of FIVE windows starting on an SCH
+     * frame is a well aligned block, not a block one frame early - it was taken for "11.. instead
+     * of 12..", offset +1, cell lost. A block really early by one frame gives four windows.
+     * CALYPSO_BSP_CCCH_SCH=0: old behaviour. */
+    static int sch_devant = -1;
+    if (sch_devant < 0) { const char *e = calypso_getenv("CALYPSO_BSP_CCCH_SCH"); sch_devant = !(e && *e == '0'); }
+    if (sch_devant && debut >= 0 && debut <= 41 && debut % 10 == 1 && prec_p - debut + 1 == 5) debut++;
     if (debut >= 0 && prec_p - debut + 1 >= 4 && !g_bcch_verrou) {               /* une serie vient de finir */
         int d = 99;
         for (unsigned k = 0; k < sizeof debuts / sizeof debuts[0]; k++) {
