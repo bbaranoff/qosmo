@@ -69,20 +69,54 @@ struct CalypsoArmioState {
     bool debug;
 };
 
-static const struct { const char *name; int bit; } key_names[] = {
+/* ONE TABLE PER KEYPAD WIRING. The bit of a key is its number in the firmware's keymap
+ * (column * 5 + row), and every board family has its own: osmocom-bb board/compal/keymap.h,
+ * board/pirelli_dpl10/keymap.h, board/se_k2xx/keymap.h. With the Compal table for every board
+ * the Pirelli answered the wrong key to each button ("ok" = bit 0 is its MENU, "1" = bit 15 its
+ * UP...). CALYPSO_CLAVIER = compal (default) | pirelli | se_k2xx, set by the launcher from the
+ * model. On the Pirelli and the K2xx the power button is not in the matrix (TWL3025, not
+ * modelled): "power" is unknown there. */
+struct armio_key { const char *name; int bit; };
+static const struct armio_key keys_compal[] = {
     { "ok", 0 }, { "up", 1 }, { "down", 2 }, { "left", 3 }, { "right", 4 },
     { "3", 5 }, { "6", 6 }, { "9", 7 }, { "hash", 8 }, { "#", 8 }, { "rsb", 9 },
     { "2", 10 }, { "5", 11 }, { "8", 12 }, { "0", 13 }, { "menu", 14 },
     { "1", 15 }, { "4", 16 }, { "7", 17 }, { "star", 18 }, { "*", 18 },
-    { "lsb", 19 }, { "power", 24 },
+    { "lsb", 19 }, { "power", 24 }, { NULL, 0 },
 };
+static const struct armio_key keys_pirelli[] = {
+    { "menu", 0 }, { "lsb", 1 }, { "3", 2 }, { "2", 3 }, { "1", 4 },
+    { "left", 5 }, { "rsb", 6 }, { "6", 7 }, { "5", 8 }, { "4", 9 },
+    { "right", 10 }, { "ok", 11 }, { "9", 12 }, { "8", 13 }, { "7", 14 },
+    { "up", 15 }, { "down", 16 }, { "hash", 17 }, { "#", 17 }, { "0", 18 },
+    { "star", 19 }, { "*", 19 }, { "plus", 21 }, { "minus", 22 }, { "camera", 23 }, { NULL, 0 },
+};
+static const struct armio_key keys_se_k2xx[] = {
+    { "lsb", 0 }, { "1", 1 }, { "4", 2 }, { "7", 3 }, { "star", 4 }, { "*", 4 },
+    { "rsb", 5 }, { "2", 6 }, { "5", 7 }, { "8", 8 }, { "0", 9 },
+    { "ok", 10 }, { "3", 11 }, { "6", 12 }, { "9", 13 }, { "hash", 14 }, { "#", 14 },
+    { "down", 15 }, { "up", 16 }, { "left", 17 }, { "right", 18 }, { NULL, 0 },
+};
+
+static const struct armio_key *armio_keys(void)
+{
+    static const struct armio_key *t;
+    if (!t) {
+        const char *e = getenv("CALYPSO_CLAVIER");
+        t = (e && !strcmp(e, "pirelli")) ? keys_pirelli :
+            (e && !strcmp(e, "se_k2xx")) ? keys_se_k2xx : keys_compal;
+        fprintf(stderr, "[armio] keypad wiring: %s\n",
+                t == keys_pirelli ? "pirelli" : t == keys_se_k2xx ? "se_k2xx" : "compal");
+    }
+    return t;
+}
 
 static int armio_key_bit(const char *name)
 {
-    unsigned i;
-    for (i = 0; i < ARRAY_SIZE(key_names); i++) {
-        if (!strcmp(key_names[i].name, name)) {
-            return key_names[i].bit;
+    const struct armio_key *k;
+    for (k = armio_keys(); k->name; k++) {
+        if (!strcmp(k->name, name)) {
+            return k->bit;
         }
     }
     if (name[0] == 'k' && name[1] >= '0' && name[1] <= '9') {
@@ -94,10 +128,10 @@ static int armio_key_bit(const char *name)
 
 static const char *armio_key_name(int bit)
 {
-    unsigned i;
-    for (i = 0; i < ARRAY_SIZE(key_names); i++) {
-        if (key_names[i].bit == bit) {
-            return key_names[i].name;
+    const struct armio_key *k;
+    for (k = armio_keys(); k->name; k++) {
+        if (k->bit == bit) {
+            return k->name;
         }
     }
     return "?";
