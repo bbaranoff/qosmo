@@ -1199,6 +1199,27 @@ static void tdma_tick(void *opaque)
             timer_mod_ns(s->tdma_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + PONT_RETRY_NS);
             return;
         }
+        /* CALYPSO_PONT_ATTENTE_TRACE=<n>: every wait of n retries or more (1 = 8), with what the ARM
+         * and the interrupt controller were doing at the n-th (first 600). */
+        {
+            static int tr = -1; static unsigned n_tr; static int64_t t8;
+            if (tr < 0) { const char *e = getenv("CALYPSO_PONT_ATTENTE_TRACE"); tr = e ? atoi(e) : 0; if (tr == 1) tr = 8; }
+            if (tr && n_tr < 600) {
+                if (!fini && s->eoi_attentes == (unsigned)tr) {
+                    uint32_t lv, mk; unsigned sv, la; calypso_inth_etat(&lv, &mk, &sv, &la);
+                    CPUARMState *env = &ARM_CPU(first_cpu)->env;
+                    t8 = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+                    fprintf(stderr, "[attente] fn=%u essai seuil: IT_REG=%08x MASK=%08x en service=%u dernier=%u | pc=%08x lr=%08x cpsr=%08x halted=%d\n",
+                            s->fn, lv, mk, sv, la, (uint32_t)env->regs[15], (uint32_t)env->regs[14],
+                            (uint32_t)cpsr_read(env), (int)first_cpu->halted);
+                }
+                if (fini && s->eoi_attentes >= (unsigned)tr) {
+                    n_tr++;
+                    fprintf(stderr, "[attente] fn=%u fini apres %u essais (%.1f ms depuis le seuil)\n", s->fn, s->eoi_attentes,
+                            (qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - t8) / 1e6);
+                }
+            }
+        }
         if (fini && s->eoi_attentes >= (unsigned)PONT_ATTENTES_MAX && s->eoi_longues <= 20) {
             fprintf(stderr, "[trx] DSP bridge: l1_sync finished after %u waits (fn=%u)\n", s->eoi_attentes, s->fn);
         }

@@ -230,6 +230,14 @@ bool calypso_inth_irq_masked(int irq)
     return !g_inth || (g_inth->mask & (1u << irq));
 }
 
+/* State for traces (CALYPSO_PONT_ATTENTE_TRACE): IT_REG, mask, source in service. */
+void calypso_inth_etat(uint32_t *levels, uint32_t *mask, unsigned *svc, unsigned *last)
+{
+    *levels = g_inth ? g_inth->levels : 0; *mask = g_inth ? g_inth->mask : 0;
+    *svc = g_inth ? g_inth->ith_v : 0; *last = g_inth ? g_inth->last_num : 0;
+    if (g_inth) *svc |= (unsigned)(g_inth->ilr[4] & 0xff) << 8 | (unsigned)(g_inth->ilr[15] & 0xff) << 16;
+}
+
 /* IRQ still pending in IT_REG (raised, not served yet). */
 bool calypso_inth_irq_pending(int irq)
 {

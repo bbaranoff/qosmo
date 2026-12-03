@@ -41,6 +41,7 @@ void calypso_inth_arm_ack(void);
  * lock-step (calypso_trx.c) waits on it before handing the frame to the DSP,
  * so the ARM reads the R page before the DSP overwrites it, as on silicon. */
 uint64_t calypso_inth_frame_eoi(void);
+void calypso_inth_etat(uint32_t *levels, uint32_t *mask, unsigned *svc, unsigned *last);
 bool calypso_inth_irq_masked(int irq);
 bool calypso_inth_irq_pending(int irq);   /* interrupt raised, not yet serviced */
 

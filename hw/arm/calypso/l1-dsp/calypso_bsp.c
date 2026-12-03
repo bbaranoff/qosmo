@@ -2593,7 +2593,11 @@ static int sb_double_on(void)
      * Before the BCCH lock there is no call and no bridge margin to protect: the SCH that follows
      * the FCCH goes into that window. Measured on rssi, 6 sync attempts: 3/6 -> 6/6.
      * CALYPSO_BSP_SB_DOUBLE=0: never; =1: always (the old opt-in). */
-    if (on < 0) { const char *e = calypso_getenv("CALYPSO_BSP_SB_DOUBLE"); on = (e && *e) ? atoi(e) : 2;
+    /* NOT FOR THE TI FIRMWARE (MS_MAGNETITE): it opens its SB window at the end of the frame before
+     * the SB (SB_FIN_TRAME) and reading ahead skews its alignment - measured on a lone Magnetite,
+     * 150 s: BCCH locked 0 times with it, 6 and 17 times without. */
+    if (on < 0) { const char *e = calypso_getenv("CALYPSO_BSP_SB_DOUBLE");
+                  on = (e && *e) ? atoi(e) : (calypso_getenv("MS_MAGNETITE") ? 0 : 2);
                   if (on == 1) BSP_LOG("SB_DOUBLE on: the next SCH is also delivered (form D) in the window of attempt 1");
                   if (on == 2) BSP_LOG("SB_DOUBLE during the first synchronisation only (before the BCCH lock)"); }
     return on == 1 || (on == 2 && !g_bcch_verrou);
@@ -2675,7 +2679,18 @@ static void bsp_ts0_service(uint32_t tick_fn)
                                 e = calypso_getenv("CALYPSO_BSP_RATTRAPE_SEUIL"); if (e && *e) seuil_r = atoi(e);
                                 if (seuil_r <= marge_r) seuil_r = marge_r + 1; }
             int32_t retard = (int32_t)(g_ts0_fn_max - (uint32_t)w);
-            if (rattrape && g_ts0_any && !g_trx_cale && retard > seuil_r) {
+            /* [2026-12-03] TI FIRMWARE: NEVER IN DEDICATED MODE (CALYPSO_BSP_RATTRAPE_DEDIE=1 to
+             * allow it). The TI L1 counts its frames itself and only realigns on an SB, which it
+             * does not read on a dedicated channel: after a jump its frame number (a_a5fn) is behind
+             * the delivered burst by the size of the jump - measured a5fn=141748 for burst 141898
+             * after a jump of 150 on a TCH - so every ciphered block is deciphered with the wrong
+             * stream (a_fd FIRE KO, the UA of the FACCH never read, Assignment Failure). Late, the
+             * instance still plays every frame in order (the dedicated store keeps 5 minutes of
+             * them); the jump waits for the channel to be released. Other firmwares: unchanged. */
+            static int rattrape_dedie = -1;
+            if (rattrape_dedie < 0) { const char *e = calypso_getenv("CALYPSO_BSP_RATTRAPE_DEDIE"); rattrape_dedie = (e && *e == '1'); }
+            const bool attendre = g_dedie_ti && !rattrape_dedie && calypso_getenv("MS_MAGNETITE") != NULL;
+            if (rattrape && g_ts0_any && !g_trx_cale && retard > seuil_r && !attendre) {
                 int64_t saut = retard - marge_r;
                 g_ts0_offset = (g_ts0_offset + saut) % (int64_t)BSP_FN_MAX;
                 g_bcch_verrou = 0;
