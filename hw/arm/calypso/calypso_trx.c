@@ -113,6 +113,7 @@ typedef struct CalypsoTRX {
     uint8_t dsp_page;
     bool bl_booted;
     unsigned bl_polls;
+    unsigned bl_attente;        /* DOWNLOAD_STATUS reads in a row without LEAD_READY nor a write */
     uint32_t bl_lu_fn;          /* frame of the ARM's last DOWNLOAD_STATUS read (ARM lock) */
     MemoryRegion tpu_iomem;
     MemoryRegion tpu_ram_iomem;
@@ -605,6 +606,20 @@ static uint64_t api_read(void *opaque, hwaddr off, unsigned size)
     if (off == API_R_PAGE(0) + RP_D_BURST_D || off == API_R_PAGE(1) + RP_D_BURST_D) {
         val = (uint16_t)((s->burst_cur + 3) & 3);
     }
+    /* EMULATED bootloader, firmware that only WAITS: a TI L1 built without the DSP
+     * patch download (FreeCalypso Magnetite, DWNLD 0: l1_func.c dsp_power_on) never
+     * writes 0 into DOWNLOAD_STATUS; it loops, interrupts masked, until it reads
+     * LEAD_READY (1), which the real ROM bootloader posts by itself after the reset.
+     * The cell starts at 2 here, so that loop never ended (black C139 screen). A long
+     * run of reads without LEAD_READY and without a write is that wait: answer it. */
+    if (off == API_BL_STATUS && s->bl_booted && val != BL_STATUS_BOOT &&
+        ++s->bl_attente > 1000) {
+        s->bl_attente = 0;
+        s->api_ram[API_BL_STATUS / 2] = BL_STATUS_BOOT;
+        val = BL_STATUS_BOOT;
+        fprintf(stderr, "[trx] emulated DSP bootloader: the firmware waits for LEAD_READY "
+                "without asking for a reset, LEAD_READY posted\n");
+    }
     if (off == API_BL_STATUS && !s->bl_booted && ++s->bl_polls > BOOT_POLLS_BEFORE_BOOT) {
         s->api_ram[API_BL_STATUS / 2] = BL_STATUS_BOOT;
         s->api_ram[API_VERSION / 2] = API_VERSION_VALUE;
@@ -683,6 +698,7 @@ static void api_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
         calypso_l1_do_page_written((uint16_t)value);
     }
     if (off == API_BL_STATUS) {
+        s->bl_attente = 0;
         if (value == 0 && !s->pont) {
             s->bl_booted = false;
             s->bl_polls = 0;

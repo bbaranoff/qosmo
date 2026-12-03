@@ -32,7 +32,32 @@ typedef struct CalypsoMachineState {
     CalypsoSoCState soc;
     MemoryRegion xram;
     MemoryRegion bootrom;
+    MemoryRegion cs_ouvert;     /* external chip selects with nothing behind them */
 } CalypsoMachineState;
+
+/* The external memory space (nCS0..CS4, 0x00000000-0x03ffffff) where no model sits.
+ * On the real Calypso an access to a chip select never faults: the bus cycle runs
+ * whether a chip answers or not. Without this background region QEMU raises a Data
+ * Abort on the first write of a board whose peripherals are not modelled (Pirelli
+ * DP-L10: display controller on CS4 at 0x02800000, written by board_io_init / fb_init)
+ * and the firmware dies in handle_abort right after the load. Reads give 0, writes
+ * are dropped: such a board runs blind (no screen), but it runs. */
+static uint64_t cs_ouvert_read(void *opaque, hwaddr off, unsigned size)
+{
+    return 0;
+}
+
+static void cs_ouvert_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
+{
+}
+
+static const MemoryRegionOps cs_ouvert_ops = {
+    .read = cs_ouvert_read,
+    .write = cs_ouvert_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
+};
 
 #define TYPE_CALYPSO_MACHINE MACHINE_TYPE_NAME("calypso")
 OBJECT_DECLARE_SIMPLE_TYPE(CalypsoMachineState, CALYPSO_MACHINE)
@@ -63,6 +88,9 @@ static void calypso_machine_init(MachineState *machine)
     memory_region_init_ram(&s->xram, OBJECT(&s->soc.parent_obj), "calypso.xram",
                            CALYPSO_XRAM_SIZE, &error_fatal);
     memory_region_add_subregion(sysmem, CALYPSO_XRAM_BASE, &s->xram);
+    memory_region_init_io(&s->cs_ouvert, OBJECT(machine), &cs_ouvert_ops, s,
+                          "calypso.cs-ouvert", 0x04000000);
+    memory_region_add_subregion_overlap(sysmem, 0x00000000, &s->cs_ouvert, -10);
 
     DriveInfo *dinfo = drive_get(IF_PFLASH, 0, 0);
     /* Real firmware in flash (no -kernel): the Magnetite FFS

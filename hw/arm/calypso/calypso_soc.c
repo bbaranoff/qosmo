@@ -265,12 +265,22 @@ static void calypso_soc_realize(DeviceState *dev, Error **errp)
          * (FreeCalypso Magnetite, c139 target) instead of the C123 ST7558 on
          * I2C. The uWire controller is present in both cases. */
         const char *lcd = getenv("CALYPSO_LCD");
-        bool c139 = lcd && !strcmp(lcd, "c139");
+        /* [2026-12-03] also the colour panels of the other osmocom-bb boards
+         * (calypso_uwire.c): td014 = c139 (compal_e86), ssd1963 (se_j100), ssd1783
+         * (compal_e99), s6b33b1x (pirelli_dpl10, on CS4). */
+        static const char *const types[] = { "", "c139", "ssd1963", "ssd1783", "s6b33b1x" };
+        uint32_t type = 0;
+        for (uint32_t i = 1; lcd && i < ARRAY_SIZE(types); i++) {
+            if (!strcmp(lcd, types[i]) || (i == 1 && !strcmp(lcd, "td014"))) {
+                type = i;
+            }
+        }
+        bool c139 = type != 0;
         if (!c139) {
             i2c_slave_create_simple(I2C_BUS(qdev_get_child_bus(i2cc, "i2c")), "st7558", 0x3c);
         }
         DeviceState *uwire = qdev_new("calypso-uwire");
-        qdev_prop_set_bit(uwire, "c139-lcd", c139);
+        qdev_prop_set_uint32(uwire, "lcd-type", type);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(uwire), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(uwire), 0, CALYPSO_UWIRE_BASE);
     }
