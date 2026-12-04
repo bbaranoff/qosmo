@@ -1,4 +1,7 @@
-MOD_REGISTER qemu "Émulateur Calypso (QEMU)"
+# [2026-12-04] QEMU IS STARTED BY qosmocon (tools/qosmocon): qemu-system-arm -M calypso AND the
+# romload of the firmware on its modem pty, one process (osmocon's options and sockets). The
+# modules pty and osmocon only wait for what it publishes. QOSMO_LAUNCHER is no longer used.
+MOD_REGISTER qemu "Émulateur Calypso (QEMU, par qosmocon)"
 MOD_REQUIRED[qemu]=1
 MOD_DEPS[qemu]="prereqs"
 MOD_TIMEOUT[qemu]=30
@@ -11,6 +14,10 @@ mod_qemu_check() {
                                 mod_hint "compilez-le : ./configure --target-list=arm-softmmu && ninja -C build qemu-system-arm"
                                 return $MOD_RC_FAIL; }
     [ -r "${FIRMWARE_ELF:-}" ] || { mod_fail "firmware ARM introuvable : ${FIRMWARE_ELF:-<non défini>}"; return $MOD_RC_FAIL; }
+    [ -r "${FIRMWARE_BIN:-}" ] || { mod_fail "image firmware illisible : ${FIRMWARE_BIN:-<non défini>}"; return $MOD_RC_FAIL; }
+    [ -x "${QOSMOCON:-}" ] || { mod_fail "qosmocon absent : ${QOSMOCON:-<non défini>}"
+                                mod_hint "compilez-le : ninja -C ${QEMU_TREE:-.}/build qosmocon"
+                                return $MOD_RC_FAIL; }
     mod_ok
 }
 
@@ -45,20 +52,16 @@ mod_qemu_start() {
     local qlog="${LOG_DIR}/qemu.log" qpid
     mod_say "machine  : calypso"
     mod_say "journal  : $qlog (plafond ${QEMU_LOG_MAX} o)"
-    # C LAUNCHER `qosmo-grgsm` (tools/qosmo-launch, installed into
-    # /usr/local/bin by `make install`). Same command line as below
-    # (-M calypso, -cpu arm946, -serial pty x2, -monitor, -kernel), reads
-    # l1s/last_rach from the ELF, relays QEMU stdout+stderr into qemu.log
-    # (41-pty keeps reading "redirected to /dev/pts/N"), and two stable links:
-    # $RUN_DIR/modem.pty (serial0, the one of osmocon) and $RUN_DIR/irda.pty.
-    # It forwards SIGTERM to QEMU and dies with it. Without the launcher: the
-    # direct qemu-system-arm line.
+    # qosmocon (tools/qosmocon): QEMU with -M calypso -cpu arm946 -display none
+    # -parallel none -serial pty x2 -kernel, its stdout+stderr in qemu.log (41-pty
+    # keeps reading "redirected to /dev/pts/N"), $RUN_DIR/modem.pty, and the
+    # romload of FIRMWARE_BIN on that pty. SIGTERM to qosmocon stops QEMU.
     # ARM gdbstub ACTIVE here too (tcp::$CALYPSO_GDB_PORT, 1234): QEMU only
     # stops when a client connects, so no cost as long as it is unused. This
     # is what 44-gdb-telnet.sh attaches on demand (telnet localhost 44444,
     # target running). CALYPSO_GDB_PORT=off to disable.
     : "${CALYPSO_GDB_PORT:=1234}"
-    # -display none -parallel none, HERE AS IN THE LAUNCHER.
+    # -display none -parallel none (set by qosmocon).
     # The calypso machine has no screen. Without -display, QEMU takes its
     # graphical default (SDL is compiled in) and wires its default devices to
     # virtual consoles; both serial ports being taken (-serial pty) and the
@@ -71,7 +74,7 @@ mod_qemu_start() {
     #   QEMU_ASM=1|FILE              -> -d in_asm -D FILE (default $LOG_DIR/qemu-asm.log)
     #   QEMU_ASM_FLAGS=…             replaces in_asm (in_asm,exec,nochain: every execution, too slow for attach)
     #   QEMU_ASM_FILTRE=…            adds -dfilter
-    # Passed after `--` to the launcher: also works with an older installed launcher.
+    # Passed to QEMU after `--`.
     local -a qx=()
     case "${QEMU_ICOUNT:-}" in ''|0|off) ;; *) qx+=(-icount "$QEMU_ICOUNT") ;; esac
     case "${QEMU_ASM:-}" in
@@ -80,24 +83,22 @@ mod_qemu_start() {
         *) qx+=(-d "${QEMU_ASM_FLAGS:-in_asm}" -D "$QEMU_ASM") ;;
     esac
     [ -n "${QEMU_ASM:-}" ] && [ -n "${QEMU_ASM_FILTRE:-}" ] && qx+=(-dfilter "$QEMU_ASM_FILTRE")
+    [ "$CALYPSO_GDB_PORT" = off ] || qx+=(-gdb "tcp::$CALYPSO_GDB_PORT")
     [ "${#qx[@]}" -gt 0 ] && mod_say "extra    : ${qx[*]}"
-    local launcher="${QOSMO_LAUNCHER:-/usr/local/bin/qosmo}"
-    if [ -x "$launcher" ]; then
-        mod_say "lanceur  : $launcher (QOSMO_LAUNCHER) ; gdbstub ARM : $CALYPSO_GDB_PORT"
-        setsid "$launcher" --qemu "$QEMU_BIN" -k "$FIRMWARE_ELF" --bin "$FIRMWARE_BIN" \
-            --cpu arm946 --gdb "$CALYPSO_GDB_PORT" --rundir "$RUN_DIR" \
-            --monitor "${RUN_DIR}/qemu-monitor.sock" -- "${qx[@]}" >>"$qlog" 2>&1 </dev/null &
-        qpid=$!
-    else
-        mod_say "lanceur  : absent ($launcher) — ligne qemu-system-arm directe ; installez-le : make -C ${QEMU_TREE:-.}/tools/qosmo-launch install"
-        setsid "$QEMU_BIN" -M calypso -cpu arm946 \
-            -display none -parallel none \
-            -serial pty -serial pty \
-            -monitor "unix:${RUN_DIR}/qemu-monitor.sock,server,nowait" \
-            -kernel "$FIRMWARE_ELF" "${qx[@]}" >>"$qlog" 2>&1 </dev/null &
-        qpid=$!
-    fi
-    printf '%s\n' "$qpid" > "${RUN_DIR}/qemu.pid"
+    : "${OSMOCON_MODEL:=romload}" "${OSMOCON_INTER_BYTE_DELAY:=100}" "${OSMOCON_DEBUG:=tr}"
+    : "${L1CTL_SOCK_PATH:=/tmp/osmocom_l2}"
+    mod_say "qosmocon : $QOSMOCON (QEMU $QEMU_BIN, gdbstub ARM : $CALYPSO_GDB_PORT)"
+    mod_say "firmware : $FIRMWARE_BIN (-m $OSMOCON_MODEL, L1CTL $L1CTL_SOCK_PATH)"
+    rm -f "${RUN_DIR}/qemu.pid" "$L1CTL_SOCK_PATH" 2>/dev/null
+    QEMU_CPU=arm946 setsid stdbuf -oL -eL "$QOSMOCON" -Q "$QEMU_BIN" -L "$qlog" -P "${RUN_DIR}/qemu.pid" \
+        -o "${RUN_DIR}/modem.pty" -m "$OSMOCON_MODEL" -i "$OSMOCON_INTER_BYTE_DELAY" -d "$OSMOCON_DEBUG" \
+        -s "$L1CTL_SOCK_PATH" -k "$FIRMWARE_ELF" "$FIRMWARE_BIN" \
+        -- -monitor "unix:${RUN_DIR}/qemu-monitor.sock,server,nowait" "${qx[@]}" \
+        >>"${LOG_DIR}/osmocon.log" 2>&1 </dev/null &
+    printf '%s\n' "$!" > "${RUN_DIR}/osmocon.pid"
+    wait_until 10 "QEMU lancé par qosmocon" test -s "${RUN_DIR}/qemu.pid" || {
+        modb_tail "${LOG_DIR}/osmocon.log" 15; mod_fail "qosmocon n'a pas lancé QEMU"; return $MOD_RC_FAIL; }
+    qpid="$(cat "${RUN_DIR}/qemu.pid")"
     ( trap '' HUP; _qemu_save_head "$qlog" "${LOG_DIR}/qemu-tete.log" "${QEMU_LOG_HEAD}" ) >/dev/null 2>&1 </dev/null &
     ( trap '' HUP; _qemu_log_guard "$qlog" "$QEMU_LOG_MAX" "$qpid" ) >/dev/null 2>&1 </dev/null &
     mod_say "tête     : ${LOG_DIR}/qemu-tete.log"
@@ -139,6 +140,7 @@ mod_qemu_wait() {
 mod_qemu_stop() {
     local qpid; qpid="$(cat "${RUN_DIR}/qemu.pid" 2>/dev/null || echo 0)"
     [ "$qpid" != 0 ] && kill "$qpid" 2>/dev/null
+    kill "$(cat "${RUN_DIR}/osmocon.pid" 2>/dev/null || echo 0)" 2>/dev/null
     pkill -f "qemu-system-arm.*calypso" 2>/dev/null
     rm -f "${RUN_DIR}/qemu.pid" "${RUN_DIR}/qemu-monitor.sock"
     return 0

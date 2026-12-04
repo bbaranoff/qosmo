@@ -4416,6 +4416,8 @@ subdir('tools')
 # [2026-09-16] Le lanceur `qosmo` (tools/qosmo) : installe par `ninja install`
 # a cote de qemu-system-arm. Voir tools/qosmo/meson.build.
 subdir('tools/qosmo')
+# [2026-12-04] qosmocon : osmocon + the QEMU Calypso it loads. See tools/qosmocon/meson.build.
+subdir('tools/qosmocon')
 subdir('pc-bios')
 subdir('docs')
 subdir('tests')

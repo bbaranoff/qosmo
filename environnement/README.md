@@ -5,7 +5,7 @@
 command line or in the caller's environment always wins:
 
 ```bash
-LOG_DIR=/var/tmp/calypso ENCRYPTION="a5 1" ./run.sh
+LOG_DIR=/var/tmp/calypso ./run.sh
 ./run.sh --check-paths        # check the paths below on this machine
 ```
 
@@ -13,11 +13,12 @@ LOG_DIR=/var/tmp/calypso ENCRYPTION="a5 1" ./run.sh
 
 | Group | Variables |
 |---|---|
-| Paths | `GSM_ROOT`, `QEMU_TREE`, `QEMU_BIN`, `QEMU_CFGS`, `FIRMWARE_DIR`, `FIRMWARE_ELF`, `FIRMWARE_BIN`, `OSMOCOM_BB`, `OSMOCON`, `OSMOCOM_CFG`, `OSMOCOM_HOME`, `NITB_ROOT` |
-| Run and logs | `RUN_DIR` (default `$XDG_RUNTIME_DIR/calypso`), `LOG_DIR`, `CAPTURE_DIR`, `TMUX_SESSION` |
-| Core network | `ENCRYPTION` (default `a5 0`) |
-| Mobiles | `CALYPSO_MOBILE_DEBUG` (log categories), `CALYPSO_PULSE_LATENCY_MSEC` |
-| Display | `CALYPSO_LANG` (`en`), `CALYPSO_NO_ATTACH` (`1` = do not attach tmux) |
+| Paths | `GSM_ROOT`, `QEMU_TREE`, `QEMU_BIN`, `FIRMWARE_DIR`, `FIRMWARE_ELF`, `FIRMWARE_BIN`, `OSMOCOM_BB`, `OSMOCON`, `QOSMOCON` |
+| Run and logs | `RUN_DIR` (default `$XDG_RUNTIME_DIR/calypso`), `LOG_DIR` |
+| Display | `CALYPSO_LANG` (`en`) |
+
+The operator's variables (core network, mobiles, tmux) are in osmo-operator,
+`operateur/environnement/bench.env`.
 
 `FIRMWARE_ELF` defaults to `layer1.highram_patched.elf` when it exists (B_BFI
 frames, FACCH steals included, passed at zero gain and masked by the GAPK ECU),

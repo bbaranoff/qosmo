@@ -41,10 +41,16 @@ expected way to test the platform alone: boot, IRQs, TDMA, UART and SIM.
 
 ## Running the bench
 
-`run.sh` starts the full bench (Osmocom core network, Asterisk, QEMU, osmocon,
-mobile, BTS side-cars) through the numbered steps in `run_modules/`, and lays
-out the panes with `tmux_modules/`. Its environment comes from
+`run.sh` starts the emulated Calypso and nothing else: `qosmocon`
+(`tools/qosmocon`, `ninja -C build qosmocon`) runs `qemu-system-arm -M calypso`,
+loads the firmware by romload on the modem PTY and opens the L1CTL socket, with
+the options and sockets of osmocon. Its steps are in `run_modules/` (prereqs,
+qemu, pty, gdbtelnet, osmocon); its environment comes from
 `environnement/bench.env` (see `environnement/README.md`).
+
+The operator (Osmocom core network, Asterisk, BTS, side-car, mobile, tmux) is
+started by osmo-operator (`operateur/run.sh`), the external DSP by c54x_exe
+(`dspcon`), the air and the bridge by `norf`.
 
 ## Layer-1 interface (`CalypsoL1Ops`)
 
@@ -116,11 +122,11 @@ with the external DSP, set them on `c54x_exe`, not on QEMU.
 
 ## Downlink noise injector
 
-Off by default. [`tools/injecteur_bruit.py`](tools/injecteur_bruit.py) is a
+Off by default. `injecteur_bruit.py` (osmo-operator, `operateur/tools/`) is a
 transparent UDP proxy between the bridge and the L1 that degrades the downlink;
-the uplink passes unchanged. [`run_modules/38-bruit.sh`](run_modules/38-bruit.sh)
-starts it before `40-qemu` when `BRUIT_MODE` is set; `c54x_exe/run.sh` does the
-same for the external DSP.
+the uplink passes unchanged. osmo-operator's `operateur/run_modules/38-bruit.sh`
+starts it when `BRUIT_MODE` is set; `c54x_exe/run.sh` does the same for the
+external DSP.
 
 | Variable | Effect |
 |---|---|
@@ -175,12 +181,9 @@ injector takes 6702. Log: `$LOG_DIR/bruit.log`.
 | `include/hw/arm/calypso/` | Public headers (`calypso_l1_ops.h`, `calypso_dsp_pont.h`, ...) |
 | `hw/intc/calypso_inth.c` | Interrupt controller |
 | `contrib/hors-qemu/` | POSIX shims to build `l1-dsp/` outside QEMU |
-| `run.sh`, `run_modules/` | Bench launcher and its numbered steps |
-| `tmux_modules/` | tmux layout of the bench panes |
-| `environnement/` | Bench environment file (`bench.env`) |
-| `cfgs/` | mobile configuration for group runs |
-| `opt-gsm-scripts/` | Helper scripts installed into `/opt/GSM` |
-| `tools/` | `injecteur_bruit.py`, `rapport-run.sh` (run report), `qosmo-launch`, gdb helpers |
+| `run.sh`, `run_modules/` | qosmocon launcher (QEMU + firmware) and its steps |
+| `environnement/` | Its environment file (`bench.env`) |
+| `tools/` | `qosmocon`, `qosmo-launch`, `qosmo-tbring`, gdb helpers |
 | `install.sh` | Build and install script |
 | `make-overlay.sh`, `tout-en-un.py` | Source overlay and single-file dump helpers |
 | everything else | Upstream QEMU 9.2.4 |

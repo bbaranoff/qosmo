@@ -1,4 +1,12 @@
 #!/bin/bash
+# =============================================================================
+# qosmo/run.sh - THE EMULATED CALYPSO, and only it (2026-12-04).
+#   qosmocon (tools/qosmocon, ninja -C build qosmocon) = qemu-system-arm -M calypso + the
+#   romload of the firmware on its modem PTY, L1CTL socket for layer23; plus the PTY lookup
+#   and the gdb console of the ARM (telnet 44444). Modules: run_modules/{00,40,41,44,50}.
+# The operator (core network, BTS, side-car, tmux) is osmo-operator's (operateur/run.sh, which
+# calls this script); the DSP is c54x_exe's (dspcon); the air and the bridge are norf's.
+# =============================================================================
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,11 +25,11 @@ Usage : ./run.sh [options]
   --stop              arrête la pile (plan en ordre inverse)
   --status            interroge l'état de chaque module
   --force             relance même les modules déjà démarrés
-  --no-attach         ne pas s'attacher à tmux à la fin
+  --no-attach         accepté pour compatibilité, sans effet
   --check-paths       vérifie que les dépendances déclarées existent
   --restart           = --reset puis démarrage — la relance sûre au quotidien
   --reset             repart d'un état propre : arrête la pile, tue le serveur
-                      tmux, archive les journaux, purge sockets et fichiers partagés
+                      archive les journaux, purge la socket L1CTL
   --lang <code>       langue de l'affichage (fr de en es pt it hi zh ar)
   --icount[=SPEC]     QEMU avec -icount SPEC (défaut : auto) ; = QEMU_ICOUNT
   --asm[=FICHIER]     QEMU avec -d in_asm -D FICHIER (défaut : $LOG_DIR/qemu-asm.log) ; = QEMU_ASM
@@ -73,11 +81,7 @@ _reset() {
         df -h "$logdir" 2>/dev/null | tail -1 | \
             awk '{printf "  espace disponible     %s (%s utilisé)\n", $4, $5}' >&2
     fi
-    if command -v tmux >/dev/null 2>&1 && tmux ls >/dev/null 2>&1; then
-        tmux kill-server 2>/dev/null || true
-        printf '  serveur tmux tué      (environnement global purgé)\n' >&2
-    fi
-    local motifs="qemu-system-arm osmocon osmo-bts-trx fake_trx trxcon"
+    local motifs="qemu-system-arm.*calypso qosmocon"
     local m p pids
     for m in $motifs; do
         pids="$(pgrep -f -- "$m" 2>/dev/null || true)"
@@ -89,7 +93,7 @@ _reset() {
     done
     [ "$n" -gt 0 ] && printf '  processus arrêtés     %d\n' "$n" >&2
     local art
-    for art in /tmp/osmocom_l2 /tmp/ms2_l2 /dev/shm/calypso_*; do
+    for art in "${L1CTL_SOCK_PATH:-/tmp/osmocom_l2}"; do
         [ -e "$art" ] && rm -f "$art" 2>/dev/null && printf '  supprimé              %s\n' "$art" >&2
     done
     printf '\nÉtat propre. Relancez :\n' >&2
@@ -178,7 +182,7 @@ fi
 
 if [ "$ACTION" = checkpaths ]; then
     rc=0
-    for v in QEMU_BIN FIRMWARE_ELF FIRMWARE_BIN OSMOCON OSMOCOM_CFG; do
+    for v in QEMU_BIN QOSMOCON FIRMWARE_ELF FIRMWARE_BIN; do
         p="${!v:-}"
         if [ -z "$p" ];      then say_end "$(t fail)" "$C_KO" "$v" "non défini"; rc=1
         elif [ -e "$p" ];    then say_end " $(t ok) " "$C_OK" "$v" "$p"
@@ -289,22 +293,10 @@ done
 printf '\n%s\n' "$(t bilan "$nb_ok" "$nb_skip" "$nb_fail")"
 
 if [ "$ACTION" = start ] && [ $DRY -eq 0 ] && [ $nb_fail -eq 0 ]; then
-    _sess="${TMUX_SESSION:-calypso}"
-    printf '\n'
-    if tmux has-session -t "$_sess" 2>/dev/null; then
-        printf '  %s%s%s   tmux attach -t %s\n' "$C_OK" "$(t connecter)" "$C_Z" "$_sess"
-    else
-        printf '  %s%s%s   %s\n' "$C_DIM" "$(t connecter)" "$C_Z" "$(t pas_session "$_sess")"
-    fi
-    printf '  %s%s%s       %s\n' "$C_DIM" "$(t journaux)" "$C_Z" "$LOGDIR"
+    printf '\n  %s%s%s       %s\n' "$C_DIM" "$(t journaux)" "$C_Z" "$LOGDIR"
+    printf '  firmware   %s (L1CTL %s, modem %s)\n' "$FIRMWARE_BIN" "${L1CTL_SOCK_PATH:-/tmp/osmocom_l2}" "$(cat "$RUN_DIR/modem.pty" 2>/dev/null)"
     printf '  %s%s%s           ./run.sh --status\n' "$C_DIM" "$(t etat)" "$C_Z"
-    printf '  %s%s%s        ./run.sh --stop\n' "$C_DIM" "$(t arreter)" "$C_Z"
-    printf '\n'
-    if [ $TTY -eq 1 ] && [ "$NO_ATTACH" != 1 ] && [ -z "${TMUX:-}" ] \
-       && tmux has-session -t "$_sess" 2>/dev/null; then
-        printf '  %sconnexion a la session…  (Ctrl-b d pour detacher)%s\n\n' "$C_DIM" "$C_Z"
-        exec tmux attach -t "$_sess"
-    fi
+    printf '  %s%s%s        ./run.sh --stop\n\n' "$C_DIM" "$(t arreter)" "$C_Z"
 fi
 
 [ $nb_fail -gt 0 ] && exit 1
