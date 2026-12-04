@@ -3999,7 +3999,7 @@ int c54x_run(C54xState *s, int n_insns)
              * the sign-extended header c200 into 0x7fffffff -> bits "111" -> every frame judged
              * bad -> parameters replaced -> mute speech. */
             static int ovm_logique = -1;
-            if (ovm_logique < 0) ovm_logique = calypso_gate("CALYPSO_C54X_OVM_LOGIQUE", 0);
+            if (ovm_logique < 0) ovm_logique = calypso_gate("CALYPSO_C54X_OVM_LOGIQUE", 1);
             bool op_logique = ovm_logique && (
                 (exec_op & 0xFC80) == 0xF080 ||                                    /* SFTL, AND/OR/XOR acc,shift */
                 (exec_op & 0xFCF0) == 0xF030 || (exec_op & 0xFCF0) == 0xF040 ||    /* AND/OR #lk,shift */

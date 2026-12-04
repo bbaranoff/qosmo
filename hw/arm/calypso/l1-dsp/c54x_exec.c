@@ -95,8 +95,8 @@ static void norm_tc(C54xState *s, int bit39, int bit38)
     static int garder = -1;
     if (garder < 0) {
         const char *e = calypso_getenv("CALYPSO_NORM_TC");
-        garder = !(e && *e == '0');
-        if (!garder) fprintf(stderr, "[c54x] NORM no longer touches TC (CALYPSO_NORM_TC=0)\n");
+        /* [2026-12-04] default 0, as the bench has run since run.sh exported it (CALYPSO_NORM_TC=1 restores) */
+        garder = (e && *e == '1');
     }
     if (!garder) return;
     if (bit39 != bit38) s->st0 |= ST0_TC;
@@ -156,14 +156,16 @@ static inline void c54x_neg_abs_ovf(C54xState *s, int dst, int64_t r)
 static int c54x_mac_ancien(void)
 {   /* MACR/MASR/MACA[R]/MASA/MPYA per SPRU172C (rounding of the RESULT, A(32-16) on 17 bits,
      * 40-bit product, MAC mask 0xFE00 which gives MACR its own handler): isa_test 147 -> 152.
-     * OPT-IN (CALYPSO_MAC=1): on the bench the strict variant raises the voice noise floor
+     * [former OPT-IN, default since 2026-12-04] measured then: on the bench the strict variant raises the voice noise floor
      * (+9.4 dB with, +59.6 dB without, same binary) while the downlink speech decoded by the
      * ROM is bit-identical to the replay: a downstream defect, outside the replayed channel.
-     * CALYPSO_MAC_ANCIEN=1 forces the legacy variant (default). */
+     * CALYPSO_MAC_ANCIEN=1 forces the legacy variant (CALYPSO_MAC=0 too). */
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("CALYPSO_MAC_ANCIEN"), *n = getenv("CALYPSO_MAC");
-        v = (e && *e == '1') ? 1 : (n && *n == '1') ? 0 : 1;
+        /* [2026-12-04] the SPRU172C variant is the DEFAULT, as on the bench since run.sh exported
+         * CALYPSO_MAC=1 (isa_test 210/210); CALYPSO_MAC=0 or CALYPSO_MAC_ANCIEN=1 restores the legacy one. */
+        v = (e && *e == '1') ? 1 : (n && *n == '0') ? 1 : 0;
     }
     return v;
 }
@@ -3645,7 +3647,7 @@ int c54x_exec_one(C54xState *s)
                  * it, and the 0xb711 gate then builds no speech burst. To be used with
                  * CALYPSO_NORM_TC=0 (NORM does not touch TC). */
                 static int bctc_norm = -1;
-                if (bctc_norm < 0) bctc_norm = calypso_gate("CALYPSO_C54X_BCTC_NORM", 0);
+                if (bctc_norm < 0) bctc_norm = calypso_gate("CALYPSO_C54X_BCTC_NORM", 1);
                 /* CALYPSO_C54X_BCTC_ETENDU=1: strict TC also after the other instructions that
                  * SET TC on silicon -- CMPR (0xF4A8/0xFCF8, 234 sites followed by a bc tc/ntc in
                  * the ROM), BIT Xmem (0x96xx, 34), BITT (0x34xx). */
@@ -3676,10 +3678,10 @@ int c54x_exec_one(C54xState *s)
                  * never 0), and `bc _read_data, tc` after a delay-slot NOP WROTE the API RAM into
                  * the data memory instead of reading it. */
                 static int bc_tc_tous = -1;
-                if (bc_tc_tous < 0) bc_tc_tous = calypso_gate("CALYPSO_C54X_BC_TC", 0);
+                if (bc_tc_tous < 0) bc_tc_tous = calypso_gate("CALYPSO_C54X_BC_TC", 1);
                 if (bc_tc_tous) tc_strict = true;
                 static int bctc_combo = -1;
-                if (bctc_combo < 0) bctc_combo = calypso_gate("CALYPSO_C54X_BCTC_COMBO", 0);
+                if (bctc_combo < 0) bctc_combo = calypso_gate("CALYPSO_C54X_BCTC_COMBO", 1);
                 if (bctc_combo && (op & 0x0F) != 0) {
                     bool tc = (s->st0 & ST0_TC) != 0;
                     bool c  = (s->st0 & ST0_C) != 0;
@@ -4432,7 +4434,7 @@ int c54x_exec_one(C54xState *s)
                 if (fa_sub == 0x2 || fa_sub == 0x3) {
                     /* same extension as the BC F82x/F83x (BCTC_NORM / BCTC_ETENDU) */
                     static int fa_norm = -1, fa_etendu = -1;
-                    if (fa_norm < 0) fa_norm = calypso_gate("CALYPSO_C54X_BCTC_NORM", 0);
+                    if (fa_norm < 0) fa_norm = calypso_gate("CALYPSO_C54X_BCTC_NORM", 1);
                     if (fa_etendu < 0) fa_etendu = calypso_gate("CALYPSO_C54X_BCTC_ETENDU", 0);
                     bool fa_tc_strict = (g_prev_op & 0xFE00) == 0x6000 || c54x_tc_par_rmw() ||
                         (fa_norm && (g_prev_op & 0xFCFF) == 0xF48F) ||
@@ -4446,7 +4448,7 @@ int c54x_exec_one(C54xState *s)
                      * fallback contradicts it 47 % of the time (BCTC probe) -> LPC with a random
                      * sign, uplink speech spectrum flipped (1 kHz rendered at ~3 kHz). */
                     static int fa_tc_tous = -1;
-                    if (fa_tc_tous < 0) fa_tc_tous = calypso_gate("CALYPSO_C54X_BCD_TC", 0);
+                    if (fa_tc_tous < 0) fa_tc_tous = calypso_gate("CALYPSO_C54X_BCD_TC", 1);
                     if (fa_tc_tous) fa_tc_strict = true;
                     if (fa_tc_strict) {
                         bool tc = (s->st0 & ST0_TC) != 0;
@@ -4493,7 +4495,7 @@ int c54x_exec_one(C54xState *s)
              * no 1 bit would ever be stored -> null FR parameters -> mute speech decoder. */
             {
                 static int bcd_c = -1;
-                if (bcd_c < 0) bcd_c = calypso_gate("CALYPSO_C54X_BCD_CARRY", 0);
+                if (bcd_c < 0) bcd_c = calypso_gate("CALYPSO_C54X_BCD_CARRY", 1);
                 uint8_t _cc = (uint8_t)(op & 0x7F);
                 if (bcd_c && (_cc & 0x0C) && !(_cc & 0x70)) {
                     if (c54x_cond_true(s, _cc)) {
