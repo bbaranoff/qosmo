@@ -185,7 +185,7 @@ injector takes 6702. Log: `$LOG_DIR/bruit.log`.
 | `environnement/` | Its environment file (`bench.env`) |
 | `tools/` | `qosmocon`, `qosmo` (launcher, meson), `qosmo-tbring`, gdb helpers |
 | `install.sh` | Build and install script |
-| `make-overlay.sh`, `tout-en-un.py` | Source overlay and single-file dump helpers |
+| `make-overlay.sh` | Source overlay helper (single-file dump: `osmo-operator/tout-en-un.py --depot qosmo`) |
 | everything else | Upstream QEMU 9.2.4 |
 
 ## License
