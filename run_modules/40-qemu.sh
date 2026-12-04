@@ -138,10 +138,17 @@ mod_qemu_wait() {
 }
 
 mod_qemu_stop() {
-    local qpid; qpid="$(cat "${RUN_DIR}/qemu.pid" 2>/dev/null || echo 0)"
-    [ "$qpid" != 0 ] && kill "$qpid" 2>/dev/null
-    kill "$(cat "${RUN_DIR}/osmocon.pid" 2>/dev/null || echo 0)" 2>/dev/null
-    pkill -f "qemu-system-arm.*calypso" 2>/dev/null
-    rm -f "${RUN_DIR}/qemu.pid" "${RUN_DIR}/qemu-monitor.sock"
+    # A pid file read as empty or 0 must never reach kill: « kill 0 » sends SIGTERM to the whole
+    # process group, start.sh and the osmo-banc service included (2026-12-04: the red phone died on
+    # « Arret de la pile avant demarrage », before any start, when osmocon.pid did not exist).
+    local f p
+    for f in qemu.pid osmocon.pid; do
+        p="$(cat "${RUN_DIR}/$f" 2>/dev/null)"
+        case "$p" in ''|0|*[!0-9]*) ;; *) kill "$p" 2>/dev/null ;; esac
+    done
+    # Its own QEMU only (the pid files above): never pkill qemu-system-arm, the QEMU of
+    # c54x_exe/run.sh (another launcher, other pid files) would go with it.
+    rm -f "${RUN_DIR}/qemu.pid" "${RUN_DIR}/osmocon.pid" "${RUN_DIR}/qemu-monitor.sock"
+    rm -f /dev/shm/calypso_kc /dev/shm/calypso_kc_l1     # written by its qosmocon (Kc filter)
     return 0
 }

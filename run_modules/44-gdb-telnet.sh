@@ -63,9 +63,9 @@ mod_gdbtelnet_wait() {
 }
 
 mod_gdbtelnet_stop() {
-    local pid; pid="$(cat "${RUN_DIR:-/tmp/calypso}/gdb-telnet.pid" 2>/dev/null || echo 0)"
-    [ "$pid" != 0 ] && kill "$pid" 2>/dev/null
-    for p in $(pgrep -f 'tools/gdb-telnet.py' 2>/dev/null); do [ "$p" = "$$" ] || kill "$p" 2>/dev/null; done
+    # its own server only (its pid file): c54x_exe/run.sh runs a gdb-telnet.py of its own
+    local pid; pid="$(cat "${RUN_DIR:-/tmp/calypso}/gdb-telnet.pid" 2>/dev/null)"
+    case "$pid" in ''|0|*[!0-9]*) ;; *) kill "$pid" 2>/dev/null ;; esac
     rm -f "${RUN_DIR:-/tmp/calypso}/gdb-telnet.pid"
     return 0
 }

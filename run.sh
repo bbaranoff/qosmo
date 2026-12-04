@@ -81,17 +81,8 @@ _reset() {
         df -h "$logdir" 2>/dev/null | tail -1 | \
             awk '{printf "  espace disponible     %s (%s utilisé)\n", $4, $5}' >&2
     fi
-    local motifs="qemu-system-arm.*calypso qosmocon"
-    local m p pids
-    for m in $motifs; do
-        pids="$(pgrep -f -- "$m" 2>/dev/null || true)"
-        for p in $pids; do
-            [ "$p" = "$$" ] && continue
-            [ "$p" = "${PPID:-0}" ] && continue
-            kill -TERM "$p" 2>/dev/null && n=$((n + 1))
-        done
-    done
-    [ "$n" -gt 0 ] && printf '  processus arrêtés     %d\n' "$n" >&2
+    # « $0 --stop » above stopped what this launcher started, by its pid files: no pattern kill
+    # here (a qemu-system-arm or a qosmocon of c54x_exe/run.sh is not ours).
     local art
     for art in "${L1CTL_SOCK_PATH:-/tmp/osmocom_l2}"; do
         [ -e "$art" ] && rm -f "$art" 2>/dev/null && printf '  supprimé              %s\n' "$art" >&2

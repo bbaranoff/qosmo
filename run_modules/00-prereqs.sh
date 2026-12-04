@@ -31,7 +31,10 @@ mod_prereqs_status() { return $MOD_RC_FAIL; }
 mod_prereqs_start() {
     mkdir -p "$RUN_DIR" "$LOG_DIR/mod" || { mod_fail "création impossible : $RUN_DIR / $LOG_DIR"; return $MOD_RC_FAIL; }
     # the romload is read in osmocon.log: the one of a previous run would answer for this one
-    if [ -s "$LOG_DIR/osmocon.log" ] && ! kill -0 "$(cat "$RUN_DIR/osmocon.pid" 2>/dev/null || echo 0)" 2>/dev/null; then
+    # alive only with a real pid: « kill -0 0 » would answer for the process group
+    _op="$(cat "$RUN_DIR/osmocon.pid" 2>/dev/null)"; _op_vivant=0
+    case "$_op" in ''|0|*[!0-9]*) ;; *) kill -0 "$_op" 2>/dev/null && _op_vivant=1 ;; esac
+    if [ -s "$LOG_DIR/osmocon.log" ] && [ "$_op_vivant" = 0 ]; then
         mv -f "$LOG_DIR/osmocon.log" "$LOG_DIR/osmocon.$(date +%Y%m%d_%H%M%S).log"
         ls -1t "$LOG_DIR"/osmocon.2*.log 2>/dev/null | tail -n +11 | xargs -r rm -f
     fi

@@ -10,7 +10,11 @@ MOD_TIMEOUT[osmocon]=30
 : "${L1CTL_SOCK_PATH:=/tmp/osmocom_l2}"
 
 _osmocon_log() { printf '%s\n' "${LOG_DIR}/osmocon.log"; }
-_osmocon_vivant() { kill -0 "$(cat "${RUN_DIR:-/tmp/calypso}/osmocon.pid" 2>/dev/null || echo 0)" 2>/dev/null; }
+_osmocon_vivant() {   # no pid (or 0) = not alive: « kill -0 0 » would answer for the process group
+    local p; p="$(cat "${RUN_DIR:-/tmp/calypso}/osmocon.pid" 2>/dev/null)"
+    case "$p" in ''|0|*[!0-9]*) return 1 ;; esac
+    kill -0 "$p" 2>/dev/null
+}
 
 mod_osmocon_check() {
     [ -x "${QOSMOCON:-}" ] || {
