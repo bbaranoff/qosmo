@@ -183,7 +183,7 @@ injector takes 6702. Log: `$LOG_DIR/bruit.log`.
 | `contrib/hors-qemu/` | POSIX shims to build `l1-dsp/` outside QEMU |
 | `run.sh`, `run_modules/` | qosmocon launcher (QEMU + firmware) and its steps |
 | `environnement/` | Its environment file (`bench.env`) |
-| `tools/` | `qosmocon`, `qosmo-launch`, `qosmo-tbring`, gdb helpers |
+| `tools/` | `qosmocon`, `qosmo` (launcher, meson), `qosmo-tbring`, gdb helpers |
 | `install.sh` | Build and install script |
 | `make-overlay.sh`, `tout-en-un.py` | Source overlay and single-file dump helpers |
 | everything else | Upstream QEMU 9.2.4 |
