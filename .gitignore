@@ -1,3 +1,8 @@
 build/
 __pycache__/
 *.pyc
+
+# [2026-12-04] local links to other trees of /opt/GSM (absolute: they break for whoever
+# clones elsewhere). Nothing in qosmo reads them; kept on disk, not versioned.
+/share/qemu
+/target/firmware/board/compal_e88

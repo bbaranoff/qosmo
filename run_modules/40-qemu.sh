@@ -9,10 +9,35 @@ MOD_TIMEOUT[qemu]=30
 : "${QEMU_LOG_MAX:=$((64 * 1024 * 1024))}"
 : "${QEMU_LOG_HEAD:=$((8 * 1024 * 1024))}"
 
+# [2026-12-04] QEMU's datadir. QEMU relocates its build-time datadir (<prefix>/share/qemu)
+# against the directory the binary runs from: build/qemu-system-arm reads
+# $QEMU_TREE/share/qemu, and dies without it (« could not read keymap file: 'en-us' »).
+# That link used to be VERSIONED, absolute (/opt/GSM/qemu-install/share/qemu): broken for
+# whoever cloned elsewhere. It is made here, on this machine: the installed datadir if
+# there is one, else the build's own bundle (build/qemu-bundle/<prefix>/share/qemu,
+# written by every ninja), as a relative link.
+qemu_datadir() {
+    local d="$QEMU_TREE/share/qemu" c
+    [ -e "$d/keymaps/en-us" ] && return 0
+    c="${QEMU_PREFIX:-/opt/GSM/qemu-install}/share/qemu"
+    if [ ! -e "$c/keymaps/en-us" ]; then
+        c="$(cd "$QEMU_TREE" && find build/qemu-bundle -type d -path '*/share/qemu' 2>/dev/null | head -1)"
+        [ -n "$c" ] && c="../$c"     # relative to $QEMU_TREE/share
+    fi
+    if [ -z "$c" ] || ! ( cd "$QEMU_TREE/share" 2>/dev/null || mkdir -p "$QEMU_TREE/share" && cd "$QEMU_TREE/share" && [ -e "$c/keymaps/en-us" ] ); then
+        mod_fail "datadir QEMU introuvable ($QEMU_TREE/share/qemu)"
+        mod_hint "ninja -C ${QEMU_TREE}/build (cree build/qemu-bundle), ou QEMU_PREFIX=<prefix d installation>"
+        return 1
+    fi
+    { [ -L "$d" ] || [ ! -e "$d" ]; } && ln -sfn "$c" "$d" && mod_say "datadir QEMU : $d -> $c"
+    [ -e "$d/keymaps/en-us" ]
+}
+
 mod_qemu_check() {
     [ -x "${QEMU_BIN:-}" ] || { mod_fail "binaire QEMU absent : ${QEMU_BIN:-<non défini>}"
                                 mod_hint "compilez-le : ./configure --target-list=arm-softmmu && ninja -C build qemu-system-arm"
                                 return $MOD_RC_FAIL; }
+    qemu_datadir || return $MOD_RC_FAIL
     [ -r "${FIRMWARE_ELF:-}" ] || { mod_fail "firmware ARM introuvable : ${FIRMWARE_ELF:-<non défini>}"; return $MOD_RC_FAIL; }
     [ -r "${FIRMWARE_BIN:-}" ] || { mod_fail "image firmware illisible : ${FIRMWARE_BIN:-<non défini>}"; return $MOD_RC_FAIL; }
     [ -x "${QOSMOCON:-}" ] || { mod_fail "qosmocon absent : ${QOSMOCON:-<non défini>}"
