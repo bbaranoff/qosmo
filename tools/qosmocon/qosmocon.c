@@ -1561,6 +1561,7 @@ void parse_debug(const char *str)
 #include <sys/prctl.h>
 #include <time.h>
 #include <libgen.h>
+#include <sys/file.h>
 #include <limits.h>
 
 static pid_t qemu_pid = -1;
@@ -1775,6 +1776,51 @@ static void interface_load(void)
 }
 
 /* [2026-12-06] Its role, in yellow, on every start (stderr; plain when not a terminal) */
+/* Is someone LISTENING on this unix socket? Read from /proc/net/unix (flag __SO_ACCEPTCON), never
+ * by connecting: the one listening would take that for its peer. A file left by a dead process is
+ * not a listener. */
+static int socket_listened(const char *path)
+{
+	char line[512];
+	size_t n = strlen(path);
+	int found = 0;
+	FILE *f = fopen("/proc/net/unix", "r");
+
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f)) {
+		unsigned long flags = 0;
+		size_t l = strlen(line);
+		const char *p;
+
+		while (l && (line[l - 1] == '\n' || line[l - 1] == ' '))
+			line[--l] = 0;
+		if (l < n + 1 || strcmp(line + l - n, path) || line[l - n - 1] != ' ')
+			continue;
+		p = strchr(line, ':');                 /* Num: RefCount Protocol Flags Type St Inode Path */
+		if (p && sscanf(p + 1, "%*x %*x %lx", &flags) == 1 && (flags & 0x10000))
+			found = 1;
+	}
+	fclose(f);
+	return found;
+}
+
+/* ONE emulated phone per /dev/shm: QEMU and the DSP write fixed /dev/shm/calypso_* files, so a second one - even
+ * on another socket - breaks the phone already running. A lock held for the life of the process
+ * (and of its children). One more phone has its own /dev/shm: sudo interface instance N qosmocon. */
+static int shm_lock(void)
+{
+	int fd = open("/dev/shm/calypso_qosmocon.lock", O_RDWR | O_CREAT, 0666);
+
+	if (fd < 0)
+		return 0;                              /* no /dev/shm to protect */
+	if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+		close(fd);
+		return -1;
+	}
+	return 0;
+}
+
 static void role(const char *texte)
 {
 	int tty = isatty(2);
@@ -1955,6 +2001,12 @@ int main(int argc, char **argv)
 		snprintf(msg, sizeof(msg), "qosmocon : commande par défaut - qosmocon%s%s %s",
 			 mode_given ? "" : " -m romload", beacon_given ? "" : " -i 100", fw_default);
 		role(msg);
+	}
+	if (socket_listened(layer2_un_path) || (!serial_given && shm_lock() < 0)) {
+		fprintf(stderr, "qosmocon: a phone already runs here (%s, or the lock /dev/shm/calypso_qosmocon.lock): stop it first.\n"
+			"          One more phone has its own /dev/shm: sudo interface instance N qosmocon\n",
+			layer2_un_path);
+		exit(1);
 	}
 	if (!serial_given) {
 		if (!elf && !qemu_only)
