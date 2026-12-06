@@ -1295,7 +1295,11 @@ static int parse_mode(const char *arg)
 	"\t\t [ -D /tmp/calypso_dsp.sock | none ] the DSP (dspcon), taken HOT: before or after,\n" \
 	"\t\t         it may leave and come back (the firmware reboots); default\n" \
 	"\t\t         $CALYPSO_DSP_EXTERN, else /tmp/calypso_dsp.sock; none: no external DSP\n" \
-	"\t\t [ -- qemu arguments ]\n"
+	"\t\t [ -- qemu arguments ]\n\n" \
+	"qosmocon alone (no file.bin, no -k, no -n, no -p) is the command of the bench:\n" \
+	"\t\t qosmocon -m romload -i 100 $GSM_ROOT/firmware/board/compal_e88/layer1.highram.bin\n" \
+	"\t\t ($GSM_ROOT: /opt/GSM by default; another image: $QOSMOCON_FIRMWARE or file.bin;\n" \
+	"\t\t  the DSP beside it: dspcon, see dspcon -h)\n"
 
 static int usage(const char *name)
 {
@@ -1750,6 +1754,8 @@ int main(int argc, char **argv)
 	const char *qemu_opt = NULL, *elf = NULL, *qemu_log = "qemu.log";
 	const char *qemu_pidfile = NULL, *pty_file = NULL;
 	int serial_given = 0, qemu_only = 0, n_extra = 0;
+	int mode_given = 0, beacon_given = 0;	/* [2026-12-06] qosmocon alone: the command of the bench */
+	static char fw_default[PATH_MAX];
 	char **extra = NULL;
 
 	dnload.mode = MODE_C123;
@@ -1786,6 +1792,7 @@ int main(int argc, char **argv)
 			qemu_only = 1;
 			break;
 		case 'm':
+			mode_given = 1;
 			dnload.mode = parse_mode(optarg);
 			if (dnload.mode == MODE_INVALID)
 				usage(argv[0]);
@@ -1821,6 +1828,7 @@ int main(int argc, char **argv)
 			dnload.do_chainload = 1;
 			break;
 		case 'i':
+			beacon_given = 1;
 			dnload.beacon_interval = atoi(optarg) * 1000;
 			break;
 		case 'h':
@@ -1840,6 +1848,34 @@ int main(int argc, char **argv)
 		n_extra = argc - optind;
 	}
 
+	/* [2026-12-06] qosmocon alone = the command one types on the bench:
+	 *   qosmocon -m romload -i 100 $GSM_ROOT/firmware/board/compal_e88/layer1.highram.bin
+	 * (QOSMOCON_FIRMWARE: another image). Anything given on the command line wins. */
+	if (!serial_given && !qemu_only && !dnload.filename && !elf) {
+		const char *fw = getenv("QOSMOCON_FIRMWARE");
+		const char *root = getenv("GSM_ROOT");
+		char msg[PATH_MAX + 96];
+
+		if (fw && *fw)
+			snprintf(fw_default, sizeof(fw_default), "%s", fw);
+		else
+			snprintf(fw_default, sizeof(fw_default), "%s/firmware/board/compal_e88/layer1.highram.bin",
+				 root && *root ? root : "/opt/GSM");
+		if (access(fw_default, R_OK) != 0) {
+			fprintf(stderr, "qosmocon: no file.bin given and the bench firmware is not there: %s\n"
+				"  give file.bin, or QOSMOCON_FIRMWARE, or install the firmware "
+				"(package calypso-firmware, https://github.com/bbaranoff/firmware)\n", fw_default);
+			exit(2);
+		}
+		dnload.filename = fw_default;
+		if (!mode_given)
+			dnload.mode = MODE_ROMLOAD;
+		if (!beacon_given)
+			dnload.beacon_interval = 100 * 1000;
+		snprintf(msg, sizeof(msg), "qosmocon : commande par défaut - qosmocon%s%s %s",
+			 mode_given ? "" : " -m romload", beacon_given ? "" : " -i 100", fw_default);
+		role(msg);
+	}
 	if (!serial_given) {
 		if (!elf && !qemu_only)
 			elf = elf_of(dnload.filename);
