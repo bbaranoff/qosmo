@@ -43,6 +43,7 @@
  *
  */
 
+#include <getopt.h>
 #include <glob.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -1305,7 +1306,8 @@ static int parse_mode(const char *arg)
 	"The firmware (OsmocomBB layer1, compal_e88) is in no package. It is in the firmware repository:\n" \
 	"\t\t " FW_URL ".bin\n" \
 	"\t\t " FW_URL ".elf\n" \
-	"to fetch both (the .elf is the -kernel of QEMU, next to the .bin):\n" \
+	"qosmocon --dl-l1-web fetches both there, then starts (your choice: nothing is fetched without it).\n" \
+	"By hand (the .elf is the -kernel of QEMU, next to the .bin):\n" \
 	"\t\t mkdir -p /opt/GSM/firmware/board/compal_e88 && cd /opt/GSM/firmware/board/compal_e88\n" \
 	"\t\t curl -fLO " FW_URL ".bin -O " FW_URL ".elf\n" \
 	"or the whole repository: git clone https://github.com/bbaranoff/firmware /opt/GSM/firmware\n"
@@ -1796,6 +1798,7 @@ int main(int argc, char **argv)
 	const char *qemu_pidfile = NULL, *pty_file = NULL;
 	int serial_given = 0, qemu_only = 0, n_extra = 0;
 	int mode_given = 0, beacon_given = 0;	/* [2026-12-06] qosmocon alone: the command of the bench */
+	int dl_l1_web = 0;			/* --dl-l1-web: fetch the firmware first */
 	static char fw_default[PATH_MAX];
 	char **extra = NULL;
 
@@ -1809,8 +1812,17 @@ int main(int argc, char **argv)
 	shm_partage();
 
 	/* "+": options first, then file.bin, then -- and the QEMU arguments */
-	while ((opt = getopt(argc, argv, "+d:hl:p:m:cs:N:D:i:vQ:k:L:P:o:n")) != -1) {
+	static const struct option longs[] = {
+		{ "dl-l1-web", no_argument, NULL, 'W' },
+		{ "help", no_argument, NULL, 'h' },
+		{ NULL, 0, NULL, 0 }
+	};
+
+	while ((opt = getopt_long(argc, argv, "+d:hl:p:m:cs:N:D:i:vQ:k:L:P:o:n", longs, NULL)) != -1) {
 		switch (opt) {
+		case 'W':
+			dl_l1_web = 1;
+			break;
 		case 'p':
 			serial_dev = optarg;
 			serial_given = 1;
@@ -1903,11 +1915,35 @@ int main(int argc, char **argv)
 		else
 			snprintf(fw_default, sizeof(fw_default), "%s/firmware/board/compal_e88/layer1.highram.bin",
 				 root && *root ? root : "/opt/GSM");
+		/* [2026-12-06] --dl-l1-web: the firmware is in no package (not redistributed with the
+		 * tools): the user asks for it, it is fetched from the firmware repository, .bin and
+		 * .elf, to where the default command looks for it. Paths through the environment. */
+		if (dl_l1_web) {
+			char elfp[PATH_MAX + 8], msg[PATH_MAX + 96];
+			char *dot;
+
+			snprintf(elfp, sizeof(elfp), "%s", fw_default);
+			dot = strrchr(elfp, '.');
+			if (dot)
+				strcpy(dot, ".elf");
+			setenv("QOSMOCON_DL_BIN", fw_default, 1);
+			setenv("QOSMOCON_DL_ELF", elfp, 1);
+			snprintf(msg, sizeof(msg), "qosmocon : --dl-l1-web - firmware pris sur " FW_URL ".bin/.elf -> %s", fw_default);
+			role(msg);
+			if (system("set -e; mkdir -p \"$(dirname \"$QOSMOCON_DL_BIN\")\"\n"
+				   "curl -fsSL --retry 2 -o \"$QOSMOCON_DL_BIN.part\" " FW_URL ".bin\n"
+				   "curl -fsSL --retry 2 -o \"$QOSMOCON_DL_ELF.part\" " FW_URL ".elf\n"
+				   "mv \"$QOSMOCON_DL_BIN.part\" \"$QOSMOCON_DL_BIN\"; mv \"$QOSMOCON_DL_ELF.part\" \"$QOSMOCON_DL_ELF\"\n") != 0) {
+				fprintf(stderr, "qosmocon: --dl-l1-web: download failed (curl, network): " FW_URL ".bin\n");
+				exit(1);
+			}
+			unsetenv("QOSMOCON_DL_BIN"); unsetenv("QOSMOCON_DL_ELF");
+		}
 		if (access(fw_default, R_OK) != 0) {
 			fprintf(stderr, "qosmocon: no file.bin given and the bench firmware is not there: %s\n"
 				"  give the image: qosmocon [-k firmware.elf] file.bin (-k: the -kernel of QEMU,\n"
-				"  default file.bin with .elf), or QOSMOCON_FIRMWARE, or fetch the firmware:\n"
-				"  curl -fLO " FW_URL ".bin -O " FW_URL ".elf\n"
+				"  default file.bin with .elf), or QOSMOCON_FIRMWARE, or let qosmocon fetch it:\n"
+				"  qosmocon --dl-l1-web   (" FW_URL ".bin and .elf)\n"
 				"  (qosmocon -h; https://github.com/bbaranoff/firmware)\n", fw_default);
 			exit(2);
 		}
