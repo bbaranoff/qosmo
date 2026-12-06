@@ -3,7 +3,7 @@
 #
 # [2026-12-04] qosmo/run.sh starts ONLY the emulated Calypso: qosmocon (qemu-system-arm -M calypso
 # and the romload of the firmware), its PTY, its gdb console. The operator (core network, BTS,
-# side-car, tmux) moved to osmo-operator/operateur/run.sh, which calls this run.sh (module calypso).
+# side-car, tmux) moved to operator/operateur/run.sh (command operator), which calls this run.sh (module calypso).
 
 MOD_REGISTER prereqs "Prérequis de qosmocon (QEMU, firmware, répertoires)"
 MOD_REQUIRED[prereqs]=1

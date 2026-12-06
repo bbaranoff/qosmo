@@ -13,6 +13,7 @@
 #include "exec/address-spaces.h"
 #include "elf.h"
 #include "target/arm/cpu.h"
+#include "sysemu/reset.h"
 #include "hw/arm/calypso/calypso_soc.h"
 #include "hw/arm/calypso/calypso_uart.h"
 #include "hw/arm/calypso/calypso_l1_ops.h"
@@ -61,6 +62,16 @@ static const MemoryRegionOps cs_ouvert_ops = {
 
 #define TYPE_CALYPSO_MACHINE MACHINE_TYPE_NAME("calypso")
 OBJECT_DECLARE_SIMPLE_TYPE(CalypsoMachineState, CALYPSO_MACHINE)
+
+/* [2026-12-06] Firmware reboot (the external DSP joined or left, calypso_trx.c): a machine
+ * reset reloads the ELF (rom_reset) and restarts the ARM at its entry, as at start. */
+static ARMCPU *g_kernel_cpu;
+static uint64_t g_kernel_entry;
+static void calypso_kernel_reset(void *opaque)
+{
+    cpu_reset(CPU(g_kernel_cpu));
+    cpu_set_pc(CPU(g_kernel_cpu), g_kernel_entry);
+}
 
 static void calypso_machine_init(MachineState *machine)
 {
@@ -150,6 +161,9 @@ static void calypso_machine_init(MachineState *machine)
             entry = CALYPSO_XRAM_BASE;
         }
         cpu_set_pc(CPU(s->cpu), entry);
+        g_kernel_cpu = s->cpu;
+        g_kernel_entry = entry;
+        qemu_register_reset(calypso_kernel_reset, NULL);
     }
 
     calypso_l1_do_init(machine->kernel_filename);

@@ -14,6 +14,20 @@ boots and runs on it. One platform, with the layer 1 selected at configure time:
 
 The two `--enable-l1-*` options are mutually exclusive; meson rejects the combination.
 
+## Packages (.deb, Ubuntu 24.04)
+
+    https://github.com/bbaranoff/osmo-operator/releases/download/debs-19042026/osmo-build-qosmo_0.git.085a761.noble_amd64.deb       # qemu-system-arm -M calypso
+    https://github.com/bbaranoff/osmo-operator/releases/download/debs-19042026/osmo-build-qosmocon_0.git.085a761.noble_amd64.deb    # qosmocon
+    https://github.com/bbaranoff/osmo-operator/releases/download/debs-19042026/osmo-build-calypso-firmware_0.git.cb97f3f.noble_amd64.deb   # layer1.highram.* (/opt/GSM/firmware)
+    https://github.com/bbaranoff/osmo-operator/releases/download/debs-19042026/osmo-build-osmocom-bb_0.git.eac4eed1.noble_amd64.deb # mobile (layer 2/3)
+
+The gr-gsm layer 1 (`--enable-l1-grgsm`, `qosmocon -D none`): the packages are in the grgsm_exe README.
+
+Sums: `SHA256SUMS` in the same release. Packages at 085a761: built BEFORE the qosmocon romload
+fix (block ack read too early, download stalled at a random %); build from source until republished.
+No Osmocom package of qosmo or of the firmware. For `mobile` Osmocom's is
+`osmocom-bb-layer23` (https://downloads.osmocom.org/packages/osmocom:/latest/xUbuntu_24.04/amd64/osmocom-bb-layer23_0.2.0_amd64.deb), without the bench's patches.
+
 ## Build and install
 
 ```bash
@@ -44,13 +58,25 @@ expected way to test the platform alone: boot, IRQs, TDMA, UART and SIM.
 `run.sh` starts the emulated Calypso and nothing else: `qosmocon`
 (`tools/qosmocon`, `ninja -C build qosmocon`) runs `qemu-system-arm -M calypso`,
 loads the firmware by romload on the modem PTY and opens the L1CTL socket, with
-the options and sockets of osmocon. Its steps are in `run_modules/` (prereqs,
+the options and sockets of osmocon. Besides `/tmp/osmocom_l2` it opens
+`L1CTL_SOCK_N` more L1CTL sockets on the same DLCI 5 (`qosmocon -N`, default 1):
+`/tmp/osmocom_l2_1` .. `_N`. Every client gets the firmware's L1CTL; only
+`/tmp/osmocom_l2` has the Kc filter (`/dev/shm/calypso_kc`). Its steps are in `run_modules/` (prereqs,
 qemu, pty, gdbtelnet, osmocon); its environment comes from
 `environnement/bench.env` (see `environnement/README.md`).
 
-The operator (Osmocom core network, Asterisk, BTS, side-car, mobile, tmux) is
-started by osmo-operator (`operateur/run.sh`), the external DSP by c54x_exe
-(`dspcon`), the air and the bridge by `norf`.
+`ninja -C build install` also puts the link `/usr/local/bin/qosmocon`: the
+command is typed without its path. It prints its role in yellow at start.
+
+```bash
+qosmocon -m romload layer1.highram.bin   # QEMU started here, firmware loaded, L1CTL on /tmp/osmocom_l2
+qosmocon -N 3 ...         # + /tmp/osmocom_l2_1 .. _3
+qosmocon -D none ...      # without the external DSP (gr-gsm L1 or none)
+```
+
+The operator (Osmocom core network, Asterisk, BTS, side-car, tmux) is started
+by the `operator` repository (command `operator`), the external DSP by c54x_exe
+(`dspcon`), the air and the bridge by the `no_rf` repository (`no_rf`, `norf`).
 
 ## Layer-1 interface (`CalypsoL1Ops`)
 
@@ -86,8 +112,13 @@ This is the mode used on the bench: the TI mask ROM runs in `c54x_exe`, outside
 QEMU, and `calypso_trx.c` talks to it through
 [`calypso_dsp_pont.h`](include/hw/arm/calypso/calypso_dsp_pont.h).
 
-- Start `c54x_exe --arm` first, then QEMU with `CALYPSO_DSP_EXTERN=1` (or a
-  socket path). QEMU exits if the shared memory does not exist yet.
+- **Hot plug (2026-12-06).** Start `dspcon` and `qosmocon` in any order.
+  `qosmocon -D SOCK` (default `$CALYPSO_DSP_EXTERN`, else `/tmp/calypso_dsp.sock`)
+  sets `CALYPSO_DSP_EXTERN`; `-D none` runs without the DSP. QEMU watches the
+  socket every 500 ms: when a DSP joins, the firmware reboots WITH it; when it
+  leaves, QEMU detaches the shared memory, restores the emulated bootloader and
+  reboots the firmware WITHOUT it (yellow messages each time). `c54x_exe --arm`
+  survives a QEMU that leaves and waits for the next one.
 - API RAM shared through `/dev/shm/calypso_api_ram` (16 KiB); frame-by-frame
   synchronisation on `/tmp/calypso_dsp.sock` (`SOCK_SEQPACKET`).
 - Messages: `HELLO`/`HELLO_OK` (magic `'C54X'`), `RESET`, `TICK` (a = fn,

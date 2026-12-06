@@ -4,6 +4,7 @@
 #include "qemu/main-loop.h"
 #include "qemu/log.h"
 #include "sysemu/runstate.h"
+#include "sysemu/reset.h"
 #include "exec/address-spaces.h"
 #include "exec/cpu-common.h"
 #include "hw/core/cpu.h"
@@ -107,6 +108,9 @@ typedef struct CalypsoTRX {
     bool pont_pending;          /* a TICK was sent, DONE not collected yet */
     int pont_fd;
     QEMUTimer *pont_boot_timer; /* clocks the DSP alone, before the firmware starts the TDMA */
+    QEMUTimer *pont_watch_timer;/* [2026-12-06] hot plug: watches the DSP socket */
+    char *pont_sock;            /* the DSP socket (CALYPSO_DSP_EXTERN), NULL: no external DSP */
+    bool pont_absent_dit;       /* "no DSP yet" already said */
     unsigned pont_timeouts;
     uint64_t pont_frames;
     uint64_t pont_api_irqs;
@@ -304,58 +308,163 @@ static bool pont_recv(CalypsoTRX *s, CalypsoPontMsg *m, int timeout_ms)
     return true;
 }
 
-static void pont_connect(CalypsoTRX *s, const char *spec)
+/* ── [2026-12-06] HOT PLUG of the external DSP ───────────────────────────
+ *
+ * CALYPSO_DSP_EXTERN=<socket>|1 names the socket of dspcon (c54x_exe --arm). The DSP may be
+ * there at start or not, come later, leave and come back: a timer watches the socket.
+ *   joins  -> shared API RAM (shm mmap'ed over the API window) + socket, then FIRMWARE REBOOT
+ *   leaves -> private API RAM with the emulated bootloader, then FIRMWARE REBOOT
+ * The reboot (machine reset: ELF reloaded, ARM at its entry, calypso_mb.c) is what lets the
+ * firmware boot its DSP again (dsp_power_on: reset line -> PONT_RESET -> the C54x restarts in
+ * its ROM loader). The mobile sees an L1 reset. The gr-gsm layer 1 stays disabled under
+ * CALYPSO_DSP_EXTERN (its ports must not steal the bench's stream). */
+static void api_emulated_bootloader(CalypsoTRX *s)
 {
-    const char *sock = (strcmp(spec, "1") == 0) ? CALYPSO_PONT_SOCK : spec;
-    int shm = shm_open(CALYPSO_PONT_SHM, O_RDWR, 0);
-    if (shm < 0) {
-        fprintf(stderr, "[trx] DSP bridge: shm_open(%s): %s - start first "
-                "c54x_exe --arm\n", CALYPSO_PONT_SHM, strerror(errno));
-        exit(1);
-    }
-    struct stat st;
-    if (fstat(shm, &st) < 0 || st.st_size < CALYPSO_PONT_SHM_BYTES) {
-        fprintf(stderr, "[trx] DSP bridge: segment %s too small (%lld < %d)\n",
-                CALYPSO_PONT_SHM, (long long)st.st_size, CALYPSO_PONT_SHM_BYTES);
-        exit(1);
-    }
-    /* 64 KB page-aligned ARM window; the first 16 KB are the shared segment
-     * (the DSP API window), the rest is private and empty. */
-    void *base = NULL;
-    if (posix_memalign(&base, 4096, CALYPSO_API_SIZE) != 0) {
-        fprintf(stderr, "[trx] DSP bridge: posix_memalign\n");
-        exit(1);
-    }
-    memset(base, 0, CALYPSO_API_SIZE);
-    void *map = mmap(base, CALYPSO_PONT_SHM_BYTES, PROT_READ | PROT_WRITE,
-                     MAP_SHARED | MAP_FIXED, shm, 0);
-    close(shm);
-    if (map == MAP_FAILED || map != base) {
-        fprintf(stderr, "[trx] DSP bridge: mmap: %s\n", strerror(errno));
-        exit(1);
-    }
-    s->api_ram = base;
+    /* Initial state of the EMULATED bootloader. With an external DSP the real ROM
+     * bootloader (parked at 0xb41c by c54x_reset) posts IDLE in that cell and the real
+     * L1 writes its version: touch nothing then. */
+    s->api_ram[API_BL_STATUS / 2] = BL_STATUS_READY;
+    s->api_ram[API_VERSION / 2] = API_VERSION_VALUE;
+}
 
-    s->pont_fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
-    struct sockaddr_un sa = { .sun_family = AF_UNIX };
-    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
-    if (s->pont_fd < 0 || connect(s->pont_fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
-        fprintf(stderr, "[trx] DSP bridge: connect(%s): %s - start first "
-                "c54x_exe --arm\n", sock, strerror(errno));
-        exit(1);
+static void pont_boot_tick(void *opaque);
+
+/* Try to join the DSP on s->pont_sock. Quiet when it is simply not there yet. */
+static bool pont_attach(CalypsoTRX *s)
+{
+    struct stat st;
+    if (stat(s->pont_sock, &st) < 0 || !S_ISSOCK(st.st_mode)) {
+        return false;
     }
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET, 0);
+    struct sockaddr_un sa = { .sun_family = AF_UNIX };
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", s->pont_sock);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        if (fd >= 0) {
+            close(fd);
+        }
+        return false;                 /* stale socket: nobody listens */
+    }
+    s->pont_fd = fd;
     CalypsoPontMsg m;
     if (!pont_send(s, PONT_HELLO, CALYPSO_API_WORDS, CALYPSO_PONT_MAGIC, 0) ||
         !pont_recv(s, &m, 2000) || m.type != PONT_HELLO_OK ||
         m.a != CALYPSO_API_WORDS || m.b != CALYPSO_PONT_MAGIC) {
-        fprintf(stderr, "[trx] DSP bridge: handshake refused by %s\n", sock);
-        exit(1);
+        fprintf(stderr, "[trx] DSP bridge: handshake refused by %s (another QEMU on it?)\n",
+                s->pont_sock);
+        if (s->pont_fd >= 0) {
+            close(s->pont_fd);
+            s->pont_fd = -1;
+        }
+        return false;
     }
+    int shm = shm_open(CALYPSO_PONT_SHM, O_RDWR, 0);
+    if (shm < 0 || fstat(shm, &st) < 0 || st.st_size < CALYPSO_PONT_SHM_BYTES ||
+        mmap(s->api_ram, CALYPSO_PONT_SHM_BYTES, PROT_READ | PROT_WRITE,
+             MAP_SHARED | MAP_FIXED, shm, 0) != (void *)s->api_ram) {
+        fprintf(stderr, "[trx] DSP bridge: API RAM %s unusable: %s\n",
+                CALYPSO_PONT_SHM, strerror(errno));
+        if (shm >= 0) {
+            close(shm);
+        }
+        close(s->pont_fd);
+        s->pont_fd = -1;
+        return false;
+    }
+    close(shm);
     s->pont = true;
+    s->pont_pending = false;
+    s->pont_absent_dit = false;
     fprintf(stderr, "[trx] DSP bridge: shared API RAM (%s) + socket %s - the C54x "
             "is in c54x_exe, the gr-gsm layer 1 is disabled\n",
-            CALYPSO_PONT_SHM, sock);
+            CALYPSO_PONT_SHM, s->pont_sock);
     calypso_l1_disable("external DSP");
+    /* The external DSP only runs on TICKs, but the firmware's dsp_power_on() waits
+     * for the bootloader (IDLE) BEFORE enabling the TPU, which is what normally
+     * starts the tick. Clocking it from here breaks that deadlock. */
+    if (!s->pont_boot_timer) {
+        s->pont_boot_timer = timer_new_ns(QEMU_CLOCK_REALTIME, pont_boot_tick, s);
+    }
+    timer_mod_ns(s->pont_boot_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + GSM_TDMA_NS);
+    return true;
+}
+
+/* The DSP left (pont_recv closed the socket): back to the private API RAM. */
+static void pont_detach(CalypsoTRX *s)
+{
+    if (s->pont_fd >= 0) {
+        pont_watch_phase_a(s, false);
+        close(s->pont_fd);
+        s->pont_fd = -1;
+    }
+    if (s->pont_boot_timer) {
+        timer_del(s->pont_boot_timer);
+    }
+    mmap(s->api_ram, CALYPSO_PONT_SHM_BYTES, PROT_READ | PROT_WRITE,
+         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    s->pont = false;
+    s->pont_pending = false;
+    api_emulated_bootloader(s);
+}
+
+static void pont_watch(void *opaque)
+{
+    CalypsoTRX *s = opaque;
+    if (s->pont && s->pont_fd >= 0) {
+        /* The frame exchange only reads the socket in some states: a DSP that died
+         * between two reads would go unnoticed. Hang-up seen here, nothing consumed. */
+        struct pollfd p = { .fd = s->pont_fd, .events = POLLRDHUP };
+        if (poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLRDHUP | POLLERR))) {
+            fprintf(stderr, "[trx] DSP bridge: connection lost (hang-up)\n");
+            pont_watch_phase_a(s, false);
+            close(s->pont_fd);
+            s->pont_fd = -1;
+        }
+    }
+    if (s->pont && s->pont_fd < 0) {
+        fprintf(stderr, "\033[1;33m[trx] DSP gone (%s): firmware reboot WITHOUT the DSP\033[0m\n",
+                s->pont_sock);
+        pont_detach(s);
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    } else if (!s->pont) {
+        if (pont_attach(s)) {
+            fprintf(stderr, "\033[1;33m[trx] DSP joined (%s): firmware reboot WITH the DSP\033[0m\n",
+                    s->pont_sock);
+            qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        } else if (!s->pont_absent_dit) {
+            s->pont_absent_dit = true;
+            fprintf(stderr, "\033[1;33m[trx] no DSP on %s: the firmware runs without it; "
+                    "start dspcon, it is taken hot\033[0m\n", s->pont_sock);
+        }
+    }
+    timer_mod_ns(s->pont_watch_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + 500 * 1000000LL);
+}
+
+/* Machine reset (firmware reboot): the frame state starts over, as at power-on. */
+static void calypso_trx_reset(void *opaque)
+{
+    CalypsoTRX *s = opaque;
+    s->tdma_running = false;
+    timer_del(s->tdma_timer);
+    s->fn = 0;
+    s->fn_synced = false;
+    s->fn_offset_n = 0;
+    s->tick_phase = 0;
+    s->phase_a_recue = false;
+    s->pont_pending = false;
+    s->pont_timeouts = 0;
+    s->bl_attente = 0;
+    s->bl_polls = 0;
+    s->dsp_en_a_relire = false;
+    s->dsp_en_du = false;
+    memset(s->tpu_regs, 0, sizeof(s->tpu_regs));
+    if (s->pont) {
+        /* the new firmware boots the DSP: its bootloader posts IDLE again */
+        s->api_ram[API_BL_STATUS / 2] = 0;
+        timer_mod_ns(s->pont_boot_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + GSM_TDMA_NS);
+    } else {
+        api_emulated_bootloader(s);
+    }
 }
 
 /* ── Request reference of the IMMEDIATE ASSIGNMENT (DSP setup) ───────────
@@ -1528,23 +1637,26 @@ void calypso_trx_init(MemoryRegion *sysmem, qemu_irq *irqs)
     s->irqs = irqs;
     s->pont_fd = -1;
 
+    /* The API window is page-aligned: the DSP's shm is mmap'ed over its first
+     * 16 KB when the DSP joins, an anonymous page when it leaves (hot plug). */
+    void *base = NULL;
+    if (posix_memalign(&base, 4096, CALYPSO_API_SIZE) != 0) {
+        fprintf(stderr, "[trx] posix_memalign\n");
+        exit(1);
+    }
+    memset(base, 0, CALYPSO_API_SIZE);
+    s->api_ram = base;
     const char *pont_spec = getenv("CALYPSO_DSP_EXTERN");
-    if (pont_spec && *pont_spec) {
-        pont_connect(s, pont_spec);
-    } else {
-        s->api_ram = g_new0(uint16_t, CALYPSO_API_WORDS);
+    if (pont_spec && *pont_spec && strcmp(pont_spec, "none") != 0) {
+        s->pont_sock = g_strdup(strcmp(pont_spec, "1") == 0 ? CALYPSO_PONT_SOCK : pont_spec);
+        pont_attach(s);
     }
 
     map_io(sysmem, &s->api_iomem, &api_ops, s, "calypso.dsp_api", CALYPSO_API_BASE,
            CALYPSO_API_SIZE);
     if (!s->pont) {
-        /* Initial state of the EMULATED bootloader. With an external DSP the
-         * real ROM bootloader (parked at 0xb41c by c54x_reset) has posted IDLE
-         * in that cell and the real L1 writes its version: touch nothing. */
-        s->api_ram[API_BL_STATUS / 2] = BL_STATUS_READY;
-        s->api_ram[API_VERSION / 2] = API_VERSION_VALUE;
-    }
-    s->bl_booted = true;
+        api_emulated_bootloader(s);
+    }    s->bl_booted = true;
 
     map_io(sysmem, &s->tpu_iomem, &tpu_ops, s, "calypso.tpu", CALYPSO_TPU_BASE,
            CALYPSO_TPU_SIZE);
@@ -1572,14 +1684,13 @@ void calypso_trx_init(MemoryRegion *sysmem, qemu_irq *irqs)
     pthread_setname_np(g_wall_thread, "cal-tdma-clock");
 
     if (s->pont) {
-        /* The external DSP only runs on TICKs, but the firmware's
-         * dsp_power_on() waits for the bootloader (IDLE) BEFORE enabling the
-         * TPU, which is what normally starts the tick. Clocking it from init
-         * breaks that deadlock, where the ARM waits for the DSP waiting for
-         * the ARM. The later tdma_start() from the TPU only resets fn to 0. */
-        s->pont_boot_timer = timer_new_ns(QEMU_CLOCK_REALTIME, pont_boot_tick, s);
-        timer_mod_ns(s->pont_boot_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + GSM_TDMA_NS);
         fprintf(stderr, "[trx] DSP bridge: boot timer started (DSP exchange only, "
                 "no TPU IRQ, until the firmware enables the TDMA)\n");
+    }
+    qemu_register_reset(calypso_trx_reset, s);
+    if (s->pont_sock) {
+        /* hot plug: the DSP may come, go and come back (pont_watch) */
+        s->pont_watch_timer = timer_new_ns(QEMU_CLOCK_REALTIME, pont_watch, s);
+        timer_mod_ns(s->pont_watch_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + 500 * 1000000LL);
     }
 }

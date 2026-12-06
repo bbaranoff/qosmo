@@ -14,6 +14,15 @@
  *   qosmocon -n [-Q qemu] [-L log] [-P pid] [-o pty] -- qemu args     QEMU only (flash firmware)
  *   qosmocon -p /dev/pts/N ... firmware.bin                         plain osmocon
  *
+ * [2026-12-06] -D SOCKET|none: the DSP (dspcon) is taken HOT by QEMU (CALYPSO_DSP_EXTERN,
+ * hw/arm/calypso/calypso_trx.c pont_watch): started before or after qosmocon, it may leave
+ * and come back; each time the firmware reboots so that it boots that DSP (or none).
+ *
+ * [2026-12-05] -N n (default 1): n more L1CTL sockets like -s, on the same
+ * DLCI 5, named after -s: /tmp/osmocom_l2_1 .. /tmp/osmocom_l2_n. The firmware's
+ * L1CTL goes to the clients of every socket; what -N clients send has no Kc
+ * filter (only -s writes /dev/shm/calypso_kc). -N 0: none.
+ *
  * Original osmocon: */
 
 /* (C) 2010,2018 by Harald Welte <laforge@gnumonks.org>
@@ -78,6 +87,8 @@
 
 struct tool_server *tool_server_for_dlci[256];
 
+#define QOSMOCON_L2_MAX	16	/* qosmocon -N: at most 16 extra L1CTL sockets */
+
 /**
  * a connection from some other tool
  */
@@ -93,6 +104,8 @@ struct tool_connection {
 struct tool_server {
 	struct osmo_fd bfd;
 	uint8_t dlci;
+	int kc_filter;			/* qosmocon: Kc filter on what clients send */
+	struct tool_server *next;	/* qosmocon: another server on the same DLCI */
 	struct llist_head connections;
 };
 
@@ -175,6 +188,7 @@ struct dnload {
 	int echo_bytecount;
 
 	struct tool_server layer2_server;
+	struct tool_server layer2x_server[QOSMOCON_L2_MAX];	/* qosmocon: -N sockets */
 	struct tool_server loader_server;
 };
 
@@ -588,6 +602,29 @@ static int mtk_prepare_block(void)
 	return 0;
 }
 
+/* qosmocon [2026-12-06]: ">w" read while the block was still being written */
+static int romload_early_ack;
+
+/* The phone acked the block: next block, or the checksum after the last one */
+static void romload_block_acked(void)
+{
+	int rc;
+
+	if (dnload.romload_state == LAST_BLOCK_SENT) {
+		/* send the checksum */
+		uint8_t final_checksum =
+			(~(dnload.romload_dl_checksum) & 0xff);
+		rc = write(dnload.serial_fd.fd,
+			   romload_checksum_cmd,
+			   sizeof(romload_checksum_cmd));
+		rc = write(dnload.serial_fd.fd,
+			   &final_checksum, 1);
+		(void)rc;
+		dnload.romload_state = WAITING_CHECKSUM_ACK;
+	} else
+		romload_prepare_block();
+}
+
 static int handle_write_block(void)
 {
 	int bytes_left, write_len, rc;
@@ -605,6 +642,10 @@ static int handle_write_block(void)
 				dnload.block_number);
 		} else {
 			dnload.romload_state = WAITING_BLOCK_ACK;
+		}
+		if (romload_early_ack) {
+			romload_early_ack = 0;
+			romload_block_acked();
 		}
 
 		return 0;
@@ -788,6 +829,8 @@ static void hdlc_tool_cb(uint8_t dlci, struct msgb *msg)
 		len = (uint16_t *) msgb_push(msg, 2);
 		*len = htons(msg->len - sizeof(*len));
 
+		/* qosmocon: every server of this DLCI gets the message */
+		for (; srv; srv = srv->next)
 		llist_for_each_entry(con, &srv->connections, entry) {
 			if (write(con->fd.fd, msg->data, msg->len) != msg->len) {
 				fprintf(stderr,
@@ -950,6 +993,11 @@ static int handle_read_romload(void)
 		if (memcmp(buffer, romload_param_ack,
 			    sizeof(romload_param_ack)))
 			break;
+		/* qosmocon [2026-12-06]: ">p" seen, but the block size (2 more bytes)
+		 * may not have arrived yet: wait for it, or a stale size is taken and
+		 * the download stalls after the first block */
+		if ((bufptr - buffer) + nbytes < 4)
+			break;
 
 		printf("Received parameter ack from phone, "
 			"starting download\n");
@@ -958,6 +1006,7 @@ static int handle_read_romload(void)
 		/* using the max blocksize the phone tells us */
 		dnload.block_payload_size = ((buffer[3] << 8) + buffer[2]);
 		dnload.block_payload_size -= ROMLOAD_BLOCK_HDR_LEN;
+		printf("Block size %u\n", dnload.block_payload_size);
 		dnload.romload_state = SENDING_BLOCKS;
 		dnload.block_number = 0;
 		romload_prepare_block();
@@ -967,18 +1016,7 @@ static int handle_read_romload(void)
 	case LAST_BLOCK_SENT:
 		if (!memcmp(buffer, romload_block_ack,
 			    sizeof(romload_block_ack))) {
-			if (dnload.romload_state == LAST_BLOCK_SENT) {
-				/* send the checksum */
-				uint8_t final_checksum =
-					(~(dnload.romload_dl_checksum) & 0xff);
-				rc = write(dnload.serial_fd.fd,
-					   romload_checksum_cmd,
-					   sizeof(romload_checksum_cmd));
-				rc = write(dnload.serial_fd.fd,
-					   &final_checksum, 1);
-				dnload.romload_state = WAITING_CHECKSUM_ACK;
-			} else
-				romload_prepare_block();
+			romload_block_acked();
 		} else if (!memcmp(buffer, romload_block_nack,
 				   sizeof(romload_block_nack))) {
 			printf("Received block nack from phone, "
@@ -987,6 +1025,14 @@ static int handle_read_romload(void)
 			dnload.romload_state = WAITING_IDENTIFICATION;
 			osmo_timer_schedule(&tick_timer, 0, dnload.beacon_interval);
 		}
+		break;
+	case SENDING_BLOCKS:
+	case SENDING_LAST_BLOCK:
+		/* qosmocon [2026-12-06]: QEMU acks the block the moment its last byte is in,
+		 * before the next write callback has moved us to WAITING_BLOCK_ACK: keep
+		 * that ack (it was dropped here, the download stalled at a random %) */
+		if (!memcmp(buffer, romload_block_ack, sizeof(romload_block_ack)))
+			romload_early_ack = 1;
 		break;
 	case WAITING_CHECKSUM_ACK:
 		if (!memcmp(buffer, romload_checksum_ack,
@@ -1244,6 +1290,11 @@ static int parse_mode(const char *arg)
 	"\t\t [ -k firmware.elf ] (-kernel; default: file.bin with .elf)\n" \
 	"\t\t [ -L qemu.log ] [ -P qemu.pid ] [ -o modem.pty ]\n" \
 	"\t\t [ -n ] QEMU only, nothing downloaded (flash firmware: -- -drive ...)\n" \
+	"\t\t [ -N n ] n more L1CTL sockets, like -s: /tmp/osmocom_l2_1 .. _n\n" \
+	"\t\t         (default 1, at most 16, 0: none; no Kc filter on them)\n" \
+	"\t\t [ -D /tmp/calypso_dsp.sock | none ] the DSP (dspcon), taken HOT: before or after,\n" \
+	"\t\t         it may leave and come back (the firmware reboots); default\n" \
+	"\t\t         $CALYPSO_DSP_EXTERN, else /tmp/calypso_dsp.sock; none: no external DSP\n" \
 	"\t\t [ -- qemu arguments ]\n"
 
 static int usage(const char *name)
@@ -1308,7 +1359,9 @@ static int un_tool_read(struct osmo_fd *fd, unsigned int flags)
 	 * pour qemu_wrap (cipher UL) + si_bridge/grgsm (decipher DL).
 	 * Layout fichier (32o): [0..3]seq LE [4]algo [5]key_len=8 [6..13]Kc [14]key_seq(CKSN)
 	 * NE TOUCHE PAS au firmware. */
-	if (length >= 10 && buf[0] == 0x15 /* L1CTL_CRYPTO_REQ */) {
+	if (!con->server->kc_filter) {
+		/* qosmocon: extra L1CTL socket (-N), no Kc filter */
+	} else if (length >= 10 && buf[0] == 0x15 /* L1CTL_CRYPTO_REQ */) {
 		uint8_t algo = buf[8];
 		uint8_t klen = buf[9];
 		unsigned i;
@@ -1425,6 +1478,8 @@ static int register_tool_server(struct tool_server *ts,
 	ts->dlci = dlci;
 	INIT_LLIST_HEAD(&ts->connections);
 
+	/* qosmocon: a DLCI can have several servers (-s and -N on DLCI 5) */
+	ts->next = tool_server_for_dlci[dlci];
 	tool_server_for_dlci[dlci] = ts;
 
 	sercomm_register_rx_cb(dlci, hdlc_tool_cb);
@@ -1611,6 +1666,74 @@ static const char *qemu_start(const char *bin, const char *elf, const char *log,
 }
 /* ====================================================================== */
 
+/* [2026-12-06] The interface Osmocom <-> phone (interface repository, `interface --help`):
+ * KEY=VALUE lines of /etc/default/osmo-interface (OSMO_INTERFACE), then of its defaults
+ * ($GSM_ROOT/interface/interface.env, OSMO_INTERFACE_DEFAULTS). The environment wins, then the
+ * first file: setenv(..., 0). no_rf and dspcon/qosmocon read the same files. */
+static int interface_file(const char *path)
+{
+	char line[512];
+	int n = 0;
+	FILE *f = fopen(path, "r");
+
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f)) {
+		char *k = line, *v, *e;
+
+		while (*k == ' ' || *k == '\t')
+			k++;
+		if (!strncmp(k, "export ", 7))
+			k += 7;
+		if (!((*k >= 'A' && *k <= 'Z') || (*k >= 'a' && *k <= 'z') || *k == '_'))
+			continue;
+		v = strchr(k, '=');
+		if (!v)
+			continue;
+		for (e = k; e < v; e++)
+			if (!((*e >= 'A' && *e <= 'Z') || (*e >= 'a' && *e <= 'z') ||
+			      (*e >= '0' && *e <= '9') || *e == '_'))
+				break;
+		if (e != v)
+			continue;
+		*v++ = 0;
+		e = v + strcspn(v, "#\r\n");
+		while (e > v && (e[-1] == ' ' || e[-1] == '\t'))
+			e--;
+		*e = 0;
+		if (e > v + 1 && (*v == '"' || *v == '\'') && e[-1] == *v) {
+			e[-1] = 0;
+			v++;
+		}
+		setenv(k, v, 0);
+		n++;
+	}
+	fclose(f);
+	return n;
+}
+
+static void interface_load(void)
+{
+	char def[PATH_MAX];
+	const char *l = getenv("OSMO_INTERFACE"), *d = getenv("OSMO_INTERFACE_DEFAULTS");
+	const char *root = getenv("GSM_ROOT");
+
+	interface_file(l && *l ? l : "/etc/default/osmo-interface");
+	if (!(d && *d)) {
+		snprintf(def, sizeof(def), "%s/interface/interface.env", root && *root ? root : "/opt/GSM");
+		d = def;
+	}
+	if (!interface_file(d))
+		fprintf(stderr, "interface : %s illisible : réglages par défaut du programme\n", d);
+}
+
+/* [2026-12-06] Its role, in yellow, on every start (stderr; plain when not a terminal) */
+static void role(const char *texte)
+{
+	int tty = isatty(2);
+	fprintf(stderr, "%s%s%s\n", tty ? "\033[1;33m" : "", texte, tty ? "\033[0m" : "");
+}
+
 int main(int argc, char **argv)
 {
 	int opt, flags, fd;
@@ -1618,6 +1741,11 @@ int main(int argc, char **argv)
 	const char *serial_dev = "/dev/ttyUSB1";
 	const char *layer2_un_path = "/tmp/osmocom_l2";
 	const char *loader_un_path = "/tmp/osmocom_loader";
+	int n_l2x = 1;		/* qosmocon -N: <layer2_un_path>_1 .. _n */
+	/* qosmocon -D: the DSP socket QEMU watches (hot plug), "none": no external DSP */
+	const char *dsp_sock = getenv("CALYPSO_DSP_EXTERN") && *getenv("CALYPSO_DSP_EXTERN")
+				? getenv("CALYPSO_DSP_EXTERN") : "/tmp/calypso_dsp.sock";
+	int i;
 	/* qosmocon */
 	const char *qemu_opt = NULL, *elf = NULL, *qemu_log = "qemu.log";
 	const char *qemu_pidfile = NULL, *pty_file = NULL;
@@ -1628,10 +1756,12 @@ int main(int argc, char **argv)
 	dnload.beacon_interval = DEFAULT_BEACON_INTERVAL;
 	dnload.do_chainload = 0;
 
+	role("qosmocon : le téléphone, côté ARM - QEMU Calypso + chargement du firmware, L1CTL sur les sockets osmocom_l2");
+	interface_load();
 	osmo_init_ignore_signals();
 
 	/* "+": options first, then file.bin, then -- and the QEMU arguments */
-	while ((opt = getopt(argc, argv, "+d:hl:p:m:cs:i:vQ:k:L:P:o:n")) != -1) {
+	while ((opt = getopt(argc, argv, "+d:hl:p:m:cs:N:D:i:vQ:k:L:P:o:n")) != -1) {
 		switch (opt) {
 		case 'p':
 			serial_dev = optarg;
@@ -1662,6 +1792,21 @@ int main(int argc, char **argv)
 			break;
 		case 's':
 			layer2_un_path = optarg;
+			break;
+		case 'N': {
+			char *end;
+
+			n_l2x = strtol(optarg, &end, 10);
+			if (!*optarg || *end || n_l2x < 0 || n_l2x > QOSMOCON_L2_MAX) {
+				fprintf(stderr, "qosmocon: -N takes a number of sockets "
+					"(0..%d), not '%s' (the path is -s)\n",
+					QOSMOCON_L2_MAX, optarg);
+				exit(2);
+			}
+			break;
+		}
+		case 'D':
+			dsp_sock = optarg;
 			break;
 		case 'l':
 			loader_un_path = optarg;
@@ -1702,6 +1847,27 @@ int main(int argc, char **argv)
 			fprintf(stderr, "qosmocon: no -kernel for QEMU: give -k file.elf "
 				"(or -p /dev/ttyXXX for a real phone)\n");
 			exit(2);
+		}
+		/* the DSP, taken hot by QEMU (calypso_trx.c pont_watch): present now or later */
+		setenv("CALYPSO_DSP_EXTERN", dsp_sock, 1);
+		if (strcmp(dsp_sock, "none")) {
+			char msg[160];
+
+			/* [2026-12-06] the pacing of run.sh (MODE=dsp): QEMU advances a frame only
+			 * once the DSP has finished the previous one (LOCKSTEP) and gives it one
+			 * burst per frame (STREAM). Without them the DSP does not follow: frames
+			 * skipped, TOA never settles. Fallback when the interface does not set them. */
+			setenv("CALYPSO_PONT_LOCKSTEP", "1", 0);
+			setenv("CALYPSO_BSP_STREAM", "1", 0);
+			snprintf(msg, sizeof(msg), "qosmocon : DSP pris à chaud sur %s "
+				 "(dspcon avant ou après ; il vient, part, revient : le firmware redémarre)",
+				 dsp_sock);
+			role(msg);
+			snprintf(msg, sizeof(msg), "qosmocon : cadencement LOCKSTEP=%s STREAM=%s",
+				 getenv("CALYPSO_PONT_LOCKSTEP"), getenv("CALYPSO_BSP_STREAM"));
+			role(msg);
+		} else {
+			role("qosmocon : sans DSP externe (-D none) - couche 1 gr-gsm de QEMU");
 		}
 		serial_dev = qemu_start(qemu_binary(qemu_opt, argv[0]), elf, qemu_log,
 					qemu_pidfile, extra, n_extra);
@@ -1748,6 +1914,17 @@ int main(int argc, char **argv)
 	if (register_tool_server(&dnload.layer2_server, layer2_un_path,
 				 SC_DLCI_L1A_L23) != 0)
 		exit(1);
+	dnload.layer2_server.kc_filter = 1;
+
+	/* qosmocon: more L1CTL sockets on DLCI 5: <-s path>_1 .. _n */
+	for (i = 0; i < n_l2x; i++) {
+		char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+
+		snprintf(path, sizeof(path), "%s_%d", layer2_un_path, i + 1);
+		if (register_tool_server(&dnload.layer2x_server[i], path,
+					 SC_DLCI_L1A_L23) != 0)
+			exit(1);
+	}
 
 	if (register_tool_server(&dnload.loader_server, loader_un_path,
 				 SC_DLCI_LOADER) != 0)

@@ -131,7 +131,7 @@ void calypso_l1_do_init(const char *firmware_elf)
      * ports, hence the check here - calypso_mb.c calls this before
      * calypso_trx_init(). */
     const char *ext = getenv("CALYPSO_DSP_EXTERN");
-    if (ext && *ext) {
+    if (ext && *ext && strcmp(ext, "none") != 0) {
         calypso_l1_disable("external DSP, CALYPSO_DSP_EXTERN");
         return;
     }

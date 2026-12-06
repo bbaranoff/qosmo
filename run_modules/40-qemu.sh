@@ -111,13 +111,13 @@ mod_qemu_start() {
     [ "$CALYPSO_GDB_PORT" = off ] || qx+=(-gdb "tcp::$CALYPSO_GDB_PORT")
     [ "${#qx[@]}" -gt 0 ] && mod_say "extra    : ${qx[*]}"
     : "${OSMOCON_MODEL:=romload}" "${OSMOCON_INTER_BYTE_DELAY:=100}" "${OSMOCON_DEBUG:=tr}"
-    : "${L1CTL_SOCK_PATH:=/tmp/osmocom_l2}"
+    : "${L1CTL_SOCK_PATH:=/tmp/osmocom_l2}" "${L1CTL_SOCK_N:=1}"   # + ${L1CTL_SOCK_PATH}_1.._N (qosmocon -N)
     mod_say "qosmocon : $QOSMOCON (QEMU $QEMU_BIN, gdbstub ARM : $CALYPSO_GDB_PORT)"
-    mod_say "firmware : $FIRMWARE_BIN (-m $OSMOCON_MODEL, L1CTL $L1CTL_SOCK_PATH)"
-    rm -f "${RUN_DIR}/qemu.pid" "$L1CTL_SOCK_PATH" 2>/dev/null
+    mod_say "firmware : $FIRMWARE_BIN (-m $OSMOCON_MODEL, L1CTL $L1CTL_SOCK_PATH + ${L1CTL_SOCK_N} : ${L1CTL_SOCK_PATH}_1..)"
+    rm -f "${RUN_DIR}/qemu.pid" "$L1CTL_SOCK_PATH" "$L1CTL_SOCK_PATH"_[0-9]* 2>/dev/null
     QEMU_CPU=arm946 setsid stdbuf -oL -eL "$QOSMOCON" -Q "$QEMU_BIN" -L "$qlog" -P "${RUN_DIR}/qemu.pid" \
         -o "${RUN_DIR}/modem.pty" -m "$OSMOCON_MODEL" -i "$OSMOCON_INTER_BYTE_DELAY" -d "$OSMOCON_DEBUG" \
-        -s "$L1CTL_SOCK_PATH" -k "$FIRMWARE_ELF" "$FIRMWARE_BIN" \
+        -s "$L1CTL_SOCK_PATH" -N "$L1CTL_SOCK_N" -D "${CALYPSO_DSP_EXTERN:-none}" -k "$FIRMWARE_ELF" "$FIRMWARE_BIN" \
         -- -monitor "unix:${RUN_DIR}/qemu-monitor.sock,server,nowait" "${qx[@]}" \
         >>"${LOG_DIR}/osmocon.log" 2>&1 </dev/null &
     printf '%s\n' "$!" > "${RUN_DIR}/osmocon.pid"

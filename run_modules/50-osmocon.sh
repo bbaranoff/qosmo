@@ -53,6 +53,6 @@ mod_osmocon_wait() {
 
 # qosmocon stops with QEMU (module qemu): nothing more here than the socket
 mod_osmocon_stop() {
-    rm -f "$L1CTL_SOCK_PATH"
+    rm -f "$L1CTL_SOCK_PATH" "$L1CTL_SOCK_PATH"_[0-9]*
     return 0
 }

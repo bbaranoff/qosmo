@@ -84,7 +84,7 @@ _reset() {
     # « $0 --stop » above stopped what this launcher started, by its pid files: no pattern kill
     # here (a qemu-system-arm or a qosmocon of c54x_exe/run.sh is not ours).
     local art
-    for art in "${L1CTL_SOCK_PATH:-/tmp/osmocom_l2}"; do
+    for art in "${L1CTL_SOCK_PATH:-/tmp/osmocom_l2}" "${L1CTL_SOCK_PATH:-/tmp/osmocom_l2}"_[0-9]*; do
         [ -e "$art" ] && rm -f "$art" 2>/dev/null && printf '  supprimé              %s\n' "$art" >&2
     done
     printf '\nÉtat propre. Relancez :\n' >&2
