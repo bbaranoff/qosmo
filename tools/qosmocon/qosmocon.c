@@ -1275,6 +1275,7 @@ static int parse_mode(const char *arg)
 	return MODE_INVALID;
 }
 
+#define FW_URL "https://github.com/bbaranoff/firmware/raw/main/board/compal_e88/layer1.highram"
 #define HELP_TEXT \
 	"[ -v | -h ] [ -d [t][r] ] [ -p /dev/ttyXXXX ]\n" \
 	"\t\t [ -c ] (enable chainloading of highram-images)\n" \
@@ -1300,7 +1301,14 @@ static int parse_mode(const char *arg)
 	"qosmocon alone (no file.bin, no -k, no -n, no -p) is the command of the bench:\n" \
 	"\t\t qosmocon -m romload -i 100 $GSM_ROOT/firmware/board/compal_e88/layer1.highram.bin\n" \
 	"\t\t ($GSM_ROOT: /opt/GSM by default; another image: $QOSMOCON_FIRMWARE or file.bin;\n" \
-	"\t\t  the DSP beside it: dspcon, see dspcon -h)\n"
+	"\t\t  the DSP beside it: dspcon, see dspcon -h)\n\n" \
+	"The firmware (OsmocomBB layer1, compal_e88) is in no package. It is in the firmware repository:\n" \
+	"\t\t " FW_URL ".bin\n" \
+	"\t\t " FW_URL ".elf\n" \
+	"to fetch both (the .elf is the -kernel of QEMU, next to the .bin):\n" \
+	"\t\t mkdir -p /opt/GSM/firmware/board/compal_e88 && cd /opt/GSM/firmware/board/compal_e88\n" \
+	"\t\t curl -fLO " FW_URL ".bin -O " FW_URL ".elf\n" \
+	"or the whole repository: git clone https://github.com/bbaranoff/firmware /opt/GSM/firmware\n"
 
 /* [2026-12-06] fs.protected_regular: in /dev/shm (sticky), opening with O_CREAT a file that
  * ANOTHER user owns is refused (EACCES), root included, unless the owner is the owner of the
@@ -1898,8 +1906,9 @@ int main(int argc, char **argv)
 		if (access(fw_default, R_OK) != 0) {
 			fprintf(stderr, "qosmocon: no file.bin given and the bench firmware is not there: %s\n"
 				"  give the image: qosmocon [-k firmware.elf] file.bin (-k: the -kernel of QEMU,\n"
-				"  default file.bin with .elf), or QOSMOCON_FIRMWARE, or install the firmware\n"
-				"  (package calypso-firmware, https://github.com/bbaranoff/firmware)\n", fw_default);
+				"  default file.bin with .elf), or QOSMOCON_FIRMWARE, or fetch the firmware:\n"
+				"  curl -fLO " FW_URL ".bin -O " FW_URL ".elf\n"
+				"  (qosmocon -h; https://github.com/bbaranoff/firmware)\n", fw_default);
 			exit(2);
 		}
 		dnload.filename = fw_default;
