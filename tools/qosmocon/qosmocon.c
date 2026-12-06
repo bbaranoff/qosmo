@@ -43,6 +43,7 @@
  *
  */
 
+#include <glob.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1301,6 +1302,38 @@ static int parse_mode(const char *arg)
 	"\t\t ($GSM_ROOT: /opt/GSM by default; another image: $QOSMOCON_FIRMWARE or file.bin;\n" \
 	"\t\t  the DSP beside it: dspcon, see dspcon -h)\n"
 
+/* [2026-12-06] fs.protected_regular: in /dev/shm (sticky), opening with O_CREAT a file that
+ * ANOTHER user owns is refused (EACCES), root included, unless the owner is the owner of the
+ * directory (root). A bench run once as a user then as root left such files: c54x_exe died on
+ * calypso_api_ram, QEMU silently stopped publishing calypso_horloge (no registration: the
+ * bridge dated the uplink 300 000 frames off). Root gives them to root, 0666: every account
+ * can then reopen them. Another account can only be told. */
+static void shm_partage(void)
+{
+	glob_t g;
+	struct stat sb;
+	size_t i;
+	int autres = 0;
+
+	if (glob("/dev/shm/calypso_*", 0, NULL, &g) != 0)
+		return;
+	for (i = 0; i < g.gl_pathc; i++) {
+		if (lstat(g.gl_pathv[i], &sb) != 0 || !S_ISREG(sb.st_mode))
+			continue;
+		if (geteuid() == 0) {
+			if (sb.st_uid != 0 && chown(g.gl_pathv[i], 0, 0) != 0)
+				autres++;
+			chmod(g.gl_pathv[i], 0666);
+		} else if (sb.st_uid != 0 && sb.st_uid != geteuid()) {
+			autres++;
+		}
+	}
+	globfree(&g);
+	if (autres)
+		fprintf(stderr, "%d file(s) /dev/shm/calypso_* belong to another account: the phone cannot "
+			"reopen them. As root: chown root /dev/shm/calypso_*\n", autres);
+}
+
 static int usage(const char *name)
 {
 	printf("Usage: %s ", name);
@@ -1765,6 +1798,7 @@ int main(int argc, char **argv)
 	role("qosmocon : le téléphone, côté ARM - QEMU Calypso + chargement du firmware, L1CTL sur les sockets osmocom_l2");
 	interface_load();
 	osmo_init_ignore_signals();
+	shm_partage();
 
 	/* "+": options first, then file.bin, then -- and the QEMU arguments */
 	while ((opt = getopt(argc, argv, "+d:hl:p:m:cs:N:D:i:vQ:k:L:P:o:n")) != -1) {
@@ -1863,8 +1897,9 @@ int main(int argc, char **argv)
 				 root && *root ? root : "/opt/GSM");
 		if (access(fw_default, R_OK) != 0) {
 			fprintf(stderr, "qosmocon: no file.bin given and the bench firmware is not there: %s\n"
-				"  give file.bin, or QOSMOCON_FIRMWARE, or install the firmware "
-				"(package calypso-firmware, https://github.com/bbaranoff/firmware)\n", fw_default);
+				"  give the image: qosmocon [-k firmware.elf] file.bin (-k: the -kernel of QEMU,\n"
+				"  default file.bin with .elf), or QOSMOCON_FIRMWARE, or install the firmware\n"
+				"  (package calypso-firmware, https://github.com/bbaranoff/firmware)\n", fw_default);
 			exit(2);
 		}
 		dnload.filename = fw_default;
