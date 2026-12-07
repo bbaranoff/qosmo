@@ -1306,7 +1306,7 @@ static int parse_mode(const char *arg)
 	"The firmware (OsmocomBB layer1, compal_e88) is in no package. It is in the firmware repository:\n" \
 	"\t\t " FW_URL ".bin\n" \
 	"\t\t " FW_URL ".elf\n" \
-	"qosmocon --dl-l1-web fetches both there, then starts (your choice: nothing is fetched without it).\n" \
+	"qosmocon --dl-l1-web fetches both there, then ends (your choice: nothing is fetched without it).\n" \
 	"By hand (the .elf is the -kernel of QEMU, next to the .bin):\n" \
 	"\t\t mkdir -p /opt/GSM/firmware/board/compal_e88 && cd /opt/GSM/firmware/board/compal_e88\n" \
 	"\t\t curl -fLO " FW_URL ".bin -O " FW_URL ".elf\n" \
@@ -1984,6 +1984,10 @@ int main(int argc, char **argv)
 				exit(1);
 			}
 			unsetenv("QOSMOCON_DL_BIN"); unsetenv("QOSMOCON_DL_ELF");
+			/* [2026-12-07] --dl-l1-web only fetches, then ends: QEMU is not started (it was
+			 * started before, and had to be stopped with Ctrl-C). Then: qosmocon. */
+			fprintf(stderr, "qosmocon: --dl-l1-web: firmware ready in %s (.bin and .elf). Now: qosmocon\n", fw_default);
+			exit(0);
 		}
 		if (access(fw_default, R_OK) != 0) {
 			fprintf(stderr, "qosmocon: no file.bin given and the bench firmware is not there: %s\n"
