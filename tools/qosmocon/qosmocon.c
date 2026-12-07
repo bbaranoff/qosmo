@@ -1806,6 +1806,29 @@ static void perf_rt(void)
 	fprintf(stderr, "qosmocon: perf: no priority (root or rtprio needed): under load the speech may crackle\n");
 }
 
+/* [2026-12-07] THE BENCH PROFILE OF osmo-operator, WHAT QEMU READS (hw/arm/calypso/calypso_trx.c), BY DEFAULT
+ * AT EVERY RUN. osmo-operator set it (14-demarrage.sh, /etc/default/osmo-banc of dsp-rom-max.sh, perf.sh);
+ * it was lost when the bench was split into dspcon / qosmocon / interface. Same values as
+ * environnement/bench.env; the DSP's are in dspcon (c54x_exe), the bridge's in interface.env.
+ * A value already given (environment, /etc/default/osmo-interface, interface.env) wins: setenv(.., 0).
+ *   LOCKSTEP, STREAM, EVENT_WAKE   QEMU advances a frame only when the DSP has finished the previous one,
+ *                                  woken at phase A / ARM EOI (perf.sh)
+ *   MONTANT_REQREF=0               IMMEDIATE ASSIGNMENT: BTS reference left as is (« ROM max ») */
+static const char *const profil_banc[][2] = {
+	{ "CALYPSO_PONT_LOCKSTEP", "1" },
+	{ "CALYPSO_BSP_STREAM", "1" },
+	{ "CALYPSO_PONT_EVENT_WAKE", "1" },
+	{ "MONTANT_REQREF", "0" },
+};
+
+static void profil_par_defaut(void)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(profil_banc) / sizeof(profil_banc[0]); i++)
+		setenv(profil_banc[i][0], profil_banc[i][1], 0);
+}
+
 static void interface_load(void)
 {
 	char def[PATH_MAX];
@@ -1900,6 +1923,7 @@ int main(int argc, char **argv)
 
 	role("qosmocon : le téléphone, côté ARM - QEMU Calypso + chargement du firmware, L1CTL sur les sockets osmocom_l2");
 	interface_load();
+	profil_par_defaut();
 	perf_rt();
 	osmo_init_ignore_signals();
 	shm_partage();
