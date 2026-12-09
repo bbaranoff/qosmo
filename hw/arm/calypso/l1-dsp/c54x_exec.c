@@ -4904,7 +4904,7 @@ _fbe = /*FIGE*/0;
                 /* PSHM MMR — push memory-mapped reg onto stack */
                 int mmr = op & 0x7F;
                 uint16_t val = data_read(s, mmr);
-                if (mmr == MMR_ST0) ; /* push ST0 (C-sweep) */
+                 /* push ST0 (C-sweep) */
                 s->sp = (s->sp - 1) & 0xFFFF;
                 data_write(s, s->sp, val);
                 return consumed + s->lk_used;

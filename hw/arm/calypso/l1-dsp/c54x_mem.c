@@ -461,8 +461,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     }
     /* MVPD overlay occupancy : count writes to [0x0080..0x27FF] during
      * boot phase. Env-gated CALYPSO_MVPD_TRACE=1. */
-    if (g_mvpd_trace_enabled > 0) {
-    }
     /* FBMODE-WR: who writes d_fb_mode (0x08f9) and with which value (wide vs
      * narrow search)? Switching to narrow after the boot reject means no more
      * cold acquisition. */

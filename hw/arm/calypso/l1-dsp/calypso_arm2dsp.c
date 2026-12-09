@@ -117,8 +117,8 @@ static void a2d_resolve(void)
         return;
     }
     a2d_on   = /*FIGE*/0;
-    a2d_word = a2d_env_u16("CALYPSO_ARM2DSP_TASKWORD", 0x0fff);
-    a2d_bit  = a2d_env_u16("CALYPSO_ARM2DSP_TASKBIT", 0x0002);
+    a2d_word = /*FIGE*/0x0fff;
+    a2d_bit  = /*FIGE*/0x0002;
 
     /* Background-enable handshake; independent of a2d_on. */
     /* @BEQUILLE - ARM2DSP_BGEN (+ _A / _C / _VAL / _POLLPC / _ONESHOT)
@@ -133,11 +133,11 @@ static void a2d_resolve(void)
      *             RAM itself (handshake ported to the ARM side).
      */
     a2d_bgen        = /*FIGE*/0;
-    a2d_bgen_a      = a2d_env_u16("CALYPSO_ARM2DSP_BGEN_A",      0x098a);
-    a2d_bgen_c      = a2d_env_u16("CALYPSO_ARM2DSP_BGEN_C",      0x098c);
-    a2d_bgen_val    = a2d_env_u16("CALYPSO_ARM2DSP_BGEN_VAL",    0x0001);
-    a2d_bgen_val_c  = a2d_env_u16("CALYPSO_ARM2DSP_BGEN_VAL_C",  a2d_bgen_val);
-    a2d_bgen_pollpc = a2d_env_u16("CALYPSO_ARM2DSP_BGEN_POLLPC", 0xdddb);
+    a2d_bgen_a      = /*FIGE*/0x098a;
+    a2d_bgen_c      = /*FIGE*/0x098c;
+    a2d_bgen_val    = /*FIGE*/0x0001;
+    a2d_bgen_val_c  = /*FIGE*/a2d_bgen_val;
+    a2d_bgen_pollpc = /*FIGE*/0xdddb;
     a2d_bgen_oneshot = /*FIGE*/1;
 
     /* CTRLSYS wire (RANK1): model the ARM's l1s_reset() write of d_ctrl_system
@@ -159,9 +159,9 @@ static void a2d_resolve(void)
      *             profiles.
      */
     a2d_ctrlsys        = /*FIGE*/0;
-    a2d_ctrlsys_cell   = a2d_env_u16("CALYPSO_ARM2DSP_CTRLSYS_CELL",   0x0810);
-    a2d_ctrlsys_bit    = a2d_env_u16("CALYPSO_ARM2DSP_CTRLSYS_VAL",    0x8000);
-    a2d_ctrlsys_pollpc = a2d_env_u16("CALYPSO_ARM2DSP_CTRLSYS_POLLPC", 0xa537);
+    a2d_ctrlsys_cell   = /*FIGE*/0x0810;
+    a2d_ctrlsys_bit    = /*FIGE*/0x8000;
+    a2d_ctrlsys_pollpc = /*FIGE*/0xa537;
 
 }
 

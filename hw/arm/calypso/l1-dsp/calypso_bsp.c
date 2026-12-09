@@ -331,7 +331,7 @@ static uint16_t bsp_apm_de_mav(double mav, int gain_db)
              * which the realistic air places at CALYPSO_AIR_REF_DBM (-40); the reference level
              * must be the same here, otherwise a cell played at -60 dBm comes out at a
              * different level in the model and in the rssi app. */
-            rf_ref = air_env_dbm("CALYPSO_AIR_REF_DBM", -40.0);
+            rf_ref = /*FIGE*/-40.0;
             /* Measured MAV of a GMSK burst modulated at 30000 (mean of |I|,|Q|: 1330..1400 at
              * amplitude 3000); 20929 would leave the cell 4 dB under its setpoint. */
             mav_ref = 13700.0;
@@ -1047,8 +1047,7 @@ static const uint8_t *air_ul_bits(uint32_t fn, unsigned tn)
 static void air_bruit(int16_t *iq, int n_ech)
 {
     static double sigma = -1; static uint32_t x = 0x9e3779b9u;
-    if (sigma < 0) sigma = 30000.0 * pow(10.0, (air_env_dbm("CALYPSO_AIR_BRUIT_DBM", -110.0)
-                                               - air_env_dbm("CALYPSO_AIR_REF_DBM", -40.0)) / 20.0);
+    if (sigma < 0) sigma = 30000.0 * pow(10.0, (/*FIGE*/-70.0) / 20.0);
     for (int k = 0; k < 2 * n_ech; k++) {
         double u = 0;
         for (int j = 0; j < 4; j++) { x = x * 1664525u + 1013904223u; u += (double)(x >> 8) / 16777216.0; }
@@ -1082,13 +1081,13 @@ static const uint8_t *air_choisir(uint32_t tick, int limite, uint32_t fn, unsign
     const uint8_t *b = NULL;
     double dbm = 0;
     if (cell < 0 || a == cell) {
-        if (!ul) { b = dl; dbm = air_env_dbm("CALYPSO_AIR_DL_DBM", -60.0) - calypso_bsp_get_last_att(); }
-        else     { b = air_ul_bits(fn, (pos + 5) & 7); dbm = air_env_dbm("CALYPSO_AIR_UL_DBM", -75.0); }
+        if (!ul) { b = dl; dbm = /*FIGE*/-60.0 - calypso_bsp_get_last_att(); }
+        else     { b = air_ul_bits(fn, (pos + 5) & 7); dbm = /*FIGE*/-75.0; }
     }
     typeof(g_air_pm[0][0]) *pm = &g_air_pm[fn % AIR_PM_RING][pos & 7];
     pm->fn = fn; pm->k = 1.0f;
     if (b) {
-        double r = *amp * pow(10.0, (dbm - air_env_dbm("CALYPSO_AIR_REF_DBM", -40.0)) / 20.0);
+        double r = /*FIGE*/*amp * pow(10.0, (dbm - -40.0) / 20.0);
         if (r > 32000.0) r = 32000.0;
         if (r < 1.0) r = 1.0;
         pm->k = (float)(r / *amp);
@@ -2494,12 +2493,7 @@ static void bsp_ts0_service(uint32_t tick_fn)
         /* TCH ONLY: CALYPSO_BSP_TCH_DECAL=<n> frames on the BCCH alignment. On SDCCH the DSP's A5 falls
          * on the delivered burst (+1 structural, [a5] "gap +1"); on TCH "gap +2": one frame too many,
          * downlink FACCH (UA) in Fire KO, RR Assignment Failure. */
-        {
-            int tch_decal = calypso_reglage("CALYPSO_BSP_TCH_DECAL", 0);   /* [2026-10-22] a chaud */
-            if (tch_decal && g_dedie_tn > 0 && g_dedie_genre == BSP_DEDIE_TCH) {
-                w = (w + tch_decal) % (int64_t)BSP_FN_MAX; if (w < 0) w += BSP_FN_MAX;
-            }
-        }
+        /* [2026-10-22] a chaud */
         /* IN TI DEDICATED MODE, THE MOBILE'S FRAME. The TI L1 writes a_a5fn = the fn it processes
          * (pont.c -> g_off_mobile); the BSP offset, aligned on the BCCH, can be 1 to 2 frames behind it
          * on TCH (shifted FACCH/TCH deinterleaving, A5 at the wrong fn -> every a_fd in Fire KO,
@@ -3099,8 +3093,8 @@ void calypso_bsp_init(C54xState *dsp)
      *      at 0x2a00..0x2a13 from PC=0x93a5, the real consumer routine, with
      *      AR3 post-incrementing. End-to-end proof.
      * Override via env if needed. */
-    bsp.daram_addr     = parse_uint_env("CALYPSO_BSP_DARAM_ADDR", 0x2a00);
-    bsp.daram_len      = parse_uint_env("CALYPSO_BSP_DARAM_LEN",  296);
+    bsp.daram_addr     = /*FIGE*/0x2a00;
+    bsp.daram_len      = /*FIGE*/296;
     bsp.bursts_seen = 0;
     bsp.bursts_written = 0;
     bsp.bursts_dropped_no_window = 0;
@@ -3110,13 +3104,13 @@ void calypso_bsp_init(C54xState *dsp)
      * the DARAM address the correlator really reads gets probed. Default OFF.
      * Removal criterion: DARAM target identified and a_pm / a_sync_demod
      * published nonzero by the DSP. */
-    bsp.bypass_bdlena = (uint8_t)parse_uint_env("CALYPSO_BSP_BYPASS_BDLENA", 0);
+    bsp.bypass_bdlena = /*FIGE*/0;
     /* Canary injection (debug): with CALYPSO_BSP_INJECT_CANARY=1 the BSP
      * overwrites every sample with the 0xCAFE marker before the DARAM write.
      * Combined with the data_read_locked canary watch in calypso_c54x.c, this
      * pinpoints WHERE the DSP reads the BSP buffer at runtime. Disable in
      * normal runs. */
-    bsp.inject_canary = (uint8_t)parse_uint_env("CALYPSO_BSP_INJECT_CANARY", 0);
+    bsp.inject_canary = /*FIGE*/0;
     bsp.bursts_dropped_queue_full = 0;
     bsp.bursts_dropped_stale = 0;
     memset(bsp.q, 0, sizeof(bsp.q));

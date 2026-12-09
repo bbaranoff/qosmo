@@ -29,7 +29,7 @@ int c54x_sondes = -1;
 void c54x_sondes_resoudre(void)
 {
     if (c54x_sondes >= 0) return;
-    c54x_sondes = /*FIGE*/calypso_gate("CALYPSO_SONDES", 0);
+    c54x_sondes = /*FIGE*/0;
 }
 
 /* ANNEAU-EXEC + dump on SP-CORRUPT (e.g. "SP-CORRUPT pc=0xeac9 op=0xe58b sp
@@ -904,8 +904,6 @@ int c54x_run(C54xState *s, int n_insns)
          * (LD (DP<<7|0x07)<<1,A). One compare per instruction and no log, so
          * no timing impact. Feeds the BLACKHOLE-CALA probe (self-CALA at
          * 0x70c3). */
-        if (s->pc == 0x834d) {
-        }
         uint16_t ds_before = s->delay_slots;  /* delay slots are counted in WORDS */
         /* SHADOW-DADST pre-capture (read-only). Gated on the DADST/DSADT
          * opcode (0x5a/0x5b/0x5e/0x5f) everywhere, not on PC 0x9a80, which
@@ -2328,8 +2326,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
             }
         }
         /* Start the cycle trace on the frame interrupt (vec 28). */
-        if (vec == C54X_IT_TPU_FRAME_VEC) {
-        }
     }
 
     /* Log interrupts: first 20 + every 100th, so we can count them.
