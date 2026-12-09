@@ -70,14 +70,7 @@ static void c54x_far_push(C54xState *s, uint16_t ret_pc)
 
 static void norm_tc(C54xState *s, int bit39, int bit38)
 {
-    static int garder = -1;
-    if (garder < 0) {
-        /* [2026-12-04] default 0, as the bench has run since run.sh exported it (CALYPSO_NORM_TC=1 restores) */
-        garder = /*FIGE*/0;
-    }
-    if (!garder) return;
-    if (bit39 != bit38) s->st0 |= ST0_TC;
-    else                s->st0 &= ~ST0_TC;
+    return;
 }
 
 static inline void c54x_f4_srcdst(uint16_t op, int *src, int *dst)
@@ -884,32 +877,6 @@ int c54x_exec_one(C54xState *s)
              * f274 a033 -> a040 -> f273 a076). On that path AR5=0x2c00 is the
              * reference and the IQ 0x2a00 sits in AR4/AR1, NOT in AR5.
              * Gate CALYPSO_FB_ENERGY; entry override CALYPSO_FB_CORR_ENTRY. */
-            if (is_call && src_pc == 0xb01e) {
-                /* CALA-FB: the dispatcher's NATIVE target plus d_task_md, logged
-                 * BEFORE any reroute. */
-                {static unsigned _cfn = 0;
-                   }
-                static int _fbe = -1; static uint16_t _fbentry = 0x94f5;
-                if (_fbe < 0) {
-                    /* @BEQUILLE — FB_ENERGY + FB_CORR_ENTRY  (CALYPSO_FB_ENERGY,
-                     *                CALYPSO_FB_CORR_ENTRY, default OFF)
-                     *   masks   : the missing NATIVE dispatch to the correlator.
-                     *             Execution is REROUTED to 0x9500 / 0x94f5 instead
-                     *             of letting the firmware get there on its own.
-                     *   remove  : once BRINT0 (vec 21) is served and the native
-                     *             path reaches the correlator by itself.
-                     *   ⚠️ Any measurement taken under this reroute is a measurement
-                     *   UNDER CRUTCH: on the pure native path this stage is NEVER
-                     *   executed ([2026-07-28] CALYPSO_WATCH_9F00_RD = 0). */
-_fbe = /*FIGE*/0;
-                }
-                if (_fbe && s->data[0x058a] == 5) {   /* d_task_md == 5 (FB command) */
-                    static unsigned _fbn = 0;
-                    if (_fbn++ < 32)
-                        ;
-                    tgt = _fbentry;
-                }
-            }
             /* Self-CALA black hole: fires ONCE when a CALA targets its own PC in
              * 0x7000-0x70FF (the 0x70c3 black hole). Reports the inherited DP, the
              * LUT slot read by the dispatcher at 0x834d (ea and value), and the
@@ -4424,24 +4391,19 @@ _fbe = /*FIGE*/0;
         int dst = (op >> 8) & 1;
         int sub = (op >> 9) & 0x07;  /* selects LD/LDU/LD,TS/LDR within case 1 */
         uint16_t val = data_read(s, addr);
-        {   /* LD-TRACE (CALYPSO_DISPATCH_PROBE, read-only), limited to the task
-             * dispatcher block 0xb05f..0xb078, so a few dozen lines at most.
-             *
-             * [2026-08-03] At 0xb060 (`10e1 0000` = LD *AR1(0), A), AR1 holds 0x0814
-             * (d_task_d, page W1) and the cell it points at holds 0x0018 (24, ALLC),
-             * both confirmed by the CHAIN-B05F probe, yet the accumulator comes out
-             * at 0x5294. The chain then compares 0x5294 against the constants
-             * 12/30/34, matches none and bails out to 0xb077, which is why index
-             * resolution is never reached and RX arming is never requested.
-             *
-             * Reading it: addr==0x0814 and val==0x0018 with a different final
-             * accumulator means the fault is in the accumulator write (sub, dst,
-             * sign extension); a different addr means resolve_smem after all. */
-            uint16_t _pc = s->last_exec_pc;
-            if (_pc >= 0xb05f && _pc <= 0xb078) {
-static unsigned _ltn = 0;
-            }
-        }
+        /* LD-TRACE (CALYPSO_DISPATCH_PROBE, read-only), limited to the task
+         * dispatcher block 0xb05f..0xb078, so a few dozen lines at most.
+         *
+         * [2026-08-03] At 0xb060 (`10e1 0000` = LD *AR1(0), A), AR1 holds 0x0814
+         * (d_task_d, page W1) and the cell it points at holds 0x0018 (24, ALLC),
+         * both confirmed by the CHAIN-B05F probe, yet the accumulator comes out
+         * at 0x5294. The chain then compares 0x5294 against the constants
+         * 12/30/34, matches none and bails out to 0xb077, which is why index
+         * resolution is never reached and RX arming is never requested.
+         *
+         * Reading it: addr==0x0814 and val==0x0018 with a different final
+         * accumulator means the fault is in the accumulator write (sub, dst,
+         * sign extension); a different addr means resolve_smem after all. */
         int64_t v;
         switch (sub) {
         case 0x0:  /* 0x1000: LD Smem, DST — signed (SXM honoured) */
@@ -5420,12 +5382,10 @@ static unsigned _ltn = 0;
             int ymod_d = (op >> 2) & 0x03;
             uint16_t xval_d = data_read(s, s->ar[xar_d]);
             uint16_t yval_d = data_read(s, s->ar[yar_d]);
-            {   /* MAC-PROBE (CALYPSO_MAC_PROBE, read-only, capped): traces the TOA
-                 * correlator at the dual MAC around PC=0xf170, showing Xmem (AR5,
-                 * I/Q) and Ymem (AR3, reference), their addresses and values, plus
-                 * T. Tells a DC reference (AR3) from an unfed I/Q buffer (AR5). */
-static unsigned _mpn = 0;
-            }
+            /* MAC-PROBE (CALYPSO_MAC_PROBE, read-only, capped): traces the TOA
+             * correlator at the dual MAC around PC=0xf170, showing Xmem (AR5,
+             * I/Q) and Ymem (AR3, reference), their addresses and values, plus
+             * T. Tells a DC reference (AR3) from an unfed I/Q buffer (AR5). */
             /* Post-modify (SPRU131G Table 5-8) */
             switch (xmod_d) {
             case 1: s->ar[xar_d]--; break;

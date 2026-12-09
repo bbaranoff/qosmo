@@ -174,12 +174,7 @@ void calypso_rif_flush(void)
  * getenv+atoi idiom, like the other thresholds of this model. */
 static unsigned rif_bp_max_skip(void)
 {
-    static int v = -1;
-    if (v < 0) {
-        v = /*FIGE*/200;
-           /* a valve at 0 would be a guaranteed stall */
-    }
-    return (unsigned)v;
+    return /*FIGE*/200;
 }
 
 /* §12.6 marks bit 2 "Unused" while §12.3 relies on it. RRDY is exposed as "data

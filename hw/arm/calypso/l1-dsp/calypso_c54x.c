@@ -595,9 +595,6 @@ int c54x_run(C54xState *s, int n_insns)
          * POPMs). One-shot, one frame.
          * The probe (OVLY-DUMP / OVLY-TRACE) is behind the switch; the
          * TEST_3FCD crutch it contains stays active. */
-        if (exec_pc >= 0x0100 && exec_pc <= 0x0160) {
-            static unsigned ot = 0; 
-        }
         if (exec_pc == 0xa4e4) {
             /* @BEQUILLE - INIT_435B (+ SEED_52FD)  (CALYPSO_INIT_435B_OFF=0 => ACTIVE;
              *              CALYPSO_SEED_52FD picks the value; the four .env profiles set 0)
@@ -731,48 +728,21 @@ int c54x_run(C54xState *s, int n_insns)
          * 0x5ac8 between 0xb382 and the RET at 0xab38. */
         /* [2026-09-23] Sondes pures GOLIVE-WATCH .. IMR-DYN. */
            /* C54X_SONDES : GOLIVE-WATCH .. IMR-DYN */
-        {
-            /* @BEQUILLE - KEEP_IMR (+ KEEP_IMR_VAL)  (CALYPSO_KEEP_IMR, EXISTS, default 1
-             *              in hack/native/native_helped/wire; fallback value 0x52fd)
-             *   masks   : the IMR clobber by 0xb37e (STM #0,IMR), which fires ~47 insns
-             *             after go-live armed it, and by 0xa509 (which strips bit 12).
-             *             s->imr is rewritten from the shadow data[0x435b] as soon as
-             *             bit 5 drops, over the whole region [0xa4ca..0xdea0].
-             *             Bit 5 is BRINT0 / vec 21, the "BSP buffer received" interrupt
-             *             that wakes the correlator. Measured: go-live arms IMR=0x52fd
-             *             178 times and 0xb37e wipes it each time; restoring only
-             *             0x3050/0x0050 (bit 5 clear) masks BRINT0 for good, IFR bit 5
-             *             stays pending for ever and the correlator is never dispatched.
-             *             Hence the restore uses the real image, not a constant.
-             *   remove  : when the firmware stops losing bit 5, that is when the go-live
-             *             sequence 0xa4c7 / 0xa51b / 0xa582 runs in the right order.
-             */
-            static int ki = -1; static uint16_t kiv = 0;
-            if (ki < 0) { ki = /*FIGE*/0;
-                kiv = /*FIGE*/0x52fd; }
-            if (ki && exec_pc >= 0xa4ca && exec_pc <= 0xdea0 && !(s->imr & 0x0020)) {
-                uint16_t img = s->data[0x435b];            /* shadow IMR (= 0x52fd) */
-                if (!(img & 0x0020)) img = kiv;            /* shadow without bit 5 -> fallback */
-                s->imr = img;
-                static unsigned kil = 0;
-                if (kil++ < 8)
-                    ;
-            }
-        }
-        if (exec_pc == 0xa4d4) {
-            uint16_t fl = s->data[0x3f70];
-            /* @BEQUILLE - FORCE_GOLIVE  (CALYPSO_FORCE_GOLIVE, atoi>0, default OFF;
-             *              empty in hack.env)
-             *   masks   : the go-live wait loop tests bit 1 of data[0x3f70], which only the
-             *             setter at 0xde9c writes, and that setter is itself conditioned on
-             *             the control cells 0x098a/0x098c that the ARM leaves at 0. The bit
-             *             is set here, at the 0xa4d4 test.
-             *   remove  : as soon as the ARM handshake (ARM2DSP_BGEN) gets the flow past
-             *             0xddf5 and the native setter 0xde9c runs.
-             */
-            /* WAIT-TEST (probe) behind the switch; FORCE_GOLIVE above stays
-             * active. */
-        }
+        /* @BEQUILLE - KEEP_IMR (+ KEEP_IMR_VAL)  (CALYPSO_KEEP_IMR, EXISTS, default 1
+         *              in hack/native/native_helped/wire; fallback value 0x52fd)
+         *   masks   : the IMR clobber by 0xb37e (STM #0,IMR), which fires ~47 insns
+         *             after go-live armed it, and by 0xa509 (which strips bit 12).
+         *             s->imr is rewritten from the shadow data[0x435b] as soon as
+         *             bit 5 drops, over the whole region [0xa4ca..0xdea0].
+         *             Bit 5 is BRINT0 / vec 21, the "BSP buffer received" interrupt
+         *             that wakes the correlator. Measured: go-live arms IMR=0x52fd
+         *             178 times and 0xb37e wipes it each time; restoring only
+         *             0x3050/0x0050 (bit 5 clear) masks BRINT0 for good, IFR bit 5
+         *             stays pending for ever and the correlator is never dispatched.
+         *             Hence the restore uses the real image, not a constant.
+         *   remove  : when the firmware stops losing bit 5, that is when the go-live
+         *             sequence 0xa4c7 / 0xa51b / 0xa582 runs in the right order.
+         */
 
 
         if (exec_pc == 0x8d00) {
@@ -849,29 +819,18 @@ int c54x_run(C54xState *s, int n_insns)
             }
         }
 
-        {
-            /* @BEQUILLE - FORCE_098  (CALYPSO_FORCE_098=<hexval>, default empty/OFF;
-             *              hack.env)
-             *   masks   : the ARM never sets the d_background handshake cells
-             *             0x098a/0x098c that the phase state machine (0xddeb, 0xde86)
-             *             reads back. They are written non-zero on the DSP side just BEFORE
-             *             the LD *(0x098c) / *(0x098a) of the setters (0xde86 on the GO
-             *             path, 0xde94, 0xb3e4), which tests whether the DSP then takes the
-             *             GO branch at 0xddf5, sets bit 1 and goes live.
-             *   remove  : as soon as CALYPSO_ARM2DSP_BGEN sets those cells through the ARM
-             *             bridge, with the right causality; calypso_hack.env already
-             *             declares the replacement.
-             */
-            static int f98 = -1; static uint16_t f98v = 0;
-            if (f98 < 0) {                f98v = /*FIGE*/0; f98 = /*FIGE*/0; }
-            if (f98 && (exec_pc == 0xde86 || exec_pc == 0xde94 || exec_pc == 0xb3e4 ||
-                        exec_pc == 0xa5bd)) {
-                s->data[0x098a] = f98v; s->data[0x098c] = f98v;
-                static unsigned f9c = 0;
-                if (f9c++ < 12)
-                    ;
-            }
-        }
+        /* @BEQUILLE - FORCE_098  (CALYPSO_FORCE_098=<hexval>, default empty/OFF;
+         *              hack.env)
+         *   masks   : the ARM never sets the d_background handshake cells
+         *             0x098a/0x098c that the phase state machine (0xddeb, 0xde86)
+         *             reads back. They are written non-zero on the DSP side just BEFORE
+         *             the LD *(0x098c) / *(0x098a) of the setters (0xde86 on the GO
+         *             path, 0xde94, 0xb3e4), which tests whether the DSP then takes the
+         *             GO branch at 0xddf5, sets bit 1 and goes live.
+         *   remove  : as soon as CALYPSO_ARM2DSP_BGEN sets those cells through the ARM
+         *             bridge, with the right causality; calypso_hack.env already
+         *             declares the replacement.
+         */
         /* [2026-09-23] Sondes pures SM-TRACE .. PBRET. */
            /* C54X_SONDES : SM-TRACE .. PBRET */
 
@@ -898,8 +857,6 @@ int c54x_run(C54xState *s, int n_insns)
          * SFTL (case 0x5). Captures the state BEFORE, for the A and B deltas,
          * the AR5 walk and the shadow-correct result; the logged PC shows
          * where it actually runs. */
-        uint16_t sd_lhi = 0, sd_llo = 0;
-        uint8_t  sd_sub = (exec_op >> 8) & 0xFF;
 /* [2026-09-23] sonde */
         /* PISTE-PC: step-by-step trace of a PC RANGE, with the real opcode as
          * the core sees it and the registers BEFORE execution. Env:
@@ -1174,34 +1131,6 @@ int c54x_run(C54xState *s, int n_insns)
              * are empty (no command in flight), so a real ARM command always wins.
              * 20 log lines.
              */
-            if (exec_pc == 0xb01c) {
-static unsigned _ftn = 0;
-                /* A reception command is never a single word. osmocom-bb
-                 * calypso/dsp.c:479 has three fields:
-                 *     void dsp_load_rx_task(task, burst_id, tsc) {
-                 *         db_w->d_task_d      = task;          // word 0
-                 *         db_w->d_burst_d     = burst_id;      // word 1
-                 *         db_w->d_ctrl_system |= tsc & 0x7;    // word 16
-                 *     }
-                 * d_task_md (word 4) is only used by FB/SB (prim_fbsb.c:279,379),
-                 * where it comes with an NDB parameter (d_fb_mode).
-                 *
-                 * Layout (T_DB_MCU_TO_DSP, include/calypso/dsp_api.h:82):
-                 *     word 0 d_task_d | 1 d_burst_d | 4 d_task_md | 16 d_ctrl_system
-                 * Bases: page 0 = 0x0800, page 1 = 0x0814, hence
-                 *     d_task_d      0x0800 / 0x0814
-                 *     d_burst_d     0x0801 / 0x0815
-                 *     d_ctrl_system 0x0810 / 0x0824
-                 *
-                 * The PAGE is the one the ARM designates: bit 0 of
-                 * d_dsp_page = B_GSM_TASK | w_page (dsp.c:471).
-                 *
-                 * burst_id CYCLES 0,1,2,3: the firmware calls RX NB four times and
-                 * only collects the data on the fourth answer (wiki
-                 * HardwareCalypsoDSP). TSC: CALYPSO_FORCE_TASK_TSC, default 7 (the
-                 * BCC measured on this network).
-                 */
-            }
 
             /* Mutual exclusion: in "init" mode the graft in
              * data_write_locked() does the work and this block must stay
@@ -1235,19 +1164,15 @@ static unsigned _ftn = 0;
         /* Pure probes DISPCALL .. B2SEQ-IN. DARAM-DUMP (/dev/shm file read by
          * tools/corr_iq.py) stays outside the switch. */
            /* C54X_SONDES : DISPCALL .. B2SEQ-IN */
-        {
-            /* DARAM-DUMP (CALYPSO_DARAM_DUMP): writes the correlator input
-             * buffer as binary IQ16, so tools/corr_iq.py --src bursts can
-             * measure coherence and dphi instead of judging by eye. */
-static FILE *_ddf = NULL; static unsigned _ddn = 0;
-            static uint16_t _ddpc = 0x9ac0; static unsigned _ddmax = 200;
-            static uint16_t _ddaddr = 0x2a00;   /* recorded base, see CALYPSO_DARAM_DUMP_ADDR */
-            /* Record only the passes that are searching for FCCH. Without
-             * this guard the _ddmax budget is spent during boot, while
-             * d_fb_mode (0x08f9) is 0, so the dump never shows the FB phase and
-             * reads as "the buffer never contains FCCH".
-             * CALYPSO_DARAM_DUMP_ANYMODE=1 records everything. */
-        }
+        /* DARAM-DUMP (CALYPSO_DARAM_DUMP): writes the correlator input
+         * buffer as binary IQ16, so tools/corr_iq.py --src bursts can
+         * measure coherence and dphi instead of judging by eye. */
+           /* recorded base, see CALYPSO_DARAM_DUMP_ADDR */
+        /* Record only the passes that are searching for FCCH. Without
+         * this guard the _ddmax budget is spent during boot, while
+         * d_fb_mode (0x08f9) is 0, so the dump never shows the FB phase and
+         * reads as "the buffer never contains FCCH".
+         * CALYPSO_DARAM_DUMP_ANYMODE=1 records everything. */
         /* [2026-09-23] Sondes pures DETECTOR-RUN .. BOOT-BRANCH. */
            /* C54X_SONDES : DETECTOR-RUN .. BOOT-BRANCH */
 
@@ -1578,43 +1503,32 @@ static FILE *_ddf = NULL; static unsigned _ddn = 0;
          * land in the middle of a RETD/RCD delay slot and corrupt the deferred
          * return. Both lead to SP over-pop, garbage DP and the self-CALA at
          * 0x70c3. */
-        {
-            static int dsp_yield = -1;
-            if (dsp_yield < 0) {
-                /* Default 32768 (2^15): the empirically tuned DSP / osmocon
-                 * interrupt cadence, on by default. Only an explicit
-                 * CALYPSO_DSP_YIELD=0 turns it off. */
-                dsp_yield = /*FIGE*/32768;
-            }
-            /* Yield only at an INTERRUPTIBLE point. The yield hands control to
-             * the main loop, which delivers the interrupt to the DSP, and on a
-             * real C54x an interrupt is only taken with INTM=0, outside a
-             * critical section. Breaking on a plain instruction counter lands
-             * in the middle of a dispatch sequence (INTM=1, DP inherited before
-             * the LDP), and the interrupt on resume then corrupts DP/ST0,
-             * giving a CALAD into the LUT (the 0x9207 wedge) or a self-CALA.
-             *
-             * The guards are the four non-interruptible states of the C54x:
-             *   delay_slots == 0 : not inside a delayed branch (RETD/RCD/CALLD/BD)
-             *   !rpt_active      : not inside an RPT - a single repeat is NOT
-             *                      interruptible on hardware until RC is
-             *                      exhausted, whereas RPTB is
-             *   INTM == 0        : interruptible, outside a critical section
-             *   plus the break happening after the PC and delay commit, so
-             *   never mid-instruction
-             * The hard cap at 4x forces a yield when INTM stays 1 abnormally
-             * long, to avoid starving the main loop; that case is traced
-             * below. */
-            if (dsp_yield > 0 && s->delay_slots == 0 && !s->rpt_active &&
-                ((executed >= (unsigned)dsp_yield && !(s->st1 & ST1_INTM)) ||
-                 executed >= (unsigned)dsp_yield * 4u)) {
-                /* Evidence for the gate: log the first breaks and every
-                 * cap-forced break (INTM=1, tolerated but illegal). Never
-                 * seeing a cap-forced break over N runs while 0x9207
-                 * disappears proves the gate rather than merely observing
-                 * it. */
-                break;   /* clean, interruptible boundary: the main loop serves I/O and interrupts */
-            }
+        /* Yield only at an INTERRUPTIBLE point. The yield hands control to
+         * the main loop, which delivers the interrupt to the DSP, and on a
+         * real C54x an interrupt is only taken with INTM=0, outside a
+         * critical section. Breaking on a plain instruction counter lands
+         * in the middle of a dispatch sequence (INTM=1, DP inherited before
+         * the LDP), and the interrupt on resume then corrupts DP/ST0,
+         * giving a CALAD into the LUT (the 0x9207 wedge) or a self-CALA.
+         *
+         * The guards are the four non-interruptible states of the C54x:
+         *   delay_slots == 0 : not inside a delayed branch (RETD/RCD/CALLD/BD)
+         *   !rpt_active      : not inside an RPT - a single repeat is NOT
+         *                      interruptible on hardware until RC is
+         *                      exhausted, whereas RPTB is
+         *   INTM == 0        : interruptible, outside a critical section
+         *   plus the break happening after the PC and delay commit, so
+         *   never mid-instruction
+         * The hard cap at 4x forces a yield when INTM stays 1 abnormally
+         * long, to avoid starving the main loop; that case is traced
+         * below. */
+        if (/*FIGE*/s->delay_slots == 0 && !s->rpt_active && ((executed >= 32768 && !(s->st1 & ST1_INTM)) || executed >= 131072)) {
+            /* Evidence for the gate: log the first breaks and every
+             * cap-forced break (INTM=1, tolerated but illegal). Never
+             * seeing a cap-forced break over N runs while 0x9207
+             * disappears proves the gate rather than merely observing
+             * it. */
+            break;   /* clean, interruptible boundary: the main loop serves I/O and interrupts */
         }
     }
     return executed;

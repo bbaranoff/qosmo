@@ -367,9 +367,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
      *   ARM reads 0xDEAD -> same cell, memory is coherent; look at PM/threshold.
      *   ARM reads 0x0000 -> ARM<->DSP desync. */
     {
-        static int sent = -1;
-        if (sent < 0) {sent = /*FIGE*/0;
-            ; }
         {
             /* Force a_pm (rxlev) on the array the ARM actually reads:
              * calypso_trx.c reads s->dsp->data[off/2+0x800], not api_ram. The
@@ -397,12 +394,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
                 }
                 if (rom_ecrit && (addr == 0x0831 || addr == 0x0845)) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
             }
-        }
-        if (sent && addr == 0x08f8) {
-            if (sent == 1) val = 0xDEAD;   /* FORCE mode (coherence test) */
-            static unsigned sn = 0;
-            if (sn++ < 40 || (sn % 2000) == 0)
-                ;
         }
     }
     stkw_rec(s, addr, val);   /* ORPHAN: stack-write ring */
@@ -1064,9 +1055,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         }
         if (s->api_ram)
             s->api_ram[woff] = val;
-        {   /* FBDET-API, DSP side: api_ram writes to d_fb_det / a_sync_demod. */
-static unsigned _fan = 0;
-        }
+        /* FBDET-API, DSP side: api_ram writes to d_fb_det / a_sync_demod. */
         /* === DSP->ARM STATUS / DEMOD probe (CCCH chain tracing) ===
          * Track DSP writes to the four critical mailbox regions :
          *   (1) a_pm[3]  + a_serv_demod[4]  on read page 0  : woff 0x30..0x36

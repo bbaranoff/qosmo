@@ -2457,23 +2457,6 @@ static void bsp_ts0_service(uint32_t tick_fn)
          * (A/B: twice as many frames dropped by the mobile). CALYPSO_BSP_RECALE=1
          * enables it. This path exits before `manques++`, so it blinds the
          * "manques" counter. */
-        if ((int32_t)((uint32_t)w - g_ts0_fn_max) > 0) {
-            static int recale = -1;
-            if (recale < 0) {                              recale = /*FIGE*/0;   /* OFF by default: see above */
-                               }
-            if (recale) {
-                unsigned j = g_ts0_fn_max % BSP_TS0_RING;
-                if (g_ts0[j].valid && g_ts0[j].fn == g_ts0_fn_max) {
-                    int64_t recul = (int64_t)(uint32_t)w - (int64_t)g_ts0_fn_max;
-                    g_ts0_offset -= recul;
-                    if (g_ts0_offset < 0) g_ts0_offset += BSP_FN_MAX;
-                    g_ts0_recales++;
-                    g_ts0_recul_total += recul;
-                    bsp_ts0_livrer(tick_fn, j);
-                    return;
-                }
-            }
-        }
         manques++;
         if (g_dedie_tn > 0 && bsp_dedie_trame((uint32_t)w)) {
             /* Dedicated channel frame skipped entirely: out of reach of
@@ -3354,13 +3337,11 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
      *   retirer : once calypso_iota_take_bdl_pulse() is fed by the TPU RX window
      *             and consumed on the live path (see TPU_RX_WIRE).
      */
-    {
       /* MISSION-GATE: raise BRINT0 only while the DSP is actually on the FB/SB
        * mission (d_task_md), so the correlator wakeup lands at the right moment,
        * like the real "buffer received" on silicon.
        * FB=5 SB=6 TCH_FB=8 TCH_SB=9 (osmocom l1_environment.h). */
       c54x_task_md(bsp.dsp);
-       }
 
     /* RX-FBFLAGS on the LIVE path (rx_burst). The dispatcher at
      * 0x8d00 -> 0xa076 is PURE POLLING (BITF/BC on RAM), so no interrupt or INTM
@@ -3377,9 +3358,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
      *             so remove that one first.
      *   NB      : encloses POKE_TASK_MD and POKE_DISPATCH below.
      */
-    {
-      c54x_task_md(bsp.dsp);
-       }
+    c54x_task_md(bsp.dsp);
 
     /* @BEQUILLE — BSP_DISPATCH_FB (+ _TGT, _NOIMR, _ONESHOT)  (CALYPSO_BSP_DISPATCH_FB,
      *              EXISTS, default OFF ; calypso_wire.env:=1)
@@ -3393,29 +3372,11 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
      *   retirer : once 0x7234 reaches 0x8341 and populates these slots by itself;
      *             the IMR unmask is separable (CALYPSO_BSP_DISPATCH_NOIMR=1).
      */
-    { static int _di = -1; static uint16_t _tgt = 0; static int _os = -1; static int _done = 0;
-      if (_di < 0) { _di = /*FIGE*/0;
-        _tgt = /*FIGE*/0x8d00;
-        _os = /*FIGE*/0; } /* default target 0x8d00.
-        * ONESHOT installs and raises BRINT0 only ONCE instead of re-dispatching
-        * every frame; re-dispatching congests the correlator, which re-enters in
-        * a loop without finishing. One pulse lets it run a full pass. */
-      uint16_t _md2 = c54x_task_md(bsp.dsp);
-      int _fb2 = (_md2 == 5 || _md2 == 6 || _md2 == 8 || _md2 == 9);
-      if (_di && _fb2 && bsp.dsp && bsp.dsp->running && !(_os && _done)) {
-        _done = 1;
-        bsp.dsp->data[0x43c0] = _tgt;   /* terminal BACC slot 0xb40f (was go-live 0xa4c7) */
-        bsp.dsp->data[0x4387] = _tgt;   /* idle/CALA slot 0xb01e (was stub 0xab38) */
-        bsp.dsp->data[0x43d8] = _tgt;   /* reseed slot (was stub 0xab38) */
-        /* NOIMR: unmasking the IMR is separable from installing the handler.
-           * The unmask preempts the FB routine 6 instructions after entry
-           * (interrupt to vec21/0x00d4), so CALYPSO_BSP_DISPATCH_NOIMR=1
-           * installs the handler WITHOUT touching the IMR. */
-          bsp.dsp->imr |= 0x0200;   /* bit9: route the frame scheduler */
-        static unsigned _dl = 0;
-        if (_dl++ < 8)
-            ;
-      } }
+       /* default target 0x8d00.
+    * ONESHOT installs and raises BRINT0 only ONCE instead of re-dispatching
+    * every frame; re-dispatching congests the correlator, which re-enters in
+    * a loop without finishing. One pulse lets it run a full pass. */
+      c54x_task_md(bsp.dsp);
 
     /* [2026-09-19] Deposit the WHOLE burst. The DARAM write used to be clamped to
      * bsp.daram_len, a length read back from the DMA page register, which is 96 on
