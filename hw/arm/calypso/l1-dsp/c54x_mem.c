@@ -79,16 +79,10 @@ uint16_t data_read(C54xState *s, uint16_t addr)
                 static unsigned n_print;
                 if ((tot == 1 || (tot % 20000) == 0) && n_print < 20) {
                     n_print++;
-                    fprintf(stderr, "[c54x] FEED-DST A(DMA 0x0cce)=%llu "
-                            "B(corr 0x4c00)=%llu\n", n_rd[0], n_rd[1]);
                     for (int z = 0; z < 2; z++) {
-                        fprintf(stderr, "[c54x] FEED-DST   %s PC:",
-                                z == 0 ? "A" : "B");
                         for (int j = 0; j < npc[z]; j++)
-                            fprintf(stderr, " 0x%04x(%u)", pcs[z][j], pcn[z][j]);
-                        fprintf(stderr, "%s\n", npc[z] ? "" : " (no read)");
+                            ;
                     }
-                    fflush(stderr);
                 }
             }
         }
@@ -120,8 +114,7 @@ uint16_t data_read(C54xState *s, uint16_t addr)
             else { _rv = _hv ? _sq : s->data[addr]; }
             static unsigned _sl = 0;
             if (_sl++ < 24)
-                fprintf(stderr, "[c54x] FB-STREAM addr=0x%04x -> 0x%04x (cell 0x%04x) hv=%d PC=0x%04x\n",
-                        addr, _rv, s->data[addr], _hv, s->pc);
+                ;
             return _rv;
         }
     }
@@ -135,8 +128,7 @@ uint16_t data_read(C54xState *s, uint16_t addr)
              * exclusion, to locate the real source I/Q buffer. */
             static unsigned _n9 = 0;
             if (_n9++ < 200)
-                fprintf(stderr, "[c54x] WATCH-9F00-RD PC=0x%04x reads addr=0x%04x val=0x%04x insn=%u\n",
-                        s->pc, addr, s->data[addr], s->insn_count);
+                ;
         }
     }
     /* Correlator read tracer (env-gated CALYPSO_CORRELATOR_TRACE=1): records
@@ -160,11 +152,6 @@ uint16_t data_read(C54xState *s, uint16_t addr)
              * plus the values under the other pointers during the I/Q read. */
             int64_t a = (s->a & 0x8000000000LL) ? (int64_t)(s->a | ~0xFFFFFFFFFFLL) : (int64_t)s->a;
             int64_t b = (s->b & 0x8000000000LL) ? (int64_t)(s->b | ~0xFFFFFFFFFFLL) : (int64_t)s->b;
-            fprintf(stderr, "[c54x] IQ-READ #%u addr=0x%04x val=0x%04x PC=0x%04x A=%lld B=%lld "
-                    "T=%04x s=%p | AR3=%04x[%04x] AR4=%04x[%04x] AR5=%04x[%04x] insn=%u\n",
-                    iqr, addr, val, s->pc, (long long)a, (long long)b, s->t, (void*)s,
-                    s->ar[3], s->data[s->ar[3]], s->ar[4], s->data[s->ar[4]],
-                    s->ar[5], s->data[s->ar[5]], s->insn_count);
             iqr++;
         }
         /* SPAN write-vs-read: at detection time, dump once the contiguous span
@@ -176,11 +163,8 @@ uint16_t data_read(C54xState *s, uint16_t addr)
         static int span_done = 0;
         if (!span_done && s->insn_count > 60000000u) {
             span_done = 1;
-            fprintf(stderr, "[c54x] SPAN-READ  data[0x2a00..0x2a1f] insn=%u:", s->insn_count);
-            for (int _i = 0; _i < 32; _i++) fprintf(stderr, " %04x", s->data[0x2a00 + _i]);
-            fprintf(stderr, "\n[c54x] SPAN-WRITE bsp_buf[0..31] (bsp_len=%d):", s->bsp_len);
-            for (int _i = 0; _i < 32 && _i < s->bsp_len; _i++) fprintf(stderr, " %04x", s->bsp_buf[_i]);
-            fprintf(stderr, "\n");
+            for (int _i = 0; _i < 32; _i++) ;
+            for (int _i = 0; _i < 32 && _i < s->bsp_len; _i++) ;
         }
     }
     /* MTTCG: guards DARAM access, since the DSP and ARM-OVLY can race.
@@ -204,15 +188,9 @@ uint16_t g_rmap_pclo, g_rmap_pchi;
 
 static void rmap_dump(void)
 {
-    fprintf(stderr, "[c54x] RMAP PC 0x%04x..0x%04x  reads=%u  PCs=%d%s\n",
-            g_rmap_pclo, g_rmap_pchi, g_rmap_tot, g_rmap_n,
-            g_rmap_n >= RMAP_PCS ? "  *** SATURATED ***" : "");
     for (int i = 0; i < g_rmap_n; i++) {
-        fprintf(stderr, "[c54x] RMAP   PC=0x%04x n=%-7u reads 0x%04x..0x%04x  ex:",
-                g_rmap[i].pc, g_rmap[i].n, g_rmap[i].amn, g_rmap[i].amx);
         for (int k = 0; k < g_rmap[i].na && k < 8; k++)
-            fprintf(stderr, " %04x", g_rmap[i].a[k]);
-        fprintf(stderr, "\n");
+            ;
     }
 }
 
@@ -224,8 +202,6 @@ static void rmap_note(uint16_t addr, uint16_t pc)
         const char *lo = calypso_getenv("CALYPSO_RMAP_PCLO"), *hi = calypso_getenv("CALYPSO_RMAP_PCHI");
         g_rmap_pclo = lo ? (uint16_t)strtoul(lo, NULL, 0) : 0x9f00;
         g_rmap_pchi = hi ? (uint16_t)strtoul(hi, NULL, 0) : 0x9fff;
-        if (g_rmap_on)
-            fprintf(stderr, "[c54x] RMAP armed PC 0x%04x..0x%04x\n", g_rmap_pclo, g_rmap_pchi);
     }
     if (!g_rmap_on || pc < g_rmap_pclo || pc > g_rmap_pchi) return;
 
@@ -340,10 +316,6 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
         if (p3_en < 0) p3_en = calypso_gate("CALYPSO_PROBE_3FAD_GATE", 0);
         if (p3_en && p3_n < 200) {
             p3_n++;
-            fprintf(stderr, "[c54x] PROBE-3FAD-GATE @0x8753 val=0x%04x bit15=%d "
-                    "(=>TC/kernel) task_md0=0x%04x xpc=%d insn=%u\n",
-                    s->data[0x3fad], !!(s->data[0x3fad] & 0x8000),
-                    s->data[0x0804], s->xpc, s->insn_count);
         }
         /* @BEQUILLE - FORCE_3FAD_KERNEL  (CALYPSO_FORCE_3FAD_KERNEL, default OFF)
          *   masque  : the producer of the "burst ready" flag data[0x3fad] bit15.
@@ -390,9 +362,6 @@ static void stkw_rec(C54xState *s, uint16_t addr, uint16_t val)
             const char *te = calypso_getenv("CALYPSO_TRACK_STKVAL");
             tval = (te && *te) ? (int)strtol(te, NULL, 0) : 0x3125;
         }
-        if (tval >= 0 && val == (uint16_t)tval)
-            fprintf(stderr, "[c54x] STK-PUSH val=0x%04x addr=0x%04x PC=0x%04x op=0x%04x SP=0x%04x insn=%u\n",
-                    val, addr, s->pc, prog_fetch(s, s->pc), s->sp, s->insn_count);
     }
 }
 
@@ -410,10 +379,6 @@ static int scratchwr_on(void)
     static int g = -1;
     if (g < 0) {
         g = calypso_gate("CALYPSO_SCRATCH_WR", 0);
-        fprintf(stderr, "[c54x] SCRATCH-WR %s: writes to 0x0060-0x007F "
-                "(DARAM scratch-pad + PROGRAM space via MVDP) — area of the "
-                "FIRS coefficients (pmad=0x0061)\n",
-                g ? "ACTIVE" : "INACTIVE (default)");
     }
     return g;
 }
@@ -441,17 +406,7 @@ void scratchwr_note(C54xState *s, uint16_t a, uint16_t v, const char *espace)
     unsigned idx = (zone == 0) ? (unsigned)(a - 0x0060) : (unsigned)(a - 0x2CB0);
     if (idx < 0x20 && shown[zone][idx] < 3) {
         shown[zone][idx]++;
-        fprintf(stderr, "[c54x] SCRATCH-WR %s[0x%04x] <- 0x%04x PC=0x%04x insn=%u%s\n",
-                espace, a, v, s->pc, s->insn_count,
-                (a >= 0x0061 && a <= 0x0066) ? "  <<<< COEFFICIENTS (destination)" :
-                (a >= 0x2CB9 && a <= 0x2CBF) ? "  <<<< SOURCE of the table" : "");
     }
-    if (((cum[0] + cum[1]) % 500) == 0)
-        fprintf(stderr, "[c54x] SCRATCH-WR summary: scratch(0x60-0x7F)=%llu "
-                "source(0x2CB0-0x2CBF)=%llu | of which coefficients(0x61-0x66)=%llu "
-                "useful source(0x2CB9-0x2CBF)=%llu\n",
-                (unsigned long long)cum[0], (unsigned long long)cum[1],
-                (unsigned long long)cum_coef, (unsigned long long)cum_src);
 }
 
 /* origin of the last TOA written by the ROM (see the probe on 0x08fa) */
@@ -473,11 +428,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         if (on && g_piege_pile_on && (uint16_t)(addr - g_piege_pile_sp) < 4u && s->insn_count > 3000000) {
             static unsigned n;
             if (n++ < 12) {
-                printf("  [piege-pile] data[0x%04x] %04x -> %04x during the IRQ (interrupted SP 0x%04x) pc=0x%04x xpc=%u op=0x%04x "
-                       "SP=%04x DP=%03x ST1=%04x AR0..7=%04x %04x %04x %04x %04x %04x %04x %04x insn=%u [%u]\n",
-                       addr, s->data[addr], val, g_piege_pile_sp, s->pc, s->xpc, s->prog[s->pc], s->sp, s->st0 & 0x1ff,
-                       s->st1, s->ar[0], s->ar[1], s->ar[2], s->ar[3], s->ar[4], s->ar[5], s->ar[6], s->ar[7],
-                       s->insn_count, n);
                 if (n <= 2) { extern void c54x_anneau_vider_stdout(const char *etiquette, unsigned n_max);
                               c54x_anneau_vider_stdout("piege-pile", 200); }
             }
@@ -505,9 +455,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         static unsigned n;
         if (n++ < 80) {
             const uint16_t *w0 = &s->data[0x0800], *w1 = &s->data[0x0814];
-            printf("  [etat-tch] 3fba %d -> %d PC=0x%04x xpc=%u | W0 task_d=%u ctrl_tch=%04x d_fn=%04x | W1 task_d=%u ctrl_tch=%04x d_fn=%04x | 4364=%u 3fb8=%04x insn=%u\n",
-                   (int16_t)s->data[0x3fba], (int16_t)val, s->pc & 0xffff, s->xpc, w0[0], w0[9], w0[8], w1[0], w1[9], w1[8],
-                   s->data[0x4364], s->data[0x3fb8], s->insn_count);
         }
     }
     /* [base-tch] base of the TCH state table (b928: 0xde57 if data[0x3fab] bit8, otherwise 0xde27
@@ -517,18 +464,12 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         static unsigned n;
         if (n++ < 40) {
             uint16_t pg = s->data[0x3fc1];
-            printf("  [base-tch] 4366 <- de57 PC=0x%04x 3fab=%04x 3fc1=%04x word9=%04x word0=%04x 3fba=%d 4364=%u insn=%u\n",
-                   s->pc & 0xffff, s->data[0x3fab], pg, s->data[(uint16_t)(pg + 9)], s->data[pg],
-                   (int16_t)s->data[0x3fba], s->data[0x4364], s->insn_count);
         }
     }
     if (addr == 0x3fab && (val & 0x100) && !(s->data[0x3fab] & 0x100) && s->insn_count > 3000000) {
         static unsigned n;
         if (n++ < 40) {
             uint16_t pg = s->data[0x3fc1];
-            printf("  [base-tch] 3fab bit8 <- 1 (%04x) PC=0x%04x 3fc1=%04x word9=%04x word0=%04x 3fba=%d 4364=%u insn=%u\n",
-                   val, s->pc & 0xffff, pg, s->data[(uint16_t)(pg + 9)], s->data[pg], (int16_t)s->data[0x3fba],
-                   s->data[0x4364], s->insn_count);
         }
     }
     {                     /* see calypso_c54x.h */
@@ -570,12 +511,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
             uint16_t old = s->data[addr];
             if (old != val || _n < 8) {
                 _n++;
-                fprintf(stderr, "[dispatch] *** data[0x43d8] : 0x%04x -> 0x%04x "
-                        "by PC=0x%04x%s  (data[0x43b0]=0x%04x) insn=%u\n",
-                        old, val, s->pc,
-                        (val == 0xa5cd) ? "  <<< RX ARMING INSTALLED!" :
-                        (val == 0xab38) ? "  (shared RET = empty slot)" : "",
-                        s->data[0x43b0], s->insn_count);
             }
         }
     }
@@ -593,8 +528,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         if (_wac < 0) _wac = calypso_gate("CALYPSO_WATCH_ACD", 0);
         if (_wac) { static unsigned _nac = 0;
             if (_nac++ < 60)
-                fprintf(stderr, "[c54x] WATCH-ACD DSP-opcode-write data[0x%04x]=0x%04x (was 0x%04x) PC=0x%04x insn=%u\n",
-                        addr, val, s->data[addr], s->pc, s->insn_count); }
+                ; }
     }
     /* WATCH-2A00 (gate CALYPSO_WATCH_2A00): traces every OPCODE write to the IQ
      * buffer 0x2a00..0x2a07. feed_iq writes s->data[] directly, bypassing
@@ -606,9 +540,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         if (_w2a) {
             static unsigned _n2a = 0;
             if (_n2a++ < 80)
-                fprintf(stderr, "[c54x] WATCH-2A00 opcode-write data[0x%04x]=0x%04x "
-                        "(was 0x%04x) PC=0x%04x s=%p insn=%u\n",
-                        addr, val, s->data[addr], s->pc, (void*)s, s->insn_count);
+                ;
         }
     }
     /* WATCH-9200 (gate CALYPSO_WATCH_9200): the demod (0x9fab-0x9fb5) reads
@@ -621,8 +553,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         if (_w92) {
             static unsigned _n92 = 0;
             if (_n92++ < 80)
-                fprintf(stderr, "[c54x] WATCH-9200 opcode-write data[0x%04x]=0x%04x (was 0x%04x) PC=0x%04x insn=%u\n",
-                        addr, val, s->data[addr], s->pc, s->insn_count);
+                ;
         }
     }
     /* WATCH-RESULT (gate CALYPSO_WATCH_RESULT): traces OPCODE writes to the
@@ -638,8 +569,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
                               (addr==0x08FA)?"TOA":(addr==0x08FB)?"PM":
                               (addr==0x08FC)?"ANGLE":"SNR";
             if (_nr++ < 120)
-                fprintf(stderr, "[c54x] WATCH-RESULT data[0x%04x]=%-8s 0x%04x (was 0x%04x) PC=0x%04x insn=%u\n",
-                        addr, _nm, val, s->data[addr], s->pc, s->insn_count);
+                ;
         }
     }
     /* WATCH-0810 (gate CALYPSO_WATCH_0810): traces every DSP-side write to
@@ -654,9 +584,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         if (w810) {
             static unsigned n810 = 0;
             if (n810++ < 200)
-                fprintf(stderr, "[c54x] WATCH-0810 DSP-write data[0x0810]=0x%04x "
-                        "(was 0x%04x) PC=0x%04x insn=%u\n",
-                        val, s->data[0x0810], s->pc, s->insn_count);
+                ;
         }
     }
     /* WRITE-WATCH (read-only, cap 80): who writes 0x434f (FIFO write pointer),
@@ -667,8 +595,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     if (addr == 0x434f || addr == 0x434e || addr == 0x3f6d) {
         static unsigned ww = 0;
         if (ww++ < 80)
-            fprintf(stderr, "[c54x] WRITE-WATCH data[0x%04x] <- 0x%04x PC=0x%04x insn=%u\n",
-                    addr, val, s->pc, s->insn_count);
+            ;
     }
     /* F70-SETBIT1 (read-only, cap 40): bit1 of data[0x3f70] is the flag that
      * leaves the wait loop (tested at 0xa4d4, RET if TC). Logs only when bit1
@@ -677,8 +604,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     if (addr == 0x3f70 && (val & 0x0002)) {
         static unsigned f70 = 0;
         if (f70++ < 40)
-            fprintf(stderr, "[c54x] F70-SETBIT1 data[0x3f70] 0x%04x->0x%04x PC=0x%04x insn=%u\n",
-                    s->data[0x3f70], val, s->pc, s->insn_count);
+            ;
     }
     /* VEC-INSTALL (read-only, cap 200): the runtime vector table lives in DARAM
      * at 0x0080 (IPTR=1, OVLY). Measured cold: vec19 (FRAME) at 0xcc and vec21
@@ -693,10 +619,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         if (vi++ < 200) {
             int vec = (addr - 0x0080) / 4;
             int word = (int)((addr - 0x0080) & 3);
-            fprintf(stderr, "[c54x] VEC-INSTALL vec%d@0x%04x w%d <- 0x%04x %s PC=0x%04x insn=%u\n",
-                    vec, addr, word, val,
-                    (vec==19?"<FRAME":(vec==21?"<BRINT0":"")),
-                    s->pc, s->insn_count);
         }
     }
     /* TASKTAB-WR (read-only): who seeds data[0x4c5b/0x4c5c], the task table read
@@ -706,8 +628,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     if (addr >= 0x4c5b && addr <= 0x4c5d) {
         static unsigned ttab_n = 0;
         if (ttab_n++ < 80)
-            fprintf(stderr, "[c54x] TASKTAB-WR data[0x%04x] <- 0x%04x PC=0x%04x insn=%u\n",
-                    addr, val, s->pc, s->insn_count);
+            ;
     }
     /* ARM<->DSP coherence sentinel (CALYPSO_FBDET_SENTINEL=1): forces every DSP
      * write of d_fb_det (0x08f8) to 0xDEAD. The ARM reads that word through
@@ -718,8 +639,8 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     {
         static int sent = -1;
         if (sent < 0) { const char *e = calypso_getenv("CALYPSO_FBDET_SENTINEL"); sent = e ? atoi(e) : 0;
-            if (sent==1) fprintf(stderr, "[c54x] FBDET-SENTINEL=1 FORCE: data[0x08f8] forced to 0xDEAD\n");
-            else if (sent==2) fprintf(stderr, "[c54x] FBDET-SENTINEL=2 MONITOR: logs the real value written to 0x08f8 (no forcing)\n"); }
+            if (sent==1) ;
+            else ; }
         {
             /* Force a_pm (rxlev) on the array the ARM actually reads:
              * calypso_trx.c reads s->dsp->data[off/2+0x800], not api_ram. The
@@ -758,8 +679,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
             if (sent == 1) val = 0xDEAD;   /* FORCE mode (coherence test) */
             static unsigned sn = 0;
             if (sn++ < 40 || (sn % 2000) == 0)
-                fprintf(stderr, "[c54x] FBDET-SENTINEL #%u DSP write d_fb_det[0x08f8] orig=0x%04x%s PC=0x%04x insn=%u\n",
-                        sn, orig, (sent==1) ? " ->0xDEAD" : " (monitor)", s->pc, s->insn_count);
+                ;
         }
     }
     stkw_rec(s, addr, val);   /* ORPHAN: stack-write ring */
@@ -782,8 +702,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     if (addr == 0x08f9) {
         static unsigned fm = 0;
         if (fm < 40) {
-            fprintf(stderr, "[c54x] FBMODE-WR #%u d_fb_mode <- 0x%04x PC=0x%04x insn=%u\n",
-                    fm, val, s->pc, s->insn_count);
             fm++;
         }
     }
@@ -794,15 +712,13 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         if ((addr >= 0x0060 && addr <= 0x0070) || (addr >= 0x3dc0 && addr <= 0x3dc2)) {
             static unsigned wf = 0;
             if (wf++ < 80)
-                fprintf(stderr, "[c54x] FBWATCH-FLAG data[0x%04x] <- 0x%04x PC=0x%04x insn=%u%s\n",
-                        addr, val, s->pc, s->insn_count, val ? "  *** NON-ZERO ***" : "");
+                ;
         }
         /* (3) does the DSP ever write an FB detection (d_fb_det 0x08f8 non-zero)? */
         if (addr == 0x08f8 && val) {
             static unsigned wd = 0;
             if (wd++ < 40)
-                fprintf(stderr, "[c54x] FBWATCH-DET d_fb_det <- 0x%04x PC=0x%04x insn=%u\n",
-                        val, s->pc, s->insn_count);
+                ;
         }
         /* (5) the producer flag: who writes data[0x585f], the foreground/ISR
          * status word? bit7 (0x0080) is polled by the foreground at 0xf7af,
@@ -811,15 +727,13 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         if (addr == 0x585f) {
             static unsigned w5 = 0;
             if (w5++ < 80)
-                fprintf(stderr, "[c54x] FBWATCH-585F data[0x585f] <- 0x%04x PC=0x%04x insn=%u%s\n",
-                        val, s->pc, s->insn_count, (val & 0x0080) ? "  *** BIT7 SET ***" : "");
+                ;
         }
         /* is the dispatch table populated? data[0x4c5b] = BACC A target at 0x7127 */
         if (addr == 0x4c5b) {
             static unsigned wt = 0;
             if (wt++ < 20)
-                fprintf(stderr, "[c54x] FBWATCH-INITTAB-WR data[0x4c5b] <- 0x%04x PC=0x%04x insn=%u\n",
-                        val, s->pc, s->insn_count);
+                ;
         }
     }
     /* ANGLE-WR: who writes a_sync_demod ANGLE (0x08fc), TOA (0x08fa) and SNR
@@ -836,9 +750,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         static unsigned sw = 0;
         if (val != 0 && sw < 120) {
             int pg = (addr >= 0x084b);
-            fprintf(stderr, "[c54x] A_SCH-WR #%u page=%d [0x%04x]<-0x%04x "
-                    "d_dsp_page=0x%04x PC=0x%04x insn=%u\n",
-                    sw, pg, addr, val, s->data[0x08d4], s->pc, s->insn_count);
             sw++;
         }
     }
@@ -852,17 +763,11 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
          * once every 2000 instead. */
         if (val == 0) {
             if (++awz % 2000 == 1)
-                fprintf(stderr, "[c54x] ANGLE-WR (zeroing x%u, PC=0x%04x)\n",
-                        awz, s->pc);
+                ;
         } else if (aw < 200) {
             int64_t a = (s->a & 0x8000000000LL) ? (int64_t)(s->a | ~0xFFFFFFFFFFLL) : (int64_t)s->a;
             int64_t b = (s->b & 0x8000000000LL) ? (int64_t)(s->b | ~0xFFFFFFFFFFLL) : (int64_t)s->b;
             const char *nm = addr==0x08fa?"TOA":addr==0x08fb?"PM":addr==0x08fc?"ANGLE":"SNR";
-            fprintf(stderr, "[c54x] ANGLE-WR #%u %s[0x%04x]<-0x%04x PC=0x%04x A=%lld B=%lld T=%04x | "
-                    "AR2=%04x[%04x] AR3=%04x[%04x] AR4=%04x[%04x] AR5=%04x[%04x] insn=%u\n",
-                    aw, nm, addr, val, s->pc, (long long)a, (long long)b, s->t,
-                    s->ar[2], s->data[s->ar[2]], s->ar[3], s->data[s->ar[3]],
-                    s->ar[4], s->data[s->ar[4]], s->ar[5], s->data[s->ar[5]], s->insn_count);
             aw++;
         }
     }
@@ -884,14 +789,12 @@ static void flow_log(const char *rw, uint16_t addr, uint16_t val, uint16_t pc, u
         g_flow_budget = (e && *e) ? atol(e) : -1;
         if (g_flow_budget > 0) {
             g_flow_f = fopen("/tmp/calypso_flow.txt", "w");
-            fprintf(stderr, "[c54x] FLOWTRACE armed budget=%ld -> /tmp/calypso_flow.txt\n", g_flow_budget);
         }
     }
     if (g_flow_budget <= 0 || !g_flow_f || !g_flow_armed) return;
     if (addr < 0x2800 || addr >= 0x3000) return;
-    fprintf(g_flow_f, "%s %04x %04x pc=%04x insn=%u\n", rw, addr, val, pc, insn);
-    if (--g_flow_budget == 0) { fflush(g_flow_f); fclose(g_flow_f); g_flow_f = NULL;
-        fprintf(stderr, "[c54x] FLOWTRACE done -> /tmp/calypso_flow.txt\n"); }
+    if (--g_flow_budget == 0) {  fclose(g_flow_f); g_flow_f = NULL;
+         }
 }
 
 
@@ -906,19 +809,9 @@ uint16_t g_wmap_lo, g_wmap_hi, g_wmap_lo2, g_wmap_hi2;
 
 static void wmap_dump(void)
 {
-    fprintf(stderr, "[c54x] WMAP ranges 0x%04x..0x%04x + 0x%04x..0x%04x  writes=%u  writers=%d%s\n",
-            g_wmap_lo, g_wmap_hi, g_wmap_lo2, g_wmap_hi2, g_wmap_tot, g_wmap_n,
-            g_wmap_n >= WMAP_PCS ? "  *** TABLE SATURATED, writers missing ***" : "");
     for (int i = 0; i < g_wmap_n; i++) {
-        fprintf(stderr, "[c54x] WMAP   PC=0x%04x n=%-7u @0x%04x(n=%u) distinct=%s%d  min=0x%04x max=0x%04x  ex:",
-                g_wmap[i].pc, g_wmap[i].n, g_wmap[i].addr0, g_wmap[i].n0,
-                g_wmap[i].nv >= 8 ? ">=" : "", g_wmap[i].nv,
-                g_wmap[i].mn, g_wmap[i].mx);
         for (int k = 0; k < g_wmap[i].nv && k < 8; k++)
-            fprintf(stderr, " %04x", g_wmap[i].v[k]);
-        fprintf(stderr, "%s\n", g_wmap[i].n0 < 2 ? "   <= (too few samples)"
-                : g_wmap[i].nv == 1 ? "   <= CONSTANT over time"
-                                    : "   <= VARIES over time = CARRIES THE DATA");
+            ;
     }
 }
 
@@ -930,9 +823,6 @@ static void wmap_heartbeat(void)
     static uint64_t k;
     if (!g_wmap_on) return;
     if (++k % 5000000ULL) return;
-    fprintf(stderr, "[c54x] WMAP heartbeat: writes DSP=%llu, in ranges=%u"
-            " (0 = the range is never written by a DSP instruction)\n",
-            (unsigned long long)k, g_wmap_tot);
 }
 
 static void wmap_note(uint16_t addr, uint16_t val, uint16_t pc)
@@ -946,8 +836,6 @@ static void wmap_note(uint16_t addr, uint16_t val, uint16_t pc)
         const char *lo2 = calypso_getenv("CALYPSO_WMAP_LO2"), *hi2 = calypso_getenv("CALYPSO_WMAP_HI2");
         g_wmap_lo2 = lo2 ? (uint16_t)strtoul(lo2, NULL, 0) : 0xffff;
         g_wmap_hi2 = hi2 ? (uint16_t)strtoul(hi2, NULL, 0) : 0x0000;
-        if (g_wmap_on)
-            fprintf(stderr, "[c54x] WMAP armed 0x%04x..0x%04x\n", g_wmap_lo, g_wmap_hi);
     }
     if (!g_wmap_on) return;
     if (!((addr >= g_wmap_lo  && addr <= g_wmap_hi) ||
@@ -993,9 +881,6 @@ static void dio_init(void)
     const char *lo = calypso_getenv("CALYPSO_DEMODIO_PCLO"), *hi = calypso_getenv("CALYPSO_DEMODIO_PCHI");
     g_dio_pclo = lo ? (uint16_t)strtoul(lo, NULL, 0) : 0x9f95;
     g_dio_pchi = hi ? (uint16_t)strtoul(hi, NULL, 0) : 0x9fe2;
-    if (g_dio_on)
-        fprintf(stderr, "[c54x] DEMODIO armed PC 0x%04x..0x%04x after insn=%llu\n",
-                g_dio_pclo, g_dio_pchi, (unsigned long long)g_dio_after);
 }
 
 static void dio_note(C54xState *s, const char *rw, uint16_t addr, uint16_t val)
@@ -1021,10 +906,6 @@ static void dio_note(C54xState *s, const char *rw, uint16_t addr, uint16_t val)
      * was already printed; ASM must be measured HERE, since an ASM read at
      * another PC belongs to another window. */
     int _asm = s->st1 & 0x1F; if (_asm & 0x10) _asm |= ~0x1F;
-    fprintf(stderr, "[c54x] DEMODIO %s PC=0x%04x op=0x%04x addr=0x%04x val=0x%04x "
-            "A=%lld B=%lld T=0x%04x ASM=%d ST1=0x%04x AR2=%04x AR3=%04x AR4=%04x AR5=%04x insn=%u\n",
-            rw, s->pc, prog_fetch(s, s->pc), addr, val, (long long)a, (long long)b,
-            s->t, _asm, s->st1, s->ar[2], s->ar[3], s->ar[4], s->ar[5], s->insn_count);
     g_dio_n++;
 }
 
@@ -1122,8 +1003,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             (s->pc == 0x9fb8 || s->pc == 0x9fe2)) {
             static unsigned _ncn = 0;
             if (_ncn++ < 8)
-                fprintf(stderr, "[c54x] DEMOD-NOCLOBBER skip PC=0x%04x data[0x%04x] <- 0x%04x "
-                        "(demod write ignored; the feed comes from rx_burst unless FB_IQ_OWNS=1)\n", s->pc, addr, val);
+                ;
             return;
         }
     }
@@ -1226,17 +1106,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                                  : (addr == MMR_SP)  ? s->sp
                                  : (addr >= MMR_AR0 && addr <= MMR_AR7) ? s->ar[addr - MMR_AR0]
                                  : s->data[addr];
-                fprintf(stderr,
-                        "[c54x] BOOT-MMR-WR #%u insn=%u PC=%04x op=%04x "
-                        "MMR[%02x %s] %04x → %04x\n",
-                        bmw_log, s->insn_count, s->pc, s->prog[s->pc],
-                        (unsigned)addr, names[addr],
-                        old_val, val);
                 bmw_log++;
-                if (bmw_log == LIMIT) {
-                    fprintf(stderr,
-                            "[c54x] BOOT-MMR-WR log capped at %u\n", LIMIT);
-                }
             }
         }
         switch (addr) {
@@ -1248,11 +1118,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             if ((uint16_t)val != s->imr) {
                 static unsigned ia = 0;
                 if (ia++ < 80)
-                    fprintf(stderr, "[c54x] IMR-ARM 0x%04x -> 0x%04x (b12/vec28=%d "
-                            "b3/vec19=%d b5/vec21=%d) PC=0x%04x op=0x%04x insn=%u\n",
-                            s->imr, (uint16_t)val,
-                            !!(val&(1<<12)), !!(val&(1<<3)), !!(val&(1<<5)),
-                            s->pc, s->prog[s->pc], s->insn_count);
+                    ;
             }
             if (val != s->imr) {
                 static unsigned imr_log = 0;
@@ -1282,13 +1148,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                 static unsigned nw;
                 if (nw++ < 60) {
                     uint16_t dpb = (uint16_t)((s->st0 & 0x1ff) << 7);
-                    printf("  [imrW] IMR 0x%04x -> 0x%04x PC=%u:0x%04x op=0x%04x DP=0x%03x d[+05]=%04x d[+12]=%04x "
-                           "d[+30]=%04x d[+50]=%04x A=%010llx B=%010llx AR2=%04x insn=%u\n",
-                           s->imr, (uint16_t)val, s->xpc, s->pc, s->prog[s->pc], s->st0 & 0x1ff,
-                           s->data[(uint16_t)(dpb | 0x05)], s->data[(uint16_t)(dpb | 0x12)],
-                           s->data[(uint16_t)(dpb | 0x30)], s->data[(uint16_t)(dpb | 0x50)],
-                           (unsigned long long)(s->a & 0xFFFFFFFFFFULL), (unsigned long long)(s->b & 0xFFFFFFFFFFULL),
-                           s->ar[2], s->insn_count);
                 }
             }
             /* IMR GUARD OF THE FR CODEC. Right after an uplink FACCH, the PDROM FR encoder (called
@@ -1304,21 +1163,14 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                 if (garde && s->xpc == 0 && s->pc >= 0xe000 && s->pc <= 0xefff && s->insn_count > 1000000) {
                     static unsigned ng;
                     if (ng++ < 40)
-                        printf("  [garde-imr] IMR 0x%04x -> 0x%04x IGNORED (codec PDROM pc=0x%04x op=0x%04x AR3=%04x BK=%04x insn=%u) [%u]\n",
-                               s->imr, (uint16_t)val, s->pc, s->prog[s->pc], s->ar[3], s->bk, s->insn_count, ng);
+                        ;
                     return;
                 }
             }
             if (val == 0 && s->imr != 0) {
                 static unsigned n0;
                 if (n0++ < 40)
-                    printf("  [imr0] IMR 0x%04x -> 0 PC=0x%04x op=0x%04x XPC=%d SP=0x%04x ret=%04x %04x %04x %04x "
-                           "AR0..3=%04x %04x %04x %04x A=%010llx B=%010llx insn=%u\n",
-                           s->imr, s->pc, s->prog[s->pc], s->xpc, s->sp,
-                           s->data[s->sp], s->data[(uint16_t)(s->sp + 1)], s->data[(uint16_t)(s->sp + 2)],
-                           s->data[(uint16_t)(s->sp + 3)], s->ar[0], s->ar[1], s->ar[2], s->ar[3],
-                           (unsigned long long)(s->a & 0xFFFFFFFFFFULL), (unsigned long long)(s->b & 0xFFFFFFFFFFULL),
-                           s->insn_count);
+                    ;
                 if (n0 <= 6 && s->insn_count > 1000000) {   /* hors boot : le chemin qui y mene */
                     extern void c54x_anneau_vider_stdout(const char *etiquette, unsigned n_max);
                     c54x_anneau_vider_stdout("imr0-chemin", 512);
@@ -1333,10 +1185,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             static unsigned _ifrw = 0;
             if ((val & 0x1020) && _ifrw < 100) {
                 _ifrw++;
-                fprintf(stderr, "[c54x] IFR-CLEAR-W #%u val=0x%04x (clears bit5=%d bit12=%d) "
-                        "ifr_before=0x%04x -> after=0x%04x PC=0x%04x insn=%u\n",
-                        _ifrw, val, !!(val & 0x20), !!(val & 0x1000),
-                        s->ifr, (uint16_t)(s->ifr & ~val), s->pc, s->insn_count);
             }
             {   /* IFR-CLEAR-WHO: reports the pending interrupts this clear loses. */
                 uint16_t _av = s->ifr;
@@ -1344,11 +1192,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                 uint16_t _pd = (uint16_t)(_av & ~s->ifr & s->imr);
                 if (_pd) { static unsigned _n = 0;
                     if (_n++ < 40 || (_n % 5000) == 0)
-                        fprintf(stderr, "[c54x] IFR-CLEAR-WHO #%u site=mmio-write "
-                                "lost=0x%04x IFR 0x%04x->0x%04x IMR=0x%04x "
-                                "INTM=%d PC=0x%04x insn=%u\\n", _n, _pd, _av,
-                                s->ifr, s->imr, (s->st1 & ST1_INTM) ? 1 : 0,
-                                s->pc, s->insn_count);
+                        ;
                 }
             }
             return;
@@ -1390,8 +1234,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                 if (garde_sp && val < 0x0060 && s->xpc == 0 && s->pc >= 0xe000 && s->insn_count > 1000000) {
                     static unsigned ngs;
                     if (ngs++ < 40)
-                        printf("  [garde-sp] SP 0x%04x -> 0x%04x IGNORED (PDROM pc=0x%04x op=0x%04x DP=0x%03x AR6=%04x insn=%u) [%u]\n",
-                               s->sp, val, s->pc, s->prog[s->pc], s->st0 & 0x1ff, s->ar[6], s->insn_count, ngs);
+                        ;
                     return;
                 }
             }
@@ -1404,9 +1247,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             {
                 static uint32_t bkw_n = 0;
                 if (bkw_n < 40) {
-                    fprintf(stderr, "[c54x] BK-WR (MMR) 0x%04x→0x%04x PC=0x%04x op=0x%04x "
-                            "%s insn=%u\n", s->bk, val, s->pc, prog_fetch(s, s->pc),
-                            (val == 0) ? "<<< BK=0 (breaks circular!)" : "", s->insn_count);
                     bkw_n++;
                 }
             }
@@ -1424,9 +1264,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                     uint16_t niptr = (val >> PMST_IPTR_SHIFT) & 0x1FF;
                     if (pmst_n < 300 || niptr == 0x140) {
                         pmst_n++;
-                        fprintf(stderr, "[c54x] PMST-WR #%u val=0x%04x IPTR=0x%03x PC=0x%04x insn=%u%s\n",
-                                pmst_n, val, niptr, s->pc, s->insn_count,
-                                niptr == 0x140 ? "  <<< IPTR=0x140 EMITTED" : "");
                     }
                 }
                 static unsigned pmst_wr_attempts = 0;
@@ -1465,9 +1302,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                         uint16_t w1 = prog_read(s, a + 1);
                         uint16_t w2 = prog_read(s, a + 2);
                         uint16_t w3 = prog_read(s, a + 3);
-                        fprintf(stderr,
-                                "[c54x] vec %2d @ 0x%04x : %04x %04x %04x %04x\n",
-                                vec, (uint16_t)a, w0, w1, w2, w3);
                     }
                     s->pmst = saved_pmst;
                 }
@@ -1558,19 +1392,11 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             if (watch < 0) {
                 watch  = calypso_gate("CALYPSO_API_HOM_WATCH", 1);
                 strict = calypso_gate("CALYPSO_API_HOM_STRICT", 0);
-                if (strict)
-                    fprintf(stderr, "[c54x] API_HOM_STRICT=1: DSP writes "
-                            "to the API window are DROPPED during HOM "
-                            "(CAL000 §7.2.1). Behaviour change — to be "
-                            "validated under load.\n");
             }
             if ((watch || strict) && calypso_xio_api_hom()) {
                 static unsigned long long n_hom = 0;
                 if (n_hom++ == 0 || (n_hom % 5000) == 0)
-                    fprintf(stderr, "[c54x] API-HOM: DSP write to the "
-                            "API window during HOM #%llu — data[0x%04x] <- 0x%04x "
-                            "PC=0x%04x (%s)\n", n_hom, addr, val, s->pc,
-                            strict ? "DROPPED" : "let through, observation");
+                    ;
                 if (strict)
                     return;
             }
@@ -1582,10 +1408,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             if (_fa < 0) _fa = calypso_gate("CALYPSO_FBDET_API", 0);
             if (_fa && woff >= 0xF8 && woff <= 0xFD && _fan < 40) {
                 _fan++;
-                fprintf(stderr, "[c54x] FBDET-API DSP api_ram[0x%02x] (word 0x%04x, %s)"
-                        " <- 0x%04x PC=0x%04x insn=%u\n", woff, addr,
-                        woff == 0xF8 ? "d_fb_det" : "a_sync_demod",
-                        val, s->pc, s->insn_count);
             }
         }
         /* === DSP->ARM STATUS / DEMOD probe (CCCH chain tracing) ===
@@ -1612,17 +1434,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                     else if (woff >= 0x0044 && woff <= 0x0046) tag = "A_PM_WP1";
                     else if (woff >= 0x0047 && woff <= 0x004A) tag = "A_SERV_DEMOD_WP1";
                     else tag = "A_CD";
-                    fprintf(stderr,
-                            "[c54x] DSP-API-WR #%u %s woff=0x%04x val=0x%04x "
-                            "PC=0x%04x AR2=%04x AR3=%04x AR4=%04x AR5=%04x insn=%u\n",
-                            cd_log, tag, woff, val, s->pc,
-                            s->ar[2], s->ar[3], s->ar[4], s->ar[5],
-                            s->insn_count);
                     cd_log++;
-                    if (cd_log == LIMIT) {
-                        fprintf(stderr,
-                                "[c54x] DSP-API-WR log capped at %u\n", LIMIT);
-                    }
                 }
             }
         }
@@ -1634,8 +1446,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         /* Stack-corruption watch: stack push landing in the NDB
          * mailbox region [0x0800..0x08FF]. Only fires when SP has
          * already been corrupted into that range. */
-        if (addr == s->sp && addr >= 0x0800 && addr < 0x0900) {
-        }
         /* Always log writes to d_dsp_page (0x08D4 ; 0x08E2 = d_dsp_state) */
         if (addr == 0x08D4) {
             C54_LOG("DSP WR d_dsp_page = 0x%04x PC=0x%04x insn=%u op[pc-2..pc+1]=%04x %04x %04x %04x",
@@ -1862,9 +1672,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
     if (addr == 0x006e || addr == 0x585f || addr == 0x8a44) {
         static uint32_t fw_n = 0;
         if (fw_n < 80) {
-            fprintf(stderr, "[c54x] FLAGWR data[0x%04x] 0x%04x→0x%04x PC=0x%04x "
-                    "INTM=%d insn=%u\n", addr, s->data[addr], val, s->pc,
-                    !!(s->st1 & ST1_INTM), s->insn_count);
             fw_n++;
         }
     }
@@ -1879,11 +1686,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             const char *what = (addr == 0x0830) ? "SERV_TOA_p0" :
                                (addr == 0x0844) ? "SERV_TOA_p1" :
                                (addr == 0x083a) ? "A_SCH3_p0"   : "A_SCH3_p1";
-            fprintf(stderr, "[c54x] SBSLOT-WR %s data[0x%04x] 0x%04x->0x%04x "
-                    "PC=0x%04x op=0x%04x A=0x%010llx insn=%u\n",
-                    what, addr, s->data[addr], val, s->pc,
-                    prog_fetch(s, s->pc),
-                    (unsigned long long)(s->a & 0xFFFFFFFFFFULL), s->insn_count);
             sbw_n++;
         }
     }
@@ -1895,13 +1697,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
     if (addr == 0x08f9 && val > 1) {   /* garbage only (value other than 0/1) */
         static uint32_t fm_n = 0;
         if (fm_n < 40) {
-            fprintf(stderr, "[c54x] FBMODE-GARBAGE data[0x08f9] 0x%04x→0x%04x PC=0x%04x "
-                    "op=0x%04x SP=0x%04x AR2=%04x AR3=%04x BK=%04x %s insn=%u\n",
-                    s->data[0x08f9], val, s->pc, prog_fetch(s, s->pc),
-                    s->sp, s->ar[2], s->ar[3], s->bk,
-                    (s->sp == 0x08f9) ? "<<< SP-PUSH" :
-                    (s->ar[2] == 0x08f9 || s->ar[2] == 0x08f8) ? "<<< AR2-STORE" : "?",
-                    s->insn_count);
             fm_n++;
         }
     }
@@ -1935,16 +1730,10 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             _dg = (m && strcmp(m, "init") == 0) ? 1 : 0;
             const char *v = calypso_getenv("CALYPSO_DISPATCH_INSTALL");
             _dgv = (v && *v) ? (int)strtoul(v, NULL, 0) : -1;
-            if (_dg && _dgv >= 0)
-                fprintf(stderr, "[c54x] DISPATCH-GRAFT armed: every write of 0xab38 "
-                        "to data[0x43d8] becomes 0x%04x (init mode, CRUTCH — the "
-                        "dispatch mode is disabled)\n", (unsigned)_dgv);
         }
         if (_dg && _dgv >= 0 && val == 0xab38) {
             if (_dgn++ < 20)
-                fprintf(stderr, "[c54x] DISPATCH-GRAFT #%u: the init (PC=0x%04x) writes "
-                        "0xab38 to data[0x43d8] -> graft 0x%04x insn=%u\n",
-                        _dgn, s->pc, (unsigned)_dgv, s->insn_count);
+                ;
             val = (uint16_t)_dgv;
         }
     }
@@ -1981,8 +1770,6 @@ int c54x_xpc_haut_init(void)
 {
     if (g_c54x_xpc_haut < 0) {
         g_c54x_xpc_haut = calypso_gate("CALYPSO_XPC_HAUT", 1);
-        fprintf(stderr, "[c54x] XPC-HAUT %s : 0xE000-0xFFFF %s\n", g_c54x_xpc_haut ? "ACTIVE" : "INACTIVE",
-                g_c54x_xpc_haut ? "banked by XPC in pages 1 and 2 (PROM1/PROM2)" : "always in page 0");
     }
     return g_c54x_xpc_haut;
 }
@@ -2013,10 +1800,6 @@ uint16_t c54x_ovly_bas(void)
     if (g < 0) {
         g = calypso_gate("CALYPSO_OVLY_SCRATCH", 1);
         g_c54x_ovly_bas = g ? 0x0060 : 0x0080;
-        fprintf(stderr, "[c54x] OVLY-SCRATCH %s: floor of the program alias "
-                "at 0x%04x (DARAM scratch-pad 0x0060-0x007F %s)\n",
-                g ? "ACTIVE" : "INACTIVE", g ? 0x0060 : 0x0080,
-                g ? "VISIBLE as program" : "outside alias");
     }
     return g ? 0x0060 : 0x0080;
 }
@@ -2149,9 +1932,6 @@ uint16_t c54x_revcarry(C54xState *s, uint16_t ar, uint16_t ar0, int sub)
         static unsigned n = 0;
         if (n < 24) {
             n++;
-            fprintf(stderr, "[c54x] BITREV #%u PC=0x%04x AR=0x%04x %c AR0=0x%04x "
-                    "-> 0x%04x (flat: 0x%04x) insn=%u\n",
-                    n, s->pc, ar, sub ? '-' : '+', ar0, r, plat, s->insn_count);
         }
     }
     return r;

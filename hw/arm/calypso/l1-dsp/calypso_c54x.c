@@ -60,41 +60,16 @@ void c54x_anneau_vider_stdout(const char *etiquette, unsigned n_max)
     for (unsigned k = n; k >= 1; k--) {
         const C54xAnneauExec *e = &g_anneau_exec[(g_anneau_exec_idx - k) % C54X_ANNEAU_N];
         if (e->pc == pc_prec) { rep++; continue; }
-        if (rep) printf("  [%s]        (x%u)\n", etiquette, rep + 1);
         rep = 0; pc_prec = e->pc;
-        printf("  [%s] -%03u insn=%u xpc=%u pc=0x%04x op=0x%04x sp=%04x ar2=%04x ar3=%04x ar4=%04x ar5=%04x brc=%04x dp=%03x intm=%u it=%u\n",
-               etiquette, k, e->insn, e->xpc, e->pc, e->op, e->sp, e->ar2, e->ar3, e->ar4, e->ar5, e->brc,
-               e->st0 & 0x1ff, e->intm, e->it);
     }
-    if (rep) printf("  [%s]        (x%u)\n", etiquette, rep + 1);
 }
 
 static void __attribute__((noinline, cold))
 sp_corrupt_vidage(C54xState *s, uint16_t exec_pc, uint16_t sp_avant, int it_courante)
 {
-    fprintf(stderr, "[c54x] SP-CORRUPT-DUMP insn=%u exec_pc=0x%04x SP 0x%04x -> 0x%04x | "
-            "IRQ taken in the current instruction: %s | IRQs taken in total=%u, "
-            "last vec=%d at insn=%llu (fg_pc=0x%04x)\n",
-            s->insn_count, exec_pc, sp_avant, s->sp, it_courante ? "YES" : "no",
-            g_c54x_it_prises, g_last_intr_vec,
-            (unsigned long long)g_last_intr_insn, g_last_intr_fg_pc);
-    fprintf(stderr, "[c54x] SP-CORRUPT-DUMP AR0=%04x AR1=%04x AR2=%04x AR3=%04x AR4=%04x "
-            "AR5=%04x AR6=%04x AR7=%04x BK=%04x SP=%04x ST0=%04x ST1=%04x INTM=%d "
-            "IMR=%04x IFR=%04x XPC=%u PMST=%04x BRC=%u RSA=%04x REA=%04x rptb=%d "
-            "rpt=%d/%u delay=%u\n",
-            s->ar[0], s->ar[1], s->ar[2], s->ar[3], s->ar[4], s->ar[5], s->ar[6], s->ar[7],
-            s->bk, s->sp, s->st0, s->st1, !!(s->st1 & ST1_INTM), s->imr, s->ifr,
-            (unsigned)s->xpc, s->pmst, (unsigned)s->brc, s->rsa, s->rea,
-            (int)s->rptb_active, (int)s->rpt_active, (unsigned)s->rpt_count,
-            (unsigned)s->delay_slots);
     unsigned n = g_anneau_exec_idx < 64 ? g_anneau_exec_idx : 64;   /* the SP-CORRUPT dump keeps its 64 */
     for (unsigned k = n; k >= 1; k--) {
         const C54xAnneauExec *e = &g_anneau_exec[(g_anneau_exec_idx - k) % C54X_ANNEAU_N];
-        fprintf(stderr, "[c54x] SP-CORRUPT-ANNEAU[-%02u] insn=%u pc=0x%04x op=0x%04x "
-                "xpc=%u sp=%04x->%04x ar2=%04x ar5=%04x rpt=%u/%u intm=%u it=%u(n=%u)%s\n",
-                k, e->insn, e->pc, e->op, e->xpc, e->sp, e->sp_apres, e->ar2, e->ar5,
-                e->rpt, e->rpt_count, e->intm, e->it, e->it_n,
-                (e->sp_apres != e->sp) ? "  <== SP changes here" : "");
     }
 }
 
@@ -291,20 +266,12 @@ static void sp_ring_dump(const char *trig, unsigned insn_now, uint16_t sp_now)
     if (g_sp_ring_enabled <= 0) return;
     if (g_sp_ring_dump_max && g_sp_ring_dump_count >= g_sp_ring_dump_max) return;
     g_sp_ring_dump_count++;
-    fprintf(stderr,
-        "[c54x] SP-RING DUMP[%s] @insn=%u sp_now=0x%04x total_recorded=%llu "
-        "dump#%u\n",
-        trig, insn_now, sp_now,
-        (unsigned long long)g_sp_ring_total, g_sp_ring_dump_count);
     unsigned n = (g_sp_ring_total < SP_RING_SZ)
                  ? (unsigned)g_sp_ring_total : SP_RING_SZ;
     unsigned start = (g_sp_ring_total < SP_RING_SZ) ? 0 : g_sp_ring_head;
     for (unsigned k = 0; k < n; k++) {
         unsigned idx = (start + k) & (SP_RING_SZ - 1);
         SpRingEntry *e = &g_sp_ring[idx];
-        fprintf(stderr,
-            "[c54x] SP-RING[%u] insn=%u PC=0x%04x SP=0x%04x op=0x%04x\n",
-            k, e->insn, e->pc, e->sp, e->op);
     }
 }
 
@@ -324,16 +291,6 @@ static void sp_ring_init_lazy(void)
     else                                     g_sp_ring_trig_mode = 2;
     const char *im = calypso_getenv("CALYPSO_SP_RING_INSN_MIN");
     g_sp_ring_insn_min = (im && *im) ? (unsigned)strtoul(im, NULL, 0) : 1000000u;
-    if (g_sp_ring_enabled) {
-        fprintf(stderr,
-            "[c54x] SP-RING enabled, sz=%u, max_dumps=%u, trig=%s, "
-            "insn_min=%u\n",
-            SP_RING_SZ, g_sp_ring_dump_max,
-            g_sp_ring_trig_mode == 1 ? "floor" :
-            g_sp_ring_trig_mode == 2 ? "bootstub" :
-            g_sp_ring_trig_mode == 3 ? "both" : "?",
-            g_sp_ring_insn_min);
-    }
 }
 
 /* Detect the edge where PC enters the boot-stub area [0x0000, 0x007F].
@@ -450,9 +407,6 @@ static void sp_hist_account(uint16_t exec_pc, uint16_t exec_op,
         g_sp_dec_arm_threshold  = (uint16_t)arm;
         g_sp_dec_dump_threshold = (uint16_t)dump;
         g_sp_dec_enabled = calypso_debug_enabled("SP-HIST") ? 1 : 0;
-        fprintf(stderr,
-            "[c54x] SP-HIST gating SP-value : ARM<0x%04x DUMP<0x%04x\n",
-            g_sp_dec_arm_threshold, g_sp_dec_dump_threshold);
     }
     if (!g_sp_dec_enabled) return;
     /* No one-shot freeze here: returning early once dumped would drop every
@@ -473,10 +427,6 @@ static void sp_hist_account(uint16_t exec_pc, uint16_t exec_op,
             g_sp_dec_armed = 1;
             g_sp_dec_arm_insn = insn;
             g_sp_dec_arm_sp = sp_now;
-            fprintf(stderr,
-                "[c54x] SP-HIST ARMED @insn=%u SP=0x%04x (sp_before=0x%04x delta=%d) "
-                "pc=0x%04x op=0x%04x\n",
-                insn, sp_now, sp_before, first_check, exec_pc, exec_op);
         } else {
             return;  /* no negative delta yet — wait */
         }
@@ -495,9 +445,6 @@ static void sp_hist_account(uint16_t exec_pc, uint16_t exec_op,
             if (g_sp_dec_used >= SP_HIST_MAX) {
                 static int sat_log = 0;
                 if (!sat_log) {
-                    fprintf(stderr,
-                        "[c54x] SP-HIST saturated (>%u distinct PCs) — "
-                        "broaden if needed\n", SP_HIST_MAX);
                     sat_log = 1;
                 }
             } else {
@@ -515,8 +462,6 @@ static void sp_hist_account(uint16_t exec_pc, uint16_t exec_op,
         }
         /* Log the first 10 events verbatim: for a single-event jump the
          * corrupter is among them (often the only entry in the histogram). */
-        if (g_sp_dec_total_events <= 10) {
-        }
     }
 
     /* Dump AFTER the accounting. Edge-triggered only: fire when SP crosses
@@ -535,41 +480,14 @@ static void dsp_trap_dump(C54xState *s, uint16_t exec_pc, uint16_t exec_op,
                           uint16_t sp_before, const char *trig)
 {
     for (int i = 16; i >= 1; i--)
-        fprintf(stderr, " %04x", pc_ring[(pc_ring_idx - i) & 255]);
-    fprintf(stderr, "\n[c54x] TRAP sp_low=0x%04x at last_pc=0x%04x hits_at_pc=%u distinct_pcs=%u\n",
-            g_sp_low, g_sp_low_pc, g_sp_low_hits_at_pc, g_sp_low_distinct_pcs);
+        ;
     /* SP-HIST dump (SP-windowed, independent of insn_count). */
     if (g_sp_dec_used > 0 && !g_sp_dec_dumped)
         sp_hist_dump("trap", s->insn_count, s->sp);
-    fprintf(stderr, "[c54x] TRAP sp_trail[-256..-1] (|Δ|>32 only; insn old->new @pc op A_low):\n");
     for (int i = 256; i >= 1; i--) {
         unsigned k = (g_sp_trail_idx - i) & 255;
         if (g_sp_trail[k].insn == 0 && g_sp_trail[k].exec_pc == 0) continue;
-        fprintf(stderr, "  %u  %04x->%04x  pc=%04x op=%04x A_low=%04x\n",
-                g_sp_trail[k].insn, g_sp_trail[k].old_sp,
-                g_sp_trail[k].new_sp, g_sp_trail[k].exec_pc,
-                g_sp_trail[k].exec_op, g_sp_trail[k].a_low);
     }
-    fprintf(stderr,
-        "[c54x] TRAP regs A=%010llx B=%010llx T=%04x  "
-        "AR0..7: %04x %04x %04x %04x %04x %04x %04x %04x  "
-        "BK=%04x ARP=%d DP=%d  ST0=%04x ST1=%04x PMST=%04x  "
-        "RSA=%04x REA=%04x BRC=%d  IFR=%04x IMR=%04x XPC=%d\n",
-        (unsigned long long)(s->a & 0xFFFFFFFFFFULL),
-        (unsigned long long)(s->b & 0xFFFFFFFFFFULL),
-        s->t,
-        s->ar[0], s->ar[1], s->ar[2], s->ar[3],
-        s->ar[4], s->ar[5], s->ar[6], s->ar[7],
-        s->bk, (s->st0 >> 13) & 7, s->st0 & 0x1FF,
-        s->st0, s->st1, s->pmst,
-        s->rsa, s->rea, s->brc, s->ifr, s->imr, s->xpc);
-    fprintf(stderr,
-        "[c54x] TRAP prog[exec_pc..+3]=%04x %04x %04x %04x  "
-        "prog[next_pc..+3]=%04x %04x %04x %04x\n",
-        s->prog[exec_pc], s->prog[(uint16_t)(exec_pc+1)],
-        s->prog[(uint16_t)(exec_pc+2)], s->prog[(uint16_t)(exec_pc+3)],
-        s->prog[s->pc], s->prog[(uint16_t)(s->pc+1)],
-        s->prog[(uint16_t)(s->pc+2)], s->prog[(uint16_t)(s->pc+3)]);
 }
 
 int c54x_run(C54xState *s, int n_insns)
@@ -665,7 +583,7 @@ int c54x_run(C54xState *s, int n_insns)
             if (mrti) {
                 static int mrti_log = 0;
                 if (mrti_log < 2) { mrti_log++;
-                    fprintf(stderr, "[c54x] MASK-ROM-INIT: cold-reset SP=0x5AC8, run table-init 0xc704 (RET 0xb410) insn=%u\n", s->insn_count); }
+                     }
                 s->sp = 0x5AC8;
                 s->sp--; s->data[s->sp] = 0x7120;   /* return = firmware entry (BACC d[0x4c5b] populated) */
                 s->pc = 0xc704;                       /* fill handler table -> RET 0x7120 -> operational */
@@ -691,7 +609,6 @@ int c54x_run(C54xState *s, int n_insns)
             static int _d247_done = 0;
             if (_d247 && !_d247_done) {
                 _d247_done = 1;
-                fprintf(stderr, "[c54x] BOOTSTRAP-D247 @0xb3e4 : run 0xd247 (install table+slots+vec) insn=%u SP=0x%04x\n", s->insn_count, s->sp);
                 s->sp--; s->data[s->sp] = 0xb3e4;   /* return = boot-init terminal */
                 s->pc = 0xd247;
             }
@@ -712,7 +629,7 @@ int c54x_run(C54xState *s, int n_insns)
             if (mrti2) {
                 static int rlg = 0;
                 if (rlg < 3) { rlg++;
-                    fprintf(stderr, "[c54x] TABLE-REPOPULATE @0x886a (clear wiped the table) -> run 0xc704 insn=%u\n", s->insn_count); }
+                     }
                 s->pc = 0xc704;
             }
         }
@@ -839,15 +756,12 @@ int c54x_run(C54xState *s, int n_insns)
                 if (t3 && s->data[0x3fcd] == 0 && s->data[0x3fce] != 0) {
                     static unsigned tn3 = 0;
                     if (tn3++ < 4)
-                        fprintf(stderr, "[c54x] TEST-3FCD: data[0x3fcd] 0x0000 -> 0x%04x (=data[0x3fce]) insn=%u\n",
-                                s->data[0x3fce], s->insn_count);
+                        ;
                     s->data[0x3fcd] = s->data[0x3fce];
                 }
             }
             if (C54X_SONDES && ot++ < 90)
-                fprintf(stderr, "[c54x] OVLY-TRACE pc=0x%04x op=0x%04x sp=0x%04x A=0x%06llx insn=%u\n",
-                        exec_pc, prog_fetch(s, exec_pc), s->sp,
-                        (unsigned long long)(s->a & 0xFFFFFFULL), s->insn_count);
+                ;
         }
         if (exec_pc == 0xa4e4) {
             /* @BEQUILLE - INIT_435B (+ SEED_52FD)  (CALYPSO_INIT_435B_OFF=0 => ACTIVE;
@@ -867,7 +781,7 @@ int c54x_run(C54xState *s, int n_insns)
             if (i435 && s->data[0x435b] == 0) {
                 static unsigned in = 0;
                 if (in++ < 4)
-                    fprintf(stderr, "[c54x] INIT-435B: data[0x435b] 0x0000 -> 0x52ed (IMR reset mask WITHOUT bit4/clobber) insn=%u\n", s->insn_count);
+                    ;
                 s->data[0x435b] = calypso_getenv("CALYPSO_SEED_52FD") ? 0x52fd : 0x52ed;   /* default 0x52ed: without bit 4 (TINT), which avoids the firmware clobber at 0xa509 that strips bit 12 (frame). 0x52fd sets bit 4 and breaks the frame, which shows the firmware does not use TINT0 */
             }
         }
@@ -891,9 +805,7 @@ int c54x_run(C54xState *s, int n_insns)
             if (mrg && s->data[0x5ac8] == 0 && s->data[0x43c0] != 0) {
                 static unsigned mgn = 0;
                 if (mgn++ < 4)
-                    fprintf(stderr, "[c54x] MASKROM-GOLIVE: mem[0x5ac8] 0x0000 -> 0x%04x "
-                            "(=data[0x43c0], firmware go-live pointer) insn=%u\n",
-                            s->data[0x43c0], s->insn_count);
+                    ;
                 s->data[0x5ac8] = s->data[0x43c0];
             }
         }
@@ -907,16 +819,6 @@ int c54x_run(C54xState *s, int n_insns)
             static unsigned ar5b_n = 0;
             if (ar5b_n++ < 8) {
                 uint16_t sp = s->sp;
-                fprintf(stderr,
-                    "[c54x] AR5-LOW pc=0xeac9 insn=%u AR0=%04x AR1=%04x AR2=%04x AR3=%04x "
-                    "AR4=%04x AR5=%04x AR6=%04x AR7=%04x BK=%04x SP=%04x "
-                    "stack=%04x %04x %04x %04x data[2d0d]=%04x rpt=%d/%u XPC=%u\n",
-                    s->insn_count, s->ar[0], s->ar[1], s->ar[2], s->ar[3],
-                    s->ar[4], s->ar[5], s->ar[6], s->ar[7], s->bk, sp,
-                    s->data[sp], s->data[(uint16_t)(sp + 1)],
-                    s->data[(uint16_t)(sp + 2)], s->data[(uint16_t)(sp + 3)],
-                    s->data[0x2d0d], s->rpt_active, (unsigned)s->rpt_count,
-                    (unsigned)s->xpc);
             }
         }
         /* ANNEAU-EXEC: state BEFORE the instruction (see sp_corrupt_vidage).
@@ -937,9 +839,7 @@ int c54x_run(C54xState *s, int n_insns)
             static unsigned n_b81e;
             uint16_t a2 = s->ar[2];
             if (n_b81e++ < 60 || (s->data[(uint16_t)(a2 + 9)] & 0x8000))
-                printf("  [b81e] ar2=%04x word9=%04x 3fc1=%04x W0[9]=%04x W1[9]=%04x 3fba=%d 4364=%u xpc=%u insn=%u\n",
-                       a2, s->data[(uint16_t)(a2 + 9)], s->data[0x3fc1], s->data[0x0809], s->data[0x081d],
-                       (int16_t)s->data[0x3fba], s->data[0x4364], s->xpc, s->insn_count);
+                ;
         }
         /* + the register zone (pc < 0x60): jump to 0x0000 xpc=1 then ret in a loop, SP-CORRUPT. */
         if (((exec_pc >= 0x2800 && exec_pc < 0x7000) || exec_pc < 0x0060) && s->insn_count > 3000000) {
@@ -948,9 +848,6 @@ int c54x_run(C54xState *s, int n_insns)
             bool pp_trou = (pp >= 0x2800 && pp < 0x7000) || pp < 0x0060;
             if (!pp_trou && n_trou < 4) {
                 n_trou++;
-                printf("  [trou-prog] entry into empty memory pc=0x%04x from pc=0x%04x xpc=%u pmst=%04x SP=%04x stack=%04x %04x %04x insn=%u\n",
-                       exec_pc, pp, s->xpc, s->pmst, s->sp, s->data[s->sp], s->data[(uint16_t)(s->sp + 1)],
-                       s->data[(uint16_t)(s->sp + 2)], s->insn_count);
                 c54x_anneau_vider_stdout("trou-prog", 512);   /* [2026-10-22 22:20] 120 -> 512 : remonter jusqu a l IT */
             }
             (void)pc_prec_trou;
@@ -1075,9 +972,7 @@ int c54x_run(C54xState *s, int n_insns)
                 s->imr = img;
                 static unsigned kil = 0;
                 if (kil++ < 8)
-                    fprintf(stderr, "[c54x] KEEP-IMR re-armed IMR=0x%04x (bit5/BRINT0 preserved, "
-                            "shadow d[435b]=0x%04x) @PC=0x%04x insn=%u\n",
-                            s->imr, s->data[0x435b], exec_pc, s->insn_count);
+                    ;
             }
         }
         if (exec_pc == 0xa4d4) {
@@ -1094,7 +989,7 @@ int c54x_run(C54xState *s, int n_insns)
              */
             { static int fg = -1; if (fg < 0) { const char *e = calypso_getenv("CALYPSO_FORCE_GOLIVE"); fg = (e && atoi(e) > 0) ? 1 : 0; }
               if (fg && !(fl & 0x0002)) { s->data[0x3f70] = (uint16_t)(fl | 0x0002); fl = s->data[0x3f70];
-                static unsigned fgc = 0; if (fgc++ < 8) fprintf(stderr, "[c54x] FORCE-GOLIVE 0x3f70 |= bit1 -> 0x%04x insn=%u\n", fl, s->insn_count); } }
+                static unsigned fgc = 0; if (fgc++ < 8) ; } }
             /* WAIT-TEST (probe) behind the switch; FORCE_GOLIVE above stays
              * active. */
         }
@@ -1117,9 +1012,7 @@ int c54x_run(C54xState *s, int n_insns)
             if (r8 && g_prev_pc == 0x7234) {
                 static unsigned r8n = 0;
                 if (r8n++ < 8)
-                    fprintf(stderr, "[c54x] ISR-TO-8341 : frame ISR 0x013b -> 0x8341 "
-                            "(full FB LUT setup) prev=0x%04x insn=%u\n",
-                            g_prev_pc, s->insn_count);
+                    ;
                 s->pc = 0x8341;
                 return 0;
             }
@@ -1151,9 +1044,7 @@ int c54x_run(C54xState *s, int n_insns)
                 s->ar[1] = a1; s->ar[4] = a4; s->ar[5] = a5;
                 static unsigned csn = 0;
                 if (csn++ < 8)
-                    fprintf(stderr, "[c54x] CORR-SETUP @0x8d00 : AR1=0x%04x AR4=0x%04x "
-                            "AR5=0x%04x (LUT setup 0x8341 injected) insn=%u\n",
-                            a1, a4, a5, s->insn_count);
+                    ;
             }
         }
         calypso_arm2dsp_on_dsp_step(s, exec_pc);
@@ -1179,9 +1070,6 @@ int c54x_run(C54xState *s, int n_insns)
             static int poke_done = 0;
             if (poke_en && !poke_done) {
                 poke_done = 1;
-                fprintf(stderr, "[c54x] POKE-A4C7-ONCE: redirecting PC 0xa4ca -> "
-                        "0xa4c7 (let ROM's own ORM #0x3000,IMR run) insn=%u\n",
-                        s->insn_count);
                 s->pc = 0xa4c7;
                 return 0;
             }
@@ -1213,8 +1101,7 @@ int c54x_run(C54xState *s, int n_insns)
             if (fimr && (s->imr & fimrv) != fimrv) {
                 static unsigned fic = 0;
                 if (fic++ < 8)
-                    fprintf(stderr, "[c54x] FORCE-IMR 0x%04x |= 0x%04x @PC=0x%04x insn=%u\n",
-                            s->imr, fimrv, exec_pc, s->insn_count);
+                    ;
                 s->imr |= fimrv;
             }
             /* The idle scheduler loop b380-b440 must run with INTM=0 (waiting
@@ -1227,8 +1114,7 @@ int c54x_run(C54xState *s, int n_insns)
                 ((s->pmst >> PMST_IPTR_SHIFT) & 0x1FF) != 0x1FF) {
                 static unsigned ftc = 0;
                 if (ftc++ < 8)
-                    fprintf(stderr, "[c54x] FORCE-INTM clr @PC=0x%04x IFR=0x%04x IMR=0x%04x insn=%u\n",
-                            exec_pc, s->ifr, s->imr, s->insn_count);
+                    ;
                 s->st1 &= ~ST1_INTM;
             }
         }
@@ -1254,8 +1140,7 @@ int c54x_run(C54xState *s, int n_insns)
                 s->data[0x098a] = f98v; s->data[0x098c] = f98v;
                 static unsigned f9c = 0;
                 if (f9c++ < 12)
-                    fprintf(stderr, "[c54x] FORCE-098 @0x%04x data[098a/c]=0x%04x insn=%u\n",
-                            exec_pc, f98v, s->insn_count);
+                    ;
             }
         }
         if (exec_pc >= 0xa4ca && exec_pc <= 0xa575) {
@@ -1279,9 +1164,7 @@ int c54x_run(C54xState *s, int n_insns)
                 s->data[0x3f92] |= 0x0800;   /* replay of ORM #0x0800 @0xa539 */
                 static unsigned glg = 0;
                 if (glg++ < 8)
-                    fprintf(stderr, "[c54x] GO-LIVE-TASKW @0x%04x d[3f92]=0x%04x "
-                            "(ORM 0xa539 replayed, ARM 0810 bit15 set) insn=%u\n",
-                            exec_pc, s->data[0x3f92], s->insn_count);
+                    ;
             }
         }
         /* [2026-09-23] Sondes pures SM-TRACE .. PBRET. */
@@ -1304,10 +1187,6 @@ int c54x_run(C54xState *s, int n_insns)
                 static int gdone = 0;
                 if (!gdone && s->pc == 0xb3ff) {
                     gdone = 1;
-                    fprintf(stderr, "[c54x] GOLIVE-REDIRECT pc 0xb3ff(wait) -> 0xb3ec(go-live "
-                            "path: set flags + CALL 0xa9ea + BACC 0x703d -> context + IMR) "
-                            "IMR=0x%04x SP=0x%04x insn=%u\n",
-                            s->imr, s->sp, s->insn_count);
                     s->pc = 0xb3ec;
                 }
             }
@@ -1420,12 +1299,6 @@ int c54x_run(C54xState *s, int n_insns)
             if (g_intm_tr_en < 0) { const char *e = calypso_getenv("CALYPSO_INTM_TRANS");
                                     g_intm_tr_en = (e && *e != 0) ? 1 : 0; }
             int intm_now_tr = !!(s->st1 & ST1_INTM);
-            if (intm_now_tr != g_intm_prev_tr && g_intm_tr_en) {
-                fprintf(stderr, "[c54x] INTM-TRANS %d->%d PC=0x%04x op=0x%04x "
-                        "IFR=0x%04x IMR=0x%04x insn=%u\n",
-                        g_intm_prev_tr, intm_now_tr, exec_pc, exec_op,
-                        s->ifr, s->imr, s->insn_count);
-            }
 
             /* @BEQUILLE - INTM_ACK  (CALYPSO_INTM_ACK, default 0)
              *   masks   : three gestures that belong to the other side and never
@@ -1486,13 +1359,6 @@ int c54x_run(C54xState *s, int n_insns)
                     { const char *_e = calypso_getenv("CALYPSO_INTM_ACK_DPAGE_EVERY");
                       _idpage_every = (_e && *_e) ? (unsigned)strtoul(_e, NULL, 0) : 65536u;
                       if (_idpage_every < 1) _idpage_every = 65536u; }
-                    if (_ia)
-                        fprintf(stderr, "[c54x] INTM_ACK=1 (CRUTCH): ARM ack on "
-                                "%s (INTH=%d dpage=%d/%u insn), DSP ack on %s (=%d), "
-                                "tick TINT0=%d\n",
-                                _iswap ? "1->0 (RETE)" : "0->1 (IRQ taken)",
-                                _iarm, _idpage, _idpage_every,
-                                _iswap ? "0->1 (IRQ taken)" : "1->0 (RETE)", _idsp, _int0);
                 }
                 if (_ia && !_busy) {
                     _busy = 1;
@@ -1514,9 +1380,7 @@ int c54x_run(C54xState *s, int n_insns)
                                 _last = s->insn_count;
                                 static unsigned _n = 0;
                                 if (_n++ < 40)
-                                    fprintf(stderr, "[c54x] INTM_ACK ARM : IRQ agreement + "
-                                            "d_dsp_page=0x%04x (B_GSM_TASK|w_page) PC=0x%04x "
-                                            "insn=%u\n", _v, exec_pc, s->insn_count);
+                                    ;
                             }
                         }
                     } else if (_idsp) {
@@ -1534,9 +1398,7 @@ int c54x_run(C54xState *s, int n_insns)
                             _rpage ^= 1;
                             static unsigned _n = 0;
                             if (_n++ < 40)
-                                fprintf(stderr, "[c54x] INTM_ACK DSP: level hold released, "
-                                        "r_page=%u PC=0x%04x insn=%u\n",
-                                        _rpage, exec_pc, s->insn_count);
+                                ;
                         }
                     }
 
@@ -1544,9 +1406,7 @@ int c54x_run(C54xState *s, int n_insns)
                     if (_int0) {
                         static unsigned _n = 0;
                         if (_n++ < 40)
-                            fprintf(stderr, "[c54x] INTM_ACK TINT tick "
-                                    "IMR=0x%04x IFR=0x%04x insn=%u\n",
-                                    s->imr, s->ifr, s->insn_count);
+                            ;
                         c54x_fire_tint(s);   /* honours the IMR; SPRU131 5.1: bit 3 / vec 19 */
                     }
                     _busy = 0;
@@ -1596,10 +1456,6 @@ int c54x_run(C54xState *s, int n_insns)
                 if (p && *p) _fvper = (unsigned)strtoul(p, NULL, 0);
                 if (_fv >= 0) {
                     _fvbit = _fv - 16;
-                    fprintf(stderr, "[c54x] FORCE-VEC armed: vector %d (IMR bit %d), "
-                            "1 injection / %u insn when data[0x0159]==0x728a, "
-                            "cap 200 (CRUTCH, see calypso_c54x.c)\n",
-                            _fv, _fvbit, _fvper);
                 }
             }
             if (_fv >= 16 && _fvbit >= 0 && _fvn < 200 &&
@@ -1607,10 +1463,7 @@ int c54x_run(C54xState *s, int n_insns)
                 s->data[0x0159] == 0x728a) {
                 _fvlast = s->insn_count;
                 if (++_fvn <= 20)
-                    fprintf(stderr, "[c54x] FORCE-VEC #%u injection vec=%d bit=%d "
-                            "IMR=0x%04x IFR=0x%04x INTM=%d PC=0x%04x insn=%u\n",
-                            _fvn, _fv, _fvbit, s->imr, s->ifr,
-                            !!(s->st1 & ST1_INTM), exec_pc, s->insn_count);
+                    ;
                 c54x_interrupt_ex(s, _fv, _fvbit);
             }
         }
@@ -1645,11 +1498,6 @@ int c54x_run(C54xState *s, int n_insns)
                 _di2 = (e && *e) ? (int)strtoul(e, NULL, 0) : -1;
                 const char *t = calypso_getenv("CALYPSO_DISPATCH_INSTALL_TASK");
                 _ditask = (t && *t) ? atoi(t) : -1;   /* -1 = any task */
-                if (_di2 >= 0)
-                    fprintf(stderr, "[c54x] DISPATCH-INSTALL armed: data[0x43d8] "
-                            "<- 0x%04x for d_task_md=%s (CRUTCH, see "
-                            "calypso_c54x.c)\n", (unsigned)_di2,
-                            _ditask < 0 ? "any nonzero task" : "the requested task");
             }
             /* @BEQUILLE - FORCE_TASK  (CALYPSO_FORCE_TASK=<n>, default OFF)
              *   masks   : the L1's inability to SUSTAIN its CCCH command. It orders a
@@ -1674,10 +1522,6 @@ int c54x_run(C54xState *s, int n_insns)
                 if (_ft == -2) {
                     const char *e = calypso_getenv("CALYPSO_FORCE_TASK");
                     _ft = (e && *e) ? (int)strtol(e, NULL, 0) : -1;
-                    if (_ft >= 0)
-                        fprintf(stderr, "[c54x] FORCE-TASK armed: d_task_md <- %d "
-                                "when the ARM commands nothing (CRUTCH — the command "
-                                "is fabricated, the RESULT is not)\n", _ft);
                 }
                 /* A reception command is never a single word. osmocom-bb
                  * calypso/dsp.c:479 has three fields:
@@ -1769,10 +1613,7 @@ int c54x_run(C54xState *s, int n_insns)
                     _fpg ^= 1u;                                /* w_page ^= 1 */
 
                     if (_ftn++ < 20)
-                        fprintf(stderr, "[c54x] FORCE-TASK #%u page=%u d_task_d<-%d "
-                                "d_burst_d<-%u tsc=%d d_dsp_page<-0x%04x (end of "
-                                "scenario) insn=%u\n", _ftn, pg, _ft, bid, _ftsc,
-                                (unsigned)(0x0002u | pg), s->insn_count);
+                        ;
                 }
             }
 
@@ -1797,19 +1638,14 @@ int c54x_run(C54xState *s, int n_insns)
                     if (_cur != (uint16_t)_di2) {
                         s->data[0x43d8] = (uint16_t)_di2;
                         if (_din2++ < 20)
-                            fprintf(stderr, "[c54x] DISPATCH-INSTALL #%u data[0x43d8] "
-                                    "0x%04x -> 0x%04x (d_task_md=%u) insn=%u\n",
-                                    _din2, _cur, (unsigned)_di2, (unsigned)_md,
-                                    s->insn_count);
+                            ;
                     } else {
                         s->data[0x43d8] = (uint16_t)_di2;
                     }
                 } else if (_cur != 0xab38 && _cur != (uint16_t)_di2) {
                     static int _dit = 0;
                     if (!_dit++)
-                        fprintf(stderr, "[c54x] DISPATCH-INSTALL: a REAL handler "
-                                "0x%04x appeared in data[0x43d8] — the crutch "
-                                "withdraws, find out who set it\n", _cur);
+                        ;
                 }
             }
         }
@@ -1842,11 +1678,7 @@ int c54x_run(C54xState *s, int n_insns)
                      * drifting FFT peak (two bursts spliced together). */
                     const char *ad = calypso_getenv("CALYPSO_DARAM_DUMP_ADDR");
                     if (ad && *ad) _ddaddr = (uint16_t)strtol(ad, NULL, 0);
-                    fprintf(stderr, "[c54x] DARAM-DUMP base=0x%04x "
-                            "(CALYPSO_DARAM_DUMP_ADDR)\n", _ddaddr);
                     _ddf = fopen(path, "wb");
-                    fprintf(stderr, "[c54x] DARAM-DUMP armed pc=0x%04x max=%u -> %s (%s)\n",
-                            _ddpc, _ddmax, path, _ddf ? "ok" : "FOPEN FAILED");
                 }
             }
             /* Record only the passes that are searching for FCCH. Without
@@ -1908,18 +1740,10 @@ int c54x_run(C54xState *s, int n_insns)
                     static unsigned _prevwr = 0;
                     unsigned _dwr = calypso_daram_wr_count - _prevwr;
                     _prevwr = calypso_daram_wr_count;
-                    fprintf(stderr, "[c54x] DARAM-SANITY rec=%u fn=%u deposits_since=%u coh=%.3f "
-                            "dphi=%+.3f (%+.2fxpi/2) rms=%.0f : %s%s\n", _ddn,
-                            calypso_daram_last_fn, _dwr, coh, dphi, dphi / (M_PI/2), rms, v,
-                            _dwr == 0 ? "  [BUFFER FROZEN: no BSP deposit since the previous dump]" : "");
                 }
                 if (++_ddn >= _ddmax) {
-                    fflush(_ddf); fclose(_ddf); _ddf = NULL;
-                    fprintf(stderr, "[c54x] DARAM-DUMP done: %u records of %u words\n", _ddn, nw);
-                } else if ((_ddn % 20) == 0) {
-                    fflush(_ddf);
-                    fprintf(stderr, "[c54x] DARAM-DUMP rec=%u\n", _ddn);
-                }
+                     fclose(_ddf); _ddf = NULL;
+                } else ;
             }
         }
         /* [2026-09-23] Sondes pures DETECTOR-RUN .. BOOT-BRANCH. */
@@ -2058,8 +1882,7 @@ int c54x_run(C54xState *s, int n_insns)
                 (g_wp_prev_sp >= 0x5900 && g_wp_prev_sp <= 0x5c00)) {
                 static unsigned wpn = 0;
                 if (wpn++ < 20)
-                    fprintf(stderr, "[c54x] SP-CORRUPT pc=0x%04x op=0x%04x sp 0x%04x -> 0x%04x insn=%u\n",
-                            exec_pc, exec_op, g_wp_prev_sp, s->sp, s->insn_count);
+                    ;
                 /* ANNEAU-EXEC + registers dump, first 3 SP-CORRUPT.
                  * insn_count == 0 is the reset artefact (g_wp_prev_sp starts at
                  * 0x5ac8, the reset sets SP=0x1100): excluded. */
@@ -2122,10 +1945,7 @@ int c54x_run(C54xState *s, int n_insns)
                         s->data[TIM_ADDR] = s->data[PRD_ADDR];
                         static unsigned _tn = 0;
                         if (_tn++ < 8)
-                            fprintf(stderr, "[c54x] DSP-TIMER TINT fire "
-                                    "PRD=0x%04x TDDR=%u IMR=0x%04x INTM=%d insn=%u\n",
-                                    s->data[PRD_ADDR], (unsigned)(s->data[TCR_ADDR] & TCR_TDDR_MASK),
-                                    s->imr, (s->st1 & ST1_INTM) ? 1 : 0, s->insn_count);
+                            ;
                         c54x_fire_tint(s);   /* SPRU131 5.1: TINT = bit 3 / vec 19 */
                     } else {
                         s->data[TIM_ADDR]--;
@@ -2293,8 +2113,6 @@ int c54x_run(C54xState *s, int n_insns)
                  * CALYPSO_DSP_YIELD=0 turns it off. */
                 dsp_yield = (e && *e) ? atoi(e) : 32768;
                 if (dsp_yield < 0) dsp_yield = 0;
-                fprintf(stderr, "[c54x] CALYPSO_DSP_YIELD = %d insn/yield %s\n",
-                        dsp_yield, dsp_yield ? "(throttle ON)" : "(OFF, legacy)");
             }
             /* Yield only at an INTERRUPTIBLE point. The yield hands control to
              * the main loop, which delivers the interrupt to the DSP, and on a
@@ -2394,8 +2212,6 @@ void c54x_early_boot(C54xState *s)
                 "data[0x0fff]=0x%04x data[0x0ffe]=0x%04x (expected IDLE 0x0001)\n",
                 s->pc, pc0, s->insn_count, s->data[0x0fff], s->data[0x0ffe]);
     } else {
-        fprintf(stderr, "[c54x-earlyboot] WARN not parked pc=0x%04x insn=%u "
-                "-> execution continue\n", s->pc, s->insn_count);
     }
 }
 
@@ -2789,11 +2605,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
             i3n++;
             uint16_t real_page = s->api_ram ? s->api_ram[0x08E2 - 0x0800]
                                             : s->data[0x08E2];
-            fprintf(stderr, "[c54x] INT3-RATE #%u src=%d insn=%u delta=%lld idle=%d "
-                    "REAL_page(08D4)=0x%04x daram584=0x%04x task_md(058a)=0x%04x\n",
-                    i3n, g_c54x_int3_src, s->insn_count,
-                    (long long)((uint64_t)s->insn_count - last_i3), s->idle,
-                    real_page, s->data[0x0584], s->data[0x058a]);
         }
         last_i3 = s->insn_count;
     }
@@ -2814,9 +2625,7 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
     if (imr_bit == 5 && !unmasked && calypso_fix_enabled("FIX_BRINT0_UNMASK")) {
         static unsigned _bu = 0;
         if (_bu++ < 5)
-            fprintf(stderr, "[c54x] FIX_BRINT0_UNMASK: bit 5 ARTIFICIALLY unmasked "
-                    "(IMR=0x%04x, IFR=0x%04x, PC=0x%04x) — diagnostic, not a fix\n",
-                    s->imr, s->ifr, s->pc);
+            ;
         unmasked = true;
     }
 
@@ -2831,13 +2640,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
         static unsigned _sd = 0;
         if (_sd < 100) {
             _sd++;
-            fprintf(stderr, "[c54x] SYNC-DISPATCH-PROBE #%u vec=21(BRINT0) imr_bit=%d "
-                    "INTM=%d unmasked=%d idle=%d ifr_before=0x%04x PC=0x%04x insn=%u -> %s\n",
-                    _sd, imr_bit, !!(s->st1 & ST1_INTM), unmasked, s->idle, s->ifr, s->pc,
-                    s->insn_count,
-                    s->idle ? (unmasked ? "DISPATCH(idle-wake)" : "STAYS-PENDING(idle,masked)") :
-                    (!(s->st1 & ST1_INTM) && unmasked && s->delay_slots == 0) ? "DISPATCH(normal)" :
-                    !unmasked ? "STAYS-PENDING(masked)" : "STAYS-PENDING(INTM=1-or-delay)");
         }
     }
 
@@ -2905,9 +2707,7 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
             (s->ifr & (1u << 12)) && (s->imr & (1u << 12))) {
             static unsigned _fp = 0;
             if (_fp++ < 30)
-                fprintf(stderr, "[c54x] FRAME-IT-PRIO override vec=%d->28 (frame latched) "
-                        "IFR=0x%04x IMR=0x%04x PC=0x%04x insn=%u\n",
-                        vec, s->ifr, s->imr, s->pc, s->insn_count);
+                ;
             vec = 28; imr_bit = 12;
             g_frame_it_level = false;   /* release the LEVEL hold, otherwise bit 12 re-asserts and vec 28 over-fires 7x per frame (139k INTM transitions) */
         }
@@ -3006,10 +2806,6 @@ void c54x_bsp_load(C54xState *s, const uint16_t *samples, int n)
             n_tot++;
             if (n_tot > 1 && h == prev_h) n_same++;
             prev_h = h;
-            if (n_tot <= 20 || (n_tot % 500) == 0)
-                fprintf(stderr, "[c54x] FEED-FP OUT #%llu fp=%08x nz=%u/%d "
-                        "identical=%llu/%llu\n",
-                        n_tot, h, nz, n, n_same, n_tot);
         }
     }
 
@@ -3079,9 +2875,6 @@ void c54x_bsp_load(C54xState *s, const uint16_t *samples, int n)
             sigma_fixe = (e && *e) ? atof(e) : 0.0;
             if (r && *r) snr_db = atof(r);
             graine0 = (g && *g) ? (uint32_t)strtoul(g, NULL, 0) : 0x9e3779b9u;
-            if (sigma_fixe > 0 || snr_db > -999)
-                fprintf(stderr, "[c54x] NOISE INJECTOR: %s %g\n", sigma_fixe > 0 ? "sigma" : "SNR dB",
-                        sigma_fixe > 0 ? sigma_fixe : snr_db);
         }
         if ((sigma_fixe > 0 || snr_db > -999) && n >= 2) {
             static uint32_t fn_prec = 0xffffffffu, rang;

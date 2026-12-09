@@ -79,11 +79,6 @@ static void *async_log_drain_fn(void *unused)
             unsigned dropped_snap = async_log_dropped;
             async_log_dropped = 0;
             qemu_mutex_unlock(&async_log_lock);
-            fputs(msg, stderr);
-            if (dropped_snap > 0) {
-                fprintf(stderr, "[pcb] async_log dropped %u msgs (queue full)\n",
-                        dropped_snap);
-            }
             qemu_mutex_lock(&async_log_lock);
         }
     }

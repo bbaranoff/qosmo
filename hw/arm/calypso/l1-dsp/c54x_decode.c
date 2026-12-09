@@ -58,8 +58,6 @@ uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect)
             static uint8_t ar_used = 0;
             if (!(ar_used & (1 << cur_arp))) {
                 ar_used |= (1 << cur_arp);
-                fprintf(stderr, "[c54x] AR-FIRSTUSE AR%d=0x%04x PC=0x%04x insn=%u\n",
-                        cur_arp, addr, s->pc, s->insn_count);
             }
         }
 
@@ -191,17 +189,10 @@ uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect)
             static uint16_t mod_seen = 0;
             if (!(mod_seen & (1u << mod))) {
                 mod_seen |= (1u << mod);
-                fprintf(stderr, "[c54x] MOD-FIRSTHIT mod=%2d AR%d PC=0x%04x op=0x%04x insn=%u\n",
-                        mod, cur_arp, s->pc, opcode, s->insn_count);
             }
             /* silicon vs model divergence (modes 0..11 only) */
             if (mod <= 0xB && sil != s->ar[cur_arp]) {
                 static uint32_t mm_n[16] = {0};
-                if (mm_n[mod] < 8)
-                    fprintf(stderr, "[c54x] MOD-MISMATCH mod=%2d AR%d ar0=0x%04x bk=0x%04x "
-                            "base=0x%04x qemu=0x%04x silicon=0x%04x PC=0x%04x op=0x%04x insn=%u\n",
-                            mod, cur_arp, (uint16_t)a0, bk, ar_before,
-                            s->ar[cur_arp], sil, s->pc, opcode, s->insn_count);
                 mm_n[mod]++;
             }
         }
@@ -396,9 +387,6 @@ void c54x_ifr_clear(C54xState *s, uint16_t mask, const char *site)
     static int en = -1;
     if (en < 0) {
         en = calypso_gate("CALYPSO_IFR_CLEAR_WHO", 1);
-        if (en)
-            fprintf(stderr, "[c54x] IFR-CLEAR-WHO armed: every clear of an "
-                    "UNMASKED IFR bit is named by its site\n");
     }
     if (!en) {
         return;
@@ -415,17 +403,8 @@ void c54x_ifr_clear(C54xState *s, uint16_t mask, const char *site)
         bool cible = (b == 5 || b == 12);
         if ((cible && par_bit[b] <= 20) || (par_bit[b] % 5000) == 0) {
             nlog++;
-            fprintf(stderr, "[c54x] IFR-CLEAR-WHO bit=%d%s #%llu site=%s "
-                    "IFR 0x%04x->0x%04x IMR=0x%04x INTM=%d PC=0x%04x insn=%u\n",
-                    b, (b == 5) ? "(BRINT0)" : (b == 12) ? "(frame)" : "",
-                    (unsigned long long)par_bit[b], site, before, s->ifr, s->imr,
-                    (s->st1 & ST1_INTM) ? 1 : 0, s->pc, s->insn_count);
         }
     }
-    if ((nlog % 200) == 199)
-        fprintf(stderr, "[c54x] IFR-CLEAR-WHO resume : bit5=%llu bit12=%llu insn=%u\n",
-                (unsigned long long)par_bit[5], (unsigned long long)par_bit[12],
-                s->insn_count);
 }
 
 

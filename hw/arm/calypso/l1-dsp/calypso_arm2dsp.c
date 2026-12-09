@@ -167,26 +167,6 @@ static void a2d_resolve(void)
     a2d_ctrlsys_bit    = a2d_env_u16("CALYPSO_ARM2DSP_CTRLSYS_VAL",    0x8000);
     a2d_ctrlsys_pollpc = a2d_env_u16("CALYPSO_ARM2DSP_CTRLSYS_POLLPC", 0xa537);
 
-    if (a2d_on) {
-        fprintf(stderr,
-                "[arm2dsp] enabled (faithful task-post): d_dsp_page(0x%04x) bit1 "
-                "-> set data[0x%04x] |= 0x%04x (DSP dispatches via ROM)\n",
-                A2D_DSP_PAGE_OFF, a2d_word, a2d_bit);
-    }
-    if (a2d_bgen) {
-        fprintf(stderr,
-                "[arm2dsp] BGEN enabled (Fix A): on ARM task-cmd post "
-                "data[0x%04x]=0x%04x data[0x%04x]=0x%04x @DSP-PC=0x%04x (oneshot=%d) "
-                "-> DSP phase-SM reaches 0xde9c, raises d[0x3f70] bit1\n",
-                a2d_bgen_a, a2d_bgen_val, a2d_bgen_c, a2d_bgen_val_c, a2d_bgen_pollpc,
-                a2d_bgen_oneshot);
-    }
-    if (a2d_ctrlsys) {
-        fprintf(stderr,
-                "[arm2dsp] CTRLSYS enabled (RANK1): assert data[0x%04x] |= 0x%04x "
-                "@DSP-PC=0x%04x -> go-live gate 0xa53c falls through to bootstrap/FB\n",
-                a2d_ctrlsys_cell, a2d_ctrlsys_bit, a2d_ctrlsys_pollpc);
-    }
 }
 
 /* ARM->DSP API-RAM write path (calypso_trx.c). offset = ARM byte offset into the
@@ -234,10 +214,6 @@ void calypso_arm2dsp_on_dsp_step(C54xState *s, uint16_t exec_pc)
             s->api_ram[a2d_ctrlsys_cell - A2D_API_BASE] |= a2d_ctrlsys_bit;
         }
         if (a2d_ctrlsys_posts++ < 8) {
-            fprintf(stderr,
-                    "[arm2dsp] CTRLSYS: data[0x%04x] |= 0x%04x (go-live gate "
-                    "0xa53c bit15 SET -> bootstrap path) @DSP-PC=0x%04x insn=%u\n",
-                    a2d_ctrlsys_cell, a2d_ctrlsys_bit, exec_pc, s->insn_count);
         }
     }
 
@@ -272,13 +248,6 @@ void calypso_arm2dsp_on_dsp_step(C54xState *s, uint16_t exec_pc)
             }
             a2d_bgen_done = 1;
             a2d_bgen_posts++;
-            if (a2d_bgen_posts <= 8) {
-                fprintf(stderr,
-                        "[arm2dsp] BGEN post #%u: data[0x%04x]=0x%04x "
-                        "data[0x%04x]=0x%04x @DSP-PC=0x%04x d[0x3f70]=0x%04x insn=%u\n",
-                        a2d_bgen_posts, a2d_bgen_a, a2d_bgen_val, a2d_bgen_c, a2d_bgen_val_c,
-                        exec_pc, s->data[0x3f70], s->insn_count);
-            }
         }
     }
 
@@ -318,11 +287,4 @@ void calypso_arm2dsp_on_dsp_step(C54xState *s, uint16_t exec_pc)
         s->api_ram[a2d_word - A2D_API_BASE] |= a2d_bit;
     }
 
-    if (a2d_posts <= 10 || (a2d_posts % 20000) == 0) {
-        fprintf(stderr,
-                "[arm2dsp] task-post #%u: data[0x%04x] 0x%04x->0x%04x "
-                "@DSP-PC=0x%04x insn=%u\n",
-                a2d_posts, a2d_word, before, s->data[a2d_word],
-                exec_pc, s->insn_count);
-    }
 }

@@ -106,11 +106,6 @@ static void twl3025_lazy_env(void)
     /* Start at the calibration point (-700), the "nominal VCXO" in QEMU: the
      * firmware starts its AFC at afc_initial_dac_value and converges. */
     twl.dac_value = TWL3025_AFC_INITIAL_DAC_VALUE;
-    fprintf(stderr,
-            "[twl3025] chip model armed (slope=%.1f Hz/LSB, AFC=%s, force_hz=%d)\n",
-            TWL3025_AFC_SLOPE_HZ_PER_LSB,
-            twl.afc_enabled ? "ON(opt-out CALYPSO_TWL3025_AFC=0)" : "OFF",
-            twl.force_hz);
 }
 
 void calypso_twl3025_set_afc_dac(int16_t dac_value)
@@ -136,13 +131,6 @@ void calypso_twl3025_set_afc_dac(int16_t dac_value)
         twl.dac_writes++;
         /* Throttled log: first 20 writes then every 1000, enough to watch
          * convergence without drowning the AFC log. */
-        if (twl.dac_writes <= 20 || (twl.dac_writes % 1000) == 0) {
-            fprintf(stderr,
-                "[twl3025] DAC %d → %d (%.1f Hz, write #%" PRIu64 ")\n",
-                twl.dac_value, dac_value,
-                dac_value * TWL3025_AFC_SLOPE_HZ_PER_LSB,
-                twl.dac_writes);
-        }
         twl.dac_value = dac_value;
     }
 }

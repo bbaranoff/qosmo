@@ -47,13 +47,6 @@ bool watch_write_zone_check(C54xState *s, uint16_t addr, uint16_t val,
         uint8_t wk = s->writer_kind;
         const char *wkn = (wk < sizeof(wk_name)/sizeof(wk_name[0]))
                           ? wk_name[wk] : "??";
-        fprintf(stderr,
-                "[c54x] %s-WR #%llu addr=0x%04x val=0x%04x "
-                "exec_pc=0x%04x cur_pc=0x%04x cur_op=0x%04x wk=%s "
-                "AR3=%04x AR4=%04x AR5=%04x insn=%u\n",
-                name, (unsigned long long)st->total, addr, val,
-                exec_pc, s->pc, s->prog[s->pc], wkn,
-                s->ar[3], s->ar[4], s->ar[5], s->insn_count);
         st->last_exec_pc = exec_pc;
         st->last_log_insn = s->insn_count;
     }
@@ -64,12 +57,7 @@ bool watch_write_zone_check(C54xState *s, uint16_t addr, uint16_t val,
         fprintf(stderr, "[c54x] %s-WR-SUMMARY insn=%u total=%llu",
                 name, s->insn_count, (unsigned long long)st->total);
         for (int p = 0; p < 0x10000; p++) {
-            if (st->per_pc[p]) {
-                fprintf(stderr, " pc[0x%04x]=%llu",
-                        p, (unsigned long long)st->per_pc[p]);
-            }
         }
-        fprintf(stderr, "\n");
     }
     return true;
 }
@@ -123,10 +111,6 @@ void ar_write_track(C54xState *s, unsigned idx, uint16_t new_val)
         static unsigned ar3p_n = 0;
         if (ar3p_n < 120) {
             uint16_t op = prog_fetch(s, s->pc);
-            fprintf(stderr, "[c54x] AR3-PRELOAD PC=0x%04x op=0x%04x AR3 %04x->%04x "
-                    "%s insn=%u\n", s->pc, op, s->ar[3], new_val,
-                    new_val >= 0x2b28 ? "*** OUT-OF-BUF ***" : "(in-buf)",
-                    s->insn_count);
             ar3p_n++;
         }
     }
@@ -134,12 +118,6 @@ void ar_write_track(C54xState *s, unsigned idx, uint16_t new_val)
         const char *e = calypso_getenv("CALYPSO_AR_TRACE");
         g_ar_mask = (e && *e) ? (unsigned)strtoul(e, NULL, 0) : 0xFFu;
         g_ar_enabled = calypso_debug_enabled("AR-TRACE") ? 1 : 0;
-        if (g_ar_enabled) {
-            fprintf(stderr,
-                "[c54x] AR-TRACE enabled, mask=0x%02x (AR0..AR7), "
-                "log_cap=%u hist_max=%u\n",
-                g_ar_mask, g_ar_log_cap, AR_HIST_MAX);
-        }
     }
     if (g_ar_enabled <= 0) return;
     if (idx >= 8) return;
@@ -173,14 +151,6 @@ void ar_write_track(C54xState *s, unsigned idx, uint16_t new_val)
         g_ar_hist[idx][i].val_last = new_val;
         g_ar_hist[idx][i].count = 1;
         g_ar_used[idx]++;
-    }
-    if (g_ar_total[idx] <= g_ar_log_cap) {
-        fprintf(stderr,
-            "[c54x] AR%u-W #%u %s @insn=%u PC=0x%04x op=0x%04x  "
-            "AR%u %04x → %04x (Δ=%+d)  A=%010llx SP=%04x\n",
-            idx, g_ar_total[idx], kind, s->insn_count, s->pc, op,
-            idx, old_val, new_val, delta,
-            (unsigned long long)(s->a & 0xFFFFFFFFFFULL), s->sp);
     }
     /* Semantic distinction, kept explicit in the log:
      * - STM-#lk / LD-#k  deliberate AR update from a ROM immediate, the AR
@@ -242,17 +212,6 @@ void a_track_iter(C54xState *s, uint16_t prev_pc, uint16_t prev_op)
         /* Log the first N hits for context, plus every A_low=0 hit whatever
          * the count: a silent cap hides late critical events, as it did for
          * the IMR clobber at insn=253328. */
-        if (g_a_trace_hits <= g_a_trace_log_cap || a_zero) {
-            fprintf(stderr,
-                "[c54x] A-AT-PC #%u @insn=%u PC=0x%04x  A=%010llx (low=0x%04x, %s) "
-                "last_writer: PC=0x%04x op=0x%04x @insn=%u\n",
-                g_a_trace_hits, s->insn_count, s->pc,
-                (unsigned long long)(s->a & 0xFFFFFFFFFFULL),
-                (unsigned)(s->a & 0xFFFF),
-                a_zero ? "A_low=0 → STL clobber zone" : "A_low≠0",
-                g_a_last_writer_pc, g_a_last_writer_op,
-                g_a_last_writer_insn);
-        }
     }
 }
 
@@ -312,15 +271,6 @@ void ar6_at_iter(C54xState *s, uint16_t prev_pc, uint16_t prev_op)
             else if (ar6 == 0x16)      regime = "AR6=0x16 → addr=MMR_AR6 (SELF-ALIAS)";
             else if (ar6 < 0x20)       regime = "AR6 in MMR zone";
             else                        regime = "AR6 normal";
-            fprintf(stderr,
-                "[c54x] AR6-AT-PC #%u @insn=%u PC=0x%04x  AR6=0x%04x (%s) "
-                "B=%010llx (high=0x%04x)  last_writer: PC=0x%04x op=0x%04x @insn=%u\n",
-                g_ar6_at_hits, s->insn_count, s->pc,
-                ar6, regime,
-                (unsigned long long)(s->b & 0xFFFFFFFFFFULL),
-                (unsigned)((s->b >> 16) & 0xFFFF),
-                g_ar6_last_writer_pc, g_ar6_last_writer_op,
-                g_ar6_last_writer_insn);
         }
     }
 }
@@ -410,20 +360,10 @@ void rsbx_intm_check(C54xState *s, uint16_t op)
     if (g_rsbx_intm_enabled < 0) {
         const char *e = cdbg_env("RSBX-INTM");
         g_rsbx_intm_enabled = (e && *e == '1') ? 1 : 0;
-        if (g_rsbx_intm_enabled) {
-            fprintf(stderr, "[c54x] RSBX-INTM-TRACE enabled (op=0xF6BB)\n");
-        }
     }
     if (g_rsbx_intm_enabled <= 0) return;
     if (op == 0xF6BB) {
         g_rsbx_intm_hits++;
-        if (g_rsbx_intm_hits <= 20 || (g_rsbx_intm_hits % 1000) == 0) {
-            fprintf(stderr,
-                "[c54x] RSBX-INTM #%llu @insn=%u PC=0x%04x  ST1 INTM 0x%04x → "
-                "(cleared) — IRQ enable path reached!\n",
-                (unsigned long long)g_rsbx_intm_hits, s->insn_count, s->pc,
-                s->st1);
-        }
     }
 }
 
@@ -451,10 +391,6 @@ void sp_abs_track(C54xState *s, uint16_t new_val, uint8_t site)
     if (g_sp_abs_enabled < 0) {
         const char *e = cdbg_env("SP-ABS");
         g_sp_abs_enabled = (e && *e == '1') ? 1 : 0;
-        if (g_sp_abs_enabled) {
-            fprintf(stderr, "[c54x] SP-ABS-TRACE enabled, log_cap=%u hist_max=%u\n",
-                    g_sp_abs_log_cap, SP_ABS_HIST_MAX);
-        }
     }
     if (g_sp_abs_enabled <= 0) return;
     g_sp_abs_total++;
@@ -479,21 +415,9 @@ void sp_abs_track(C54xState *s, uint16_t new_val, uint8_t site)
         const char *site_name = site == 0 ? "MMR_SP-W" :
                                 site == 1 ? "LD-#k8-SP" : "MVMM-SP";
         int32_t delta = (int32_t)new_val - (int32_t)s->sp;
-        fprintf(stderr,
-            "[c54x] SP-ABS #%u %s @insn=%u PC=0x%04x SP %04x → %04x (Δ=%+d) "
-            "A=%010llx AR4=%04x\n",
-            g_sp_abs_total, site_name, s->insn_count, s->pc,
-            s->sp, new_val, delta,
-            (unsigned long long)(s->a & 0xFFFFFFFFFFULL), s->ar[4]);
     }
     /* Flag an SP landing in a suspect zone: 0x3fb0..0x3fbf is the BSP read
      * region, 0x2b80..0x2c00 the I/Q buffer tail. */
-    if ((new_val >= 0x3fb0 && new_val <= 0x3fbf) ||
-        (new_val >= 0x2b80 && new_val <= 0x2c00)) {
-        fprintf(stderr,
-            "[c54x] SP-ABS SUSPECT! @insn=%u PC=0x%04x SP←0x%04x (corrupter ?)\n",
-            s->insn_count, s->pc, new_val);
-    }
 }
 
 /* === MVPD overlay occupancy trace ===
@@ -517,13 +441,6 @@ void mvpd_trace_init_lazy(void)
     g_mvpd_trace_enabled = (e && *e == '1') ? 1 : 0;
     const char *l = calypso_getenv("CALYPSO_MVPD_BOOT_LIMIT");
     g_mvpd_boot_limit = (l && *l) ? (unsigned)strtoul(l, NULL, 0) : 500000u;
-    if (g_mvpd_trace_enabled) {
-        fprintf(stderr,
-            "[c54x] MVPD-TRACE enabled, range=[0x%04x..0x%04x] bucket_sz=%u "
-            "buckets=%u boot_limit=%u\n",
-            MVPD_RANGE_LO, MVPD_RANGE_HI, MVPD_BUCKET_SZ, MVPD_BUCKETS_N,
-            g_mvpd_boot_limit);
-    }
 }
 
 void mvpd_trace_record(uint16_t addr)
@@ -540,14 +457,10 @@ void mvpd_trace_dump_if_due(unsigned insn)
     if (g_mvpd_dumped) return;
     if (insn < g_mvpd_boot_limit) return;
     g_mvpd_dumped = 1;
-    fprintf(stderr, "[c54x] MVPD-OCCUPANCY DUMP @insn=%u (boot phase end)\n", insn);
     for (unsigned b = 0; b < MVPD_BUCKETS_N; b++) {
         if (g_mvpd_buckets[b] == 0) continue;
         uint16_t lo = MVPD_RANGE_LO + b * MVPD_BUCKET_SZ;
         uint16_t hi = lo + MVPD_BUCKET_SZ - 1;
-        fprintf(stderr,
-            "[c54x] MVPD-BUCKET [0x%04x..0x%04x] writes=%u\n",
-            lo, hi, g_mvpd_buckets[b]);
     }
     /* Buffer placement verdict: few or no writes in [0x0080..0x03A3]
      * (correlator read region, buckets 0..6) means the range is safe for BSP
@@ -555,15 +468,6 @@ void mvpd_trace_dump_if_due(unsigned insn)
     unsigned bucket_0_to_6_total = 0;
     for (unsigned b = 0; b < 7 && b < MVPD_BUCKETS_N; b++)
         bucket_0_to_6_total += g_mvpd_buckets[b];
-    fprintf(stderr,
-        "[c54x] MVPD-VERDICT correlator_read_region [0x0080..0x03A3] "
-        "writes=%u → %s\n",
-        bucket_0_to_6_total,
-        bucket_0_to_6_total == 0
-            ? "EMPTY (safe for BSP buffer placement here)"
-            : bucket_0_to_6_total < 100
-            ? "lightly used (probably safe, audit specifics)"
-            : "HEAVILY USED (code overlay, do NOT place BSP buffer here)");
 }
 
 /* === Correlator trace ===
@@ -598,12 +502,6 @@ void corr_trace_init_lazy(void)
     if (g_corr_trace_enabled >= 0) return;
     const char *e = cdbg_env("CORRELATOR");
     g_corr_trace_enabled = (e && *e == '1') ? 1 : 0;
-    if (g_corr_trace_enabled) {
-        fprintf(stderr, "[c54x] CORRELATOR-TRACE enabled, range=[0x%04x..0x%04x) "
-                        "hist_max=%u entry_log_cap=%u\n",
-                CORR_PC_LO, CORR_PC_HI,
-                CORR_READ_HIST_MAX, g_corr_entry_log_cap);
-    }
 }
 
 /* CORR-ENTRY tracker: called at the top of the loop for every dispatched
@@ -620,17 +518,6 @@ void corr_entry_track(uint16_t pc, void *s_void)
         if (g_corr_entry_count <= g_corr_entry_log_cap
             || (g_corr_entry_count % 100) == 0) {
             C54xState *s = (C54xState *)s_void;
-            fprintf(stderr,
-                "[c54x] CORR-ENTRY #%u @PC=0x%04x from=0x%04x SP=0x%04x "
-                "ST0=0x%04x ST1=0x%04x AR=[%04x %04x %04x %04x %04x %04x %04x %04x] "
-                "A=%010llx B=%010llx T=%04x\n",
-                g_corr_entry_count, pc, g_corr_last_pc, s->sp,
-                s->st0, s->st1,
-                s->ar[0], s->ar[1], s->ar[2], s->ar[3],
-                s->ar[4], s->ar[5], s->ar[6], s->ar[7],
-                (unsigned long long)(s->a & 0xFFFFFFFFFFULL),
-                (unsigned long long)(s->b & 0xFFFFFFFFFFULL),
-                s->t);
         }
     }
 }
@@ -661,11 +548,6 @@ static void fbdb_probe_init_lazy(void)
     if (g_fbdb_probe_enabled >= 0) return;
     const char *e = cdbg_env("FBDB");
     g_fbdb_probe_enabled = (e && *e == '1') ? 1 : 0;
-    if (g_fbdb_probe_enabled) {
-        fprintf(stderr,
-            "[c54x] FBDB-PROBE enabled : track B@0xfbd9 + A@0xfbdb + A@0xfbf3 "
-            "+ ALL r/w to 0x3DC0 (= SARAM flag polled by fc63 BITF)\n");
-    }
 }
 
 /* Hook called from c54x_run top-of-loop, before c54x_exec_one. */
@@ -677,34 +559,15 @@ void fbdb_probe_check_pc(uint16_t pc, void *s_void)
     if (pc == 0xfbd9 && g_fbdb_probe_count_b < g_fbdb_probe_log_cap) {
         g_fbdb_probe_count_b++;
         int64_t b = s->b & 0xFFFFFFFFFFLL;
-        fprintf(stderr,
-            "[c54x] FBDB-PROBE B@fbd9 #%u: B=0x%010llx (low=0x%04x sign=%d) "
-            "A=0x%010llx AR2=0x%04x AR3=0x%04x AR4=0x%04x insn=%u\n",
-            g_fbdb_probe_count_b,
-            (unsigned long long)b, (unsigned)(b & 0xFFFF),
-            (b & 0x8000000000LL) ? -1 : 1,
-            (unsigned long long)(s->a & 0xFFFFFFFFFFLL),
-            s->ar[2], s->ar[3], s->ar[4], s->insn_count);
     }
     else if (pc == 0xfbdb && g_fbdb_probe_count_a < g_fbdb_probe_log_cap) {
         g_fbdb_probe_count_a++;
         int64_t a = s->a & 0xFFFFFFFFFFLL;
-        fprintf(stderr,
-            "[c54x] FBDB-PROBE A@fbdb #%u (= after SUB #8,B,A): A=0x%010llx "
-            "(low=0x%04x), TC=%d insn=%u\n",
-            g_fbdb_probe_count_a, (unsigned long long)a,
-            (unsigned)(a & 0xFFFF),
-            !!(s->st0 & (1 << 13)), s->insn_count);  /* TC = ST0 bit 13 per SPRU131G */
+          /* TC = ST0 bit 13 per SPRU131G */
     }
     else if (pc == 0xfbf3 && g_fbdb_probe_count_fbf3 < g_fbdb_probe_log_cap) {
         g_fbdb_probe_count_fbf3++;
         int64_t a = s->a & 0xFFFFFFFFFFLL;
-        fprintf(stderr,
-            "[c54x] FBDB-PROBE A@fbf3 #%u (= just before STLM A,AR4): "
-            "A=0x%010llx (low=0x%04x) — if low=0 → AR4=0 → AR5=1=MMR_IFR corruption "
-            "insn=%u\n",
-            g_fbdb_probe_count_fbf3, (unsigned long long)a,
-            (unsigned)(a & 0xFFFF), s->insn_count);
     }
 }
 
@@ -733,11 +596,6 @@ static void stuck_probe_init_lazy(void)
     if (g_stuck_probe_enabled >= 0) return;
     const char *e = cdbg_env("STUCK");
     g_stuck_probe_enabled = (e && *e == '1') ? 1 : 0;
-    if (g_stuck_probe_enabled) {
-        fprintf(stderr,
-            "[c54x] STUCK-PROBE enabled: capture PC+XPC histogram when "
-            "INTM=1 + IFR bit5 (BRINT0) pending\n");
-    }
 }
 
 static void stuck_probe_record(uint16_t pc, uint8_t xpc)
@@ -774,10 +632,6 @@ static void stuck_probe_dump(uint64_t cur_insn, const char *trig)
     }
     unsigned n_show = g_stuck_hist_used > 20 ? 20 : g_stuck_hist_used;
     for (unsigned i = 0; i < n_show; i++) {
-        fprintf(stderr,
-            "[c54x]   #%2u PC=0x%04x XPC=%u  count=%u\n",
-            i + 1, g_stuck_hist[i].pc, g_stuck_hist[i].xpc,
-            g_stuck_hist[i].count);
     }
 }
 
@@ -833,15 +687,7 @@ void force_intm_oneshot_check(C54xState *s)
         }
         if (g_force_intm_oneshot_enabled) {
             if (g_force_intm_at_pc != 0xFFFF) {
-                fprintf(stderr,
-                    "[c54x] FORCE-INTM-ONESHOT enabled : will clear INTM ONCE "
-                    "when INTM=1 + BRINT0 pending + PC=0x%04x (= safe-PC gate, "
-                    "separates state-corruption vs broken-downstream)\n",
-                    g_force_intm_at_pc);
             } else {
-                fprintf(stderr,
-                    "[c54x] FORCE-INTM-ONESHOT enabled : will clear INTM ONCE "
-                    "when INTM=1 + BRINT0 pending (= healthy-downstream probe, no PC gate)\n");
             }
         }
     }
@@ -869,12 +715,6 @@ void force_intm_oneshot_check(C54xState *s)
     /* FIRE one-shot : clear INTM, log context. */
     g_force_intm_oneshot_done = 1;
     g_force_intm_oneshot_insn = s->insn_count;
-    fprintf(stderr,
-        "[c54x] FORCE-INTM-ONESHOT FIRED @insn=%llu PC=0x%04x XPC=%u SP=0x%04x "
-        "ST1=0x%04x IMR=0x%04x IFR=0x%04x%s — clearing INTM to allow dispatch\n",
-        (unsigned long long)s->insn_count, s->pc, s->xpc & 0xFF, s->sp,
-        s->st1, s->imr, s->ifr,
-        (g_force_intm_at_pc != 0xFFFF) ? " (safe-PC gate)" : "");
     s->st1 &= ~ST1_INTM;  /* clear INTM bit 11 */
     fprintf(stderr,
         "[c54x] FORCE-INTM-ONESHOT post-clear : ST1=0x%04x — watch next IRQ "
@@ -911,12 +751,6 @@ static void int3_trace_init_lazy(void)
     if (g_int3_trace_enabled >= 0) return;
     const char *e = cdbg_env("INT3-CYCLE");
     g_int3_trace_enabled = (e && *e == '1') ? 1 : 0;
-    if (g_int3_trace_enabled) {
-        fprintf(stderr,
-            "[c54x] INT3-CYCLE-TRACE enabled: per cycle vec=19, log all "
-            "conditional branches + RETE/orphan tag. Cap=%u branches/cycle.\n",
-            INT3_BRANCH_TRACE_MAX);
-    }
 }
 
 /* Detect conditional branch / call / return family. Returns 1 if op
@@ -949,13 +783,6 @@ void int3_cycle_start(C54xState *s, uint16_t target_pc)
     if (g_int3_trace_enabled <= 0) return;
     /* If previous cycle still active = orphan (= didn't RETE before re-entry) */
     if (g_int3_cycle_active) {
-        fprintf(stderr,
-            "[c54x] INT3-CYCLE #%llu ORPHAN-NEXT-INT3 — previous cycle didn't "
-            "RETE, new entry @insn=%llu PC=0x%04x. Trace below (%u branches%s) :\n",
-            (unsigned long long)g_int3_cycle_id,
-            (unsigned long long)s->insn_count, target_pc,
-            g_int3_trace_count,
-            g_int3_trace_overflow ? "+ OVERFLOW" : "");
         for (unsigned i = 0; i < g_int3_trace_count; i++) {
             Int3BranchEvent *e = &g_int3_trace[i];
             /* 2-word branches (no lk_used here for simplicity) : BC/CC/BCD/CCD
@@ -964,11 +791,6 @@ void int3_cycle_start(C54xState *s, uint16_t target_pc)
             bool two_word = (hi >= 0xF800 && hi <= 0xFB00)
                             || hi == 0x6C00 || hi == 0x6E00;
             uint16_t fallthrough = e->pc + (two_word ? 2 : 1);
-            fprintf(stderr,
-                "[c54x]   #%3u Δ%u PC=0x%04x op=0x%04x → next=0x%04x %s ×%u\n",
-                i + 1, e->insn_offset, e->pc, e->op, e->next_pc,
-                (e->next_pc == fallthrough) ? "(NOT_TAKEN)" : "(TAKEN)",
-                e->repeat);
         }
     }
     g_int3_cycle_id++;
@@ -1035,24 +857,12 @@ void int3_cycle_end_good(C54xState *s, uint16_t return_addr)
     if (g_int3_trace_enabled <= 0) return;
     if (!g_int3_cycle_active) return;
     uint64_t duration = s->insn_count - g_int3_cycle_entry_insn;
-    fprintf(stderr,
-        "[c54x] INT3-CYCLE #%llu RETE-GOOD @insn=%llu duration=%llu PC→0x%04x "
-        "branches=%u%s\n",
-        (unsigned long long)g_int3_cycle_id,
-        (unsigned long long)s->insn_count, (unsigned long long)duration,
-        return_addr, g_int3_trace_count,
-        g_int3_trace_overflow ? "+ OVERFLOW" : "");
     for (unsigned i = 0; i < g_int3_trace_count; i++) {
         Int3BranchEvent *e = &g_int3_trace[i];
         uint16_t hi = e->op & 0xFF00;
         bool two_word = (hi >= 0xF800 && hi <= 0xFB00)
                         || hi == 0x6C00 || hi == 0x6E00;
         uint16_t fallthrough = e->pc + (two_word ? 2 : 1);
-        fprintf(stderr,
-            "[c54x]   #%3u Δ%u PC=0x%04x op=0x%04x → next=0x%04x %s ×%u\n",
-            i + 1, e->insn_offset, e->pc, e->op, e->next_pc,
-            (e->next_pc == fallthrough) ? "(NOT_TAKEN)" : "(TAKEN)",
-            e->repeat);
     }
     g_int3_cycle_active = 0;
 }
@@ -1088,10 +898,6 @@ void stuck_probe_check(C54xState *s)
         }
     } else if (g_stuck_active) {
         g_stuck_active = 0;
-        fprintf(stderr,
-            "[c54x] STUCK-EXIT insn=%llu duration=%u PC=0x%04x XPC=%u IFR=0x%04x\n",
-            (unsigned long long)s->insn_count, g_stuck_duration,
-            s->pc, s->xpc & 0xFF, s->ifr);
         if (g_stuck_duration >= 10000) {  /* only dump if long-ish stuck */
             stuck_probe_dump(s->insn_count, "on-exit");
         }
@@ -1119,12 +925,6 @@ void fbdb_probe_read_3dc0(uint16_t addr, uint16_t val,
 {
     if (g_fbdb_probe_enabled <= 0) return;
     g_addr3dc0_rd_count++;
-    if (g_addr3dc0_rd_count <= 30
-        || (g_addr3dc0_rd_count % 10000) == 0) {
-        fprintf(stderr,
-            "[c54x] FBDB-PROBE RD 0x%04x = 0x%04x (bit4=%d) PC=0x%04x insn=%u\n",
-            addr, val, !!(val & 0x0010), pc, insn);
-    }
 }
 
 void corr_read_record(uint16_t addr)
@@ -1148,8 +948,6 @@ void corr_read_record(uint16_t addr)
 void corr_read_dump(const char *trig)
 {
     if (g_corr_trace_enabled <= 0) return;
-    fprintf(stderr, "[c54x] CORR-READ DUMP[%s] total=%llu uniq=%u\n",
-            trig, (unsigned long long)g_corr_read_total, g_corr_read_used);
     /* Sort by count descending (simple selection sort, n<=128). */
     for (unsigned k = 0; k < g_corr_read_used; k++) {
         unsigned best = k;
@@ -1162,8 +960,6 @@ void corr_read_dump(const char *trig)
             g_corr_read_hist[k] = g_corr_read_hist[best];
             g_corr_read_hist[best] = tmp;
         }
-        fprintf(stderr, "[c54x] CORR-READ #%u addr=0x%04x count=%u\n",
-                k + 1, g_corr_read_hist[k].addr, g_corr_read_hist[k].count);
     }
 }
 

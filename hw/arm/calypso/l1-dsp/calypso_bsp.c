@@ -309,8 +309,7 @@ uint16_t calypso_bsp_rssi_apm_suivante(int *depile_mav)
         uint16_t m = g_pm_fifo[g_pm_fifo_r++ % BSP_PM_FIFO_N];
         if (depile_mav) *depile_mav = m;
         if (calypso_apm_trace_on())
-            printf("  [apmS] tick=%u PM served: mav=%u gain=%d (delivered at tick %u), %u left in queue\n", g_tick_courant,
-                   m, g, g_pm_fifo_tick[(g_pm_fifo_r - 1) % BSP_PM_FIFO_N], g_pm_fifo_w - g_pm_fifo_r);
+            ;
         return bsp_apm_de_mav(m, g);
     }
     if (depile_mav) *depile_mav = -1;
@@ -795,8 +794,6 @@ int calypso_reglage(const char *nom, int defaut)
                 if (f) {
                     size_t n = fread(texte, 1, sizeof texte - 1, f); texte[n] = 0; fclose(f);
                     mtime = st.st_mtim;
-                    printf("  [reglages] /dev/shm/calypso_reglages reread: %s\n", texte);
-                    fflush(stdout);
                 }
             }
         } else texte[0] = 0;
@@ -843,8 +840,7 @@ void calypso_bsp_off_mobile_a5fn(uint32_t tick, uint32_t fn)
     if (off != g_off_mobile) {
         static unsigned n;
         if (n++ < 30)
-            printf("  [off-mobile] a_a5fn fn=%u tick=%u: offset %lld -> %lld\n", fn, tick,
-                   g_off_mobile == INT64_MIN ? 0LL : (long long)g_off_mobile, (long long)off);
+            ;
         g_off_mobile = off;
     }
 }
@@ -873,15 +869,12 @@ void calypso_bsp_dfn_observe(uint32_t tick, uint16_t dfn, uint16_t task_d)
     if (d >= 52) d -= 104;
     if (n_log < 60 || (d && n_log % 50 == 0)) {
         n_log++;
-        printf("  [dfn] tick=%u task=%u d_fn%%104=%u delivered%%104=%u diff %+d (offset %lld)\n",
-               tick, task_d & 0x7fff, f104, (unsigned)(w % 104), d, (long long)g_ts0_offset);
     } else n_log++;
     if (d == 0 || d < -6 || d > 6) { d_prec = 99; n_meme = 0; return; }
     n_meme = (d == d_prec) ? n_meme + 1 : 1; d_prec = d;
     if (n_meme < 3) return;
     g_ts0_offset = (g_ts0_offset + d + BSP_FN_MAX) % BSP_FN_MAX;
     if (g_off_mobile != INT64_MIN) g_off_mobile += d;
-    printf("  [dfn] tick=%u: mobile fn %+d frame(s) -> offset %lld\n", tick, d, (long long)g_ts0_offset);
     d_prec = 99; n_meme = 0;
 }
 void calypso_bsp_off_mobile_rac(uint32_t tick, uint32_t fn42432)
@@ -892,8 +885,6 @@ void calypso_bsp_off_mobile_rac(uint32_t tick, uint32_t fn42432)
     int64_t off = ref + d;
     g_a5fn_tick = tick; g_a5fn_vu = 1; g_off_rac_vu = 1;
     if (off != g_off_mobile) {
-        printf("  [off-mobile] RA_C fn%%42432=%u tick=%u: mobile offset %lld -> %lld\n", fn42432, tick,
-               g_off_mobile == INT64_MIN ? 0LL : (long long)g_off_mobile, (long long)off);
         g_off_mobile = off;
     }
     /* Optionally let the delivery offset follow RA_C (gap <= 6 only). Off by default:
@@ -905,7 +896,6 @@ void calypso_bsp_off_mobile_rac(uint32_t tick, uint32_t fn42432)
     if (rac_liv && g_ts0_offset != INT64_MIN && off != g_ts0_offset) {
         int64_t e = off - g_ts0_offset;
         if (e >= -6 && e <= 6) {
-            printf("  [off-mobile] delivery offset %lld -> %lld (RA_C)\n", (long long)g_ts0_offset, (long long)off);
             g_ts0_offset = (off + BSP_FN_MAX) % BSP_FN_MAX;
         }
     }
@@ -921,7 +911,6 @@ void calypso_bsp_set_dedie_ti(int actif)
     char b[160] = "";
     if (actif != g_dedie_ti) {
         if (!actif) calypso_bsp_routeur_bilan(b, sizeof b);
-        printf("  [ts0] TI firmware %s dedicated mode%s\n", actif ? "enters" : "leaves", b);
     }
     g_dedie_ti = actif;
 }
@@ -955,7 +944,7 @@ static int faux_air_cellule(void)
 {
     static int a = -2;
     if (a == -2) { const char *e = calypso_getenv("CALYPSO_FAUX_AIR"); a = (e && *e) ? atoi(e) : -1;
-                   if (a >= 0) printf("  [faux-air] cell on ARFCN %d: noise on the other frequencies\n", a); }
+                    }
     return a;
 }
 /* ARFCN of the window of the tick: last programming done before `limite` qbits in frame tick. */
@@ -1047,7 +1036,7 @@ static int air_niveaux_on(void)
 {
     static int on = -1;
     if (on < 0) { const char *e = calypso_getenv("CALYPSO_AIR_NIVEAUX"); on = (e && *e == '1');
-                  if (on) printf("  [air] realistic levels: DL/UL separated, amplitude by level\n"); }
+                   }
     return on;
 }
 static double air_env_dbm(const char *nom, double defaut)
@@ -1178,10 +1167,6 @@ static const uint8_t *air_choisir(uint32_t tick, int limite, uint32_t fn, unsign
         if (ul) n_ul++; else n_dl++;
     } else n_bruit++;
     unsigned long t = n_dl + n_ul + n_bruit;
-    if (t <= 30 || t % 5000 == 0)
-        printf("  [air] tick=%u fn=%u pos=%u tuned %s %d (cell %d) -> %s amp=%d k_pm=%.3f [%lu DL, %lu UL, %lu noise; %lu UL received]\n",
-               tick, fn, pos, ul ? "UL" : "DL", a, cell, b ? (ul ? "uplink burst" : "downlink burst") : "noise",
-               b ? *amp : 0, (double)pm->k, n_dl, n_ul, n_bruit, g_air_ul_recus);
     return b;
 }
 /* Background noise (CALYPSO_BSP_BRUIT_FOND=1, Magnetite). Slots without a burst are filled
@@ -1282,18 +1267,16 @@ int calypso_bsp_trx_ul_prothese(uint16_t *dspdata, uint32_t tick, int w_page)
     if (mode_pages < 0) {
         const char *e = calypso_getenv("CALYPSO_BSP_TRX_PARITE");
         if (e && (*e == '0' || *e == '1')) { parite = *e - '0'; parite_flip = 1; mode_pages = 1;
-            printf("  [ts0] prosthesis: page parity FORCED = %d (CALYPSO_BSP_TRX_PARITE)\n", parite); }
-        else if (e && !strcmp(e, "auto")) { mode_pages = 0; printf("  [ts0] prosthesis: page parity VOTED (CALYPSO_BSP_TRX_PARITE=auto)\n"); }
+             }
+        else if (e && !strcmp(e, "auto")) { mode_pages = 0;  }
         else { mode_pages = 2; parite_flip = 1;
-            printf("  [ts0] prosthesis: exact burst written to BOTH pages (default since 21/10; CALYPSO_BSP_TRX_PARITE=auto|0|1 for a single one)\n"); }
+             }
     }
     int fait = 0;
     static unsigned n_pas_valide, n_diff, n_appels;
     n_appels++;
     if (!g_trx_ul.valide) n_pas_valide++;
     else if ((int32_t)(tick - g_trx_ul.tick) != 1) n_diff++;
-    if (n_appels % 20000 == 0)
-        printf("  [ts0] prosthesis TS0: %u calls, %u without burst, %u wrong tick, parity %d (votes %u/%u)\n", n_appels, n_pas_valide, n_diff, parite, votes[0], votes[1]);
     /* TS0: the burst played by bsp_ts0_livrer at tick T = tick - 1 */
     if (g_trx_ul.valide && (int32_t)(tick - g_trx_ul.tick) == 1) {
         if (parite < 0) {
@@ -1310,16 +1293,9 @@ int calypso_bsp_trx_ul_prothese(uint16_t *dspdata, uint32_t tick, int w_page)
             if (mode_pages != 0) { /* both pages: no decision, only the measurement is kept */ }
             else if (votes[0] + votes[1] >= 4 && votes[0] != votes[1] && 3 * (votes[0] > votes[1] ? votes[1] : votes[0]) <= votes[0] + votes[1]) {
                 parite = votes[1] > votes[0];
-                printf("  [ts0] prosthesis: page parity calibrated = %d (bit votes %u/%u, energy %u/%u): frame fn writes to page (fn + %d) & 1\n",
-                       parite, votes[0], votes[1], votes_nrj[0], votes_nrj[1], parite);
             } else if (n_ok >= 40 && votes_nrj[0] + votes_nrj[1] >= 6 && votes_nrj[0] != votes_nrj[1]) {
                 parite = votes_nrj[1] > votes_nrj[0];
-                printf("  [ts0] prosthesis: page parity calibrated as FALLBACK by energy = %d (bit votes %u/%u, energy %u/%u): the bits do not decide (random demod in both pages?)\n",
-                       parite, votes[0], votes[1], votes_nrj[0], votes_nrj[1]);
             }
-            if (n_ok < 5 || (n_ok % 10 == 0 && n_ok < 100) || n_ok % 500 == 0)
-                printf("  [ts0] prosthesis: correct bits page0=%d page1=%d (fn=%u, energy in page %d) bit votes %u/%u energy %u/%u\n",
-                       j[0], j[1], g_trx_ul.fn, det, votes[0], votes[1], votes_nrj[0], votes_nrj[1]);
         }
         for (int pg = 0; pg < 2; pg++) {
             if (parite >= 0 && pg != (int)((g_trx_ul.fn + parite) & 1)) continue;
@@ -1334,16 +1310,11 @@ int calypso_bsp_trx_ul_prothese(uint16_t *dspdata, uint32_t tick, int w_page)
         if (parite >= 0 && !parite_flip && n_post >= 64) {
             if (j_post < 70u * n_post) {
                 parite ^= 1; parite_flip = 1;
-                printf("  [ts0] prosthesis: the written page stayed random (%.1f/116 over %u bursts) -> parity switched to %d\n", (double)j_post / n_post, n_post, parite);
-            } else if (n_post == 64)
-                printf("  [ts0] prosthesis: parity %d confirmed (%.1f/116 correct over %u bursts)\n", parite, (double)j_post / n_post, n_post);
+            } else ;
             if (n_post >= 64 && j_post >= 70u * n_post) parite_flip = 1;   /* confirmed: no more flipping */
         }
         if (fait) {
             n_ok++;
-            if (n_ok <= 5 || n_ok % 500 == 0)
-                printf("  [ts0] uplink prosthesis: burst fn=%u (tick %u) written at phase A of tick %u; bits already correct before writing: %.1f/116 on average (%u bursts, parity %d)\n",
-                       g_trx_ul.fn, g_trx_ul.tick, tick, n_pages ? (double)n_justes / n_pages : 0.0, n_ok, parite);
         }
         g_trx_ul.valide = 0;
     } else if (g_trx_ul.valide && (int32_t)(tick - g_trx_ul.tick) > 1) g_trx_ul.valide = 0;
@@ -1368,11 +1339,7 @@ int calypso_bsp_trx_ul_prothese(uint16_t *dspdata, uint32_t tick, int w_page)
             }
             g_autres[i].presents &= (uint8_t)~1u;
             n_ts1++;
-            if (n_ts1 <= 5 || n_ts1 % 500 == 0)
-                printf("  [ts0] uplink prosthesis TS1: burst fn=%u written (rx[2], data[72]) at phase A of tick %u (%u bursts TS1, parity %d)\n", (uint32_t)w, tick, n_ts1, parite);
         }
-        if (n_look % 20000 == 0)
-            printf("  [ts0] prosthesis TS1: %u lookups, %u found, %lu bursts TS1..7 stored in total\n", n_look, n_trouve, g_autres_stockes);
     }
     return fait;
 }
@@ -1389,8 +1356,7 @@ int calypso_bsp_trx_calage(uint32_t fn_sb, uint32_t tick)
     if (g_trx_cale && off == g_ts0_offset) return 1;
     static unsigned n;
     if (n++ < 10 || n % 500 == 0)
-        printf("  [ts0] TRX mode: fn-tick offset %s %lld (SB fn=%u at tick %u, delta %d)\n",
-               g_trx_cale ? "realigned to" : "set to", (long long)off, fn_sb, tick, delta);
+        ;
     g_ts0_offset = off; g_trx_cale = 1;
     return 1;
 }
@@ -1416,8 +1382,6 @@ static void bsp_ts0_stocker(uint32_t fn, const uint8_t *bits)
         int64_t dm = tj - (int64_t)g_tick_courant; if (dm > BSP_FN_MAX / 2) dm -= BSP_FN_MAX; if (dm < -(int64_t)BSP_FN_MAX / 2) dm += BSP_FN_MAX;
         int m = (int)dm;
         n++; somme += m; if (m < mini) mini = m; if (m <= 0) n_tard++;
-        if (n == 50 || n == 500 || n % 2000 == 0)
-            printf("  [ts0] TRX mode: arrival margin of uplink bursts: min %d, mean %.1f frame(s), %ld/%ld late\n", mini, (double)somme / n, n_tard, n);
     }
     g_ts0[i].fn = fn; memcpy(g_ts0[i].bits, bits, 148); g_ts0[i].valid = 1; g_ts0[i].joue = 0;
     /* The most recent frame received from the BTS. On a miss it tells ON WHICH
@@ -1625,10 +1589,6 @@ static void bsp_dedie_etat(const char *quoi)
     if (!f) {
         return;
     }
-    fprintf(f, "tn=%d ss=%d stockes=%lu joues=%lu manques=%lu replis=%lu perdues=%lu recales=%lu recul=%lld silences=%lu %s\n",
-            g_dedie_tn, g_dedie_ss, g_dedie_stockes, g_dedie_joues,
-            g_dedie_manques, g_dedie_replis, g_dedie_perdues,
-            g_ts0_recales, g_ts0_recul_total, g_ts0_silences, quoi ? quoi : "");
     fclose(f);
 }
 
@@ -1658,12 +1618,10 @@ void calypso_bsp_set_dedie(int tn, int genre, int ss)
     bsp_dedie_etat("arme");
     if (genre == BSP_DEDIE_PDCH) {
         BSP_LOG("dedicated channel armed: PDCH TS%d (GPRS) - ALL its frames replace TS0", tn);
-        printf("  [ts0] dedicated channel armed: PDCH TS%d (GPRS, all frames)\n", tn);
         return;
     }
     if (genre == BSP_DEDIE_TCH) {
         BSP_LOG("dedicated channel armed: TCH TS%d - ALL its frames replace TS0", tn);
-        printf("  [ts0] dedicated channel armed: TCH TS%d (all frames)\n", tn);
         return;
     }
     BSP_LOG("dedicated channel armed: SDCCH/%d SS=%d TS%d - its bursts replace TS0 on the "
@@ -1873,10 +1831,6 @@ int calypso_bsp_sb_retenter(void)
     if (!g_off_rac_vu) g_off_mobile = (int64_t)g_dernier_sch.fn - (int64_t)g_tick_courant;   /* what the mobile just learnt */
     int recale = (off != g_ts0_offset);
     if (!g_trx_cale && !g_bcch_verrou) g_ts0_offset = off;
-    if (g_sb_relivres <= 100 || g_sb_relivres % 100 == 0)
-        printf("  [sbwin] SB fn=%u REDELIVERED at tick %u (deposited at tick %u, SB window armed after): page=%d margin=%d%s [%lu redelivered, %lu expired]\n",
-               g_dernier_sch.fn, g_tick_courant, g_dernier_sch.tick, total, marge,
-               recale ? ", ARM-tick offset realigned" : "", g_sb_relivres, g_sb_expires);
     return 1;
 }
 /* WINDOW ROUTING IN DEDICATED MODE (TI firmware). The bench deposits ONE burst (148 samples, TS0)
@@ -1941,9 +1895,6 @@ static int nb_amp(uint32_t tick)
     if (a > 32000.0) { a = 32000.0; n_ecrete++; }
     if (a < 30.0) a = 30.0;
     n++; if (g < g_min) g_min = g; if (g > g_max) g_max = g;
-    if (n <= 10 || n % 2000 == 0)
-        printf("  [nb-agc] tick=%u gain=%d ref=%.0f -> amplitude %d [%lu NB, gain %d..%d, %lu clipped]\n",
-               tick, g, ref, (int)a, n, g_min, g_max, n_ecrete);
     return (int)a;
 }
 static void nb_moduler_amp(const uint8_t *bits, int16_t *iq, int marge, int amp)
@@ -2106,10 +2057,6 @@ int calypso_bsp_nb_retenter(void)
     bsp.bursts_written++;
     g_nb_garde[k_min].valide = 0;
     g_nb_relivres++;
-    if (g_nb_relivres <= 40 || g_nb_relivres % 500 == 0)
-        printf("  [nbwin] NB fn=%u p51=%u REDELIVERED at tick %u (deposited at tick %u): window=%d [%lu redelivered, %lu expired, %lu measurements served]\n",
-               g_nb_garde[k_min].fn, g_nb_garde[k_min].fn % 51u, g_tick_courant, g_nb_garde[k_min].tick, nwin,
-               g_nb_relivres, g_nb_expires, g_pm_servies);
     return 1;
 }
 /* pont.c: trace EVERY SCH for `ticks` ticks (after an FB detection, or when
@@ -2150,8 +2097,6 @@ static void bsp_bcch_calage(uint32_t tick, unsigned p, bool nb)
         else if (avance) { tot++; tard = 0; }
         else if (bon) {
             tard = tot = 0;
-            if (!g_bcch_verrou) printf("  [bcch] tick=%u BCCH block in its windows (2..5): offset %lld locked\n",
-                                       tick, (long long)g_ts0_offset);
             g_bcch_verrou = 1;
         }
         if (tard >= 2 || tot >= 2) {
@@ -2166,7 +2111,6 @@ static void bsp_bcch_calage(uint32_t tick, unsigned p, bool nb)
     }
     if (g_bcch_verrou && (uint32_t)(tick - g_bcch_vu_tick) > 160u) {
         g_bcch_verrou = 0;
-        printf("  [bcch] tick=%u no BCCH read for %u frames: offset unlocked\n", tick, tick - g_bcch_vu_tick);
     }
 }
 /* THE SAME ALIGNMENT ON THE CCCH BLOCKS (paging). In idle mode the L1 hardly re-reads the BCCH:
@@ -2284,7 +2228,6 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
                                  g_ts0[i].fn >> 24, g_ts0[i].fn >> 16, g_ts0[i].fn >> 8, g_ts0[i].fn };
                 fwrite(h, 1, 8, f_sacch);
                 fwrite(d, 1, 148, f_sacch);
-                fflush(f_sacch);
                 if (++n_sacch_bits == 256) { fclose(f_sacch); f_sacch = NULL; }
             }
         }
@@ -2314,7 +2257,7 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
                                  g_ts0[i].fn >> 24, g_ts0[i].fn >> 16, g_ts0[i].fn >> 8, g_ts0[i].fn };
                 fwrite(h, 1, 8, f_tch);
                 fwrite(d, 1, 148, f_tch);
-                if ((++n_tch % 64) == 0) fflush(f_tch);
+                if ((++n_tch % 64) == 0) ;
             }
         }
         if (d) {
@@ -2366,9 +2309,6 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
         hors_freq = (a >= 0 && a != faux_air_cellule());
         static unsigned n_hors, n_dans;
         if (hors_freq) n_hors++; else if (a >= 0) n_dans++;
-        if (hors_freq && (n_hors <= 20 || n_hors % 5000 == 0))
-            printf("  [faux-air] tick=%u fn=%u window=%d tuned to %d: noise [%u off, %u on the cell]\n",
-                   tick_fn, g_ts0[i].fn, nwin, a, n_hors, n_dans);
         if (hors_freq) sb = fcch = 0;
     }
     /* realistic air: which burst (downlink of this timeslot, uplink of the mobile, or noise) and at which
@@ -2438,17 +2378,10 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
         if (one_shot && nwin >= 190) sb_action = "SB WINDOW (one-shot)";
         /* All the SCHs of the first 200, then 1 in 10: it must be visible on
          * every resync. */
-        if (n_sb <= 200 || n_sb % 10 == 0 || (int32_t)(g_sb_trace_jusqua - tick_fn) > 0) {
-            printf("  [sbwin] SB #%u fn=%u p51=%u tick=%u: armed=%d one_shot=%d page_prog=%d rif_before=%d nwin=%d margin=%d -> %s (in a real SB window: %u/%u)\n",
-                   n_sb, g_ts0[i].fn, g_ts0[i].fn % 51u, tick_fn, (int)armee, (int)one_shot, page_prog, rif_avant, nwin, marge,
-                   sb_action, n_sb_fenetre, n_sb);
-        }
     }
     if (sb && one_shot && nwin >= 190) {
         int64_t off = (int64_t)g_ts0[i].fn - (int64_t)tick_fn - sb_fin_trame();
         if (!g_off_rac_vu) g_off_mobile = (int64_t)g_ts0[i].fn - (int64_t)tick_fn;   /* [2026-10-22] voir sb_retenter */
-        if (off != g_ts0_offset) printf("  [ts0] SB fn=%u delivered at tick %u in an SB window: ARM-tick offset = %lld%s\n",
-                                        g_ts0[i].fn, tick_fn, (long long)off, g_ts0_offset == INT64_MIN ? " (first alignment)" : " (realignment)");
         if (!g_trx_cale && !g_bcch_verrou) g_ts0_offset = off;
     }
     /* One line per delivered frame: the window alignment probe (nwin > 0 is
@@ -2651,7 +2584,6 @@ static void bsp_ts0_service(uint32_t tick_fn)
             const char *dd = calypso_getenv("CALYPSO_BSP_TRX_DELTA"); int delta = (dd && *dd) ? atoi(dd) : -3;
             int64_t off = ((int64_t)atoi(e) + delta) % (int64_t)BSP_FN_MAX; if (off < 0) off += BSP_FN_MAX;
             g_ts0_offset = off; g_trx_cale = 1;
-            printf("  [ts0] TRX mode: FIXED fn-tick offset %lld (CALYPSO_BSP_TRX_OFFSET=%s, delta %d)\n", (long long)off, e, delta);
         }
     }
     if (!g_ts0 || !g_ts0_any) return;
@@ -2663,14 +2595,8 @@ static void bsp_ts0_service(uint32_t tick_fn)
                 int64_t off = (int64_t)g_sc.fn_sch - (int64_t)g_sc.tick - sb_fin_trame();
                 if (off < 0) off += BSP_FN_MAX;
                 g_sc.ok++; if (!g_trx_cale && !g_bcch_verrou) g_ts0_offset = off;
-                if (g_sc.ok <= 300 || g_sc.ok % 50 == 0)
-                    printf("  [sbwin] SECOND CHANCE: SB fn=%u DECODED at attempt 1 (tick %u), ARM-tick offset realigned [%u/%u]\n",
-                           g_sc.fn_sch, g_sc.tick, g_sc.ok, g_sc.n);
             } else {
                 g_sc.ko++;
-                if (g_sc.ko <= 300 || g_sc.ko % 50 == 0)
-                    printf("  [sbwin] SECOND CHANCE: SB fn=%u missed at attempt 1, native SCH at attempt 2 [%u/%u]\n",
-                           g_sc.fn_sch, g_sc.ok, g_sc.n);
             }
         }
         g_sc.actif = 0;
@@ -2714,8 +2640,6 @@ static void bsp_ts0_service(uint32_t tick_fn)
                 g_ts0_offset = (g_ts0_offset + saut) % (int64_t)BSP_FN_MAX;
                 g_bcch_verrou = 0;
                 w = ((int64_t)tick_fn + g_ts0_offset) % (int64_t)BSP_FN_MAX; if (w < 0) w += BSP_FN_MAX;
-                printf("  [ts0] CATCH-UP: %d frames behind the BTS (last received fn=%u) -> offset %+lld, delivers fn=%lld\n",
-                       retard, g_ts0_fn_max, (long long)saut, (long long)w);
             }
         }
         /* SHIFT IN DEDICATED MODE (CALYPSO_BSP_DEDIE_DECAL=<n>, Magnetite). The offset is locked on
@@ -2725,7 +2649,7 @@ static void bsp_ts0_service(uint32_t tick_fn)
         {
             static int decal = -999;
             if (decal == -999) { const char *e = calypso_getenv("CALYPSO_BSP_DEDIE_DECAL"); decal = (e && *e) ? atoi(e) : 0;
-                                 if (decal) printf("  [ts0] TI dedicated shift: %+d frame(s)\n", decal); }
+                                  }
             if (decal && g_dedie_ti) { w = (w + decal) % (int64_t)BSP_FN_MAX; if (w < 0) w += BSP_FN_MAX; }
         }
         /* TCH ONLY: CALYPSO_BSP_TCH_DECAL=<n> frames on the BCCH alignment. On SDCCH the DSP's A5 falls
@@ -2764,8 +2688,7 @@ static void bsp_ts0_service(uint32_t tick_fn)
                 int64_t wm = ((int64_t)tick_fn + g_off_mobile + (g_off_rac_vu ? dec : 0)) % (int64_t)BSP_FN_MAX; if (wm < 0) wm += BSP_FN_MAX;
                 static unsigned n_dm;
                 if (wm != w && (n_dm++ < 20 || n_dm % 2000 == 0))
-                    printf("  [dedie-a5fn] tick=%u BCCH frame %lld -> mobile frame %lld (%+lld) [%u]\n", tick_fn,
-                           (long long)w, (long long)wm, (long long)(wm - w), n_dm);
+                    ;
                 w = wm;
             }
         }
@@ -2784,8 +2707,7 @@ static void bsp_ts0_service(uint32_t tick_fn)
             if (g_ts0[j].valid && g_ts0[j].fn == fn1 && bsp_ts0_est_sb(g_ts0[j].bits)) {
                 static unsigned n_avance;
                 if (++n_avance <= 20 || n_avance % 500 == 0)
-                    printf("  [sbwin] SB_FIN_TRAME (lock): SB window at tick %u (frame %u) -> SCH fn=%u [%u]\n",
-                           tick_fn, (uint32_t)w, fn1, n_avance);
+                    ;
                 bsp_ts0_livrer(tick_fn, j);
                 g_dernier_sch.valide = 0;
                 g_ts0[i].joue = 1;
@@ -2811,9 +2733,6 @@ static void bsp_ts0_service(uint32_t tick_fn)
                 if (!g_trx_cale) g_ts0_offset = off_avant;
                 g_ts0[i].joue = 1;                    /* the FCCH frame is not played: the window was for the SB */
                 g_sc.actif = 1; g_sc.fn_sch = g_ts0[j].fn; g_sc.tick = tick_fn; g_sc.n++;
-                if (g_sc.n <= 300 || g_sc.n % 50 == 0)
-                    printf("  [sbwin] SECOND CHANCE: FCCH frame fn=%u at tick %u, SB window armed -> SCH fn=%u delivered (form D)\n",
-                           (uint32_t)w, tick_fn, g_ts0[j].fn);
                 return;
             }
         }
@@ -2852,10 +2771,6 @@ static void bsp_ts0_service(uint32_t tick_fn)
                     if (g_ts0_offset < 0) g_ts0_offset += BSP_FN_MAX;
                     g_ts0_recales++;
                     g_ts0_recul_total += recul;
-                    if (g_ts0_recales <= 20 || g_ts0_recales % 200 == 0) {
-                        printf("  [ts0] realignment %lu: the BTS was %lld frames behind (fn=%u -> %u), stream kept contiguous\n",
-                               g_ts0_recales, (long long)recul, (uint32_t)w, g_ts0_fn_max);
-                    }
                     bsp_ts0_livrer(tick_fn, j);
                     return;
                 }
@@ -2874,10 +2789,6 @@ static void bsp_ts0_service(uint32_t tick_fn)
         }
         if (manques_log++ < 10 || manques % 200 == 0) {
             int32_t devant = (int32_t)((uint32_t)w - g_ts0_fn_max);
-            printf("  [ts0] tick=%u: no BTS burst for fn=%u (misses=%u/%u); last frame received fn=%u, i.e. %+d: %s\n",
-                   tick_fn, (uint32_t)w, manques, tick_fn, g_ts0_fn_max, devant,
-                   devant > 0 ? "the DSP RUNS AHEAD of the BTS (lead too small)"
-                              : "the burst existed then vanished (other cause)");
         }
         /* A MISSING FRAME MUST BE AN ERASURE, NOT THE PREVIOUS FRAME REPLAYED.
          *
@@ -2929,11 +2840,6 @@ static void bsp_ts0_service(uint32_t tick_fn)
                     }
                 }
                 g_ts0_silences++;
-                if (g_ts0_silences <= 20 || g_ts0_silences % 500 == 0) {
-                    printf("  [ts0] silence %lu: fn=%u without burst, erasure deposited "
-                           "(instead of rereading the previous tick's page)\n",
-                           g_ts0_silences, (uint32_t)w);
-                }
             }
         }
         return;
@@ -2985,10 +2891,6 @@ static void bsp_trxd_readable(void *opaque)
             n_tot++;
             if (n_tot > 1 && h == prev_h) n_same++;
             prev_h = h;
-            if (n_tot <= 20 || (n_tot % 500) == 0)
-                fprintf(stderr, "[bsp] FEED-FP IN  #%llu fp=%08x nz=%u/%lld "
-                        "identical=%llu/%llu\n",
-                        n_tot, h, nz, (long long)(n - 8), n_same, n_tot);
         }
     }
 
@@ -3360,11 +3262,6 @@ static void bsp_trxd_readable(void *opaque)
                 win = (e && *e) ? atoi(e) : 148;
                 if (win < nbits) win = nbits;               /* never truncate */
                 if (win > BSP_IQ_MAX_I16 / 2) win = BSP_IQ_MAX_I16 / 2;
-                if (win != 148)
-                    fprintf(stderr, "[bsp] RX_WINDOW = %d samples "
-                            "(burst=%d + %d SYNTHETIC guard) — "
-                            "NB asks for 150, SB 190\n",
-                            win, nbits, win - nbits);
             }
             for (int g = nbits; g < win && iq_count + 1 < BSP_IQ_MAX_I16; g++) {
                 iq[iq_count++] = 0;                 /* guard: silence */
@@ -3394,8 +3291,7 @@ static void bsp_trxd_readable(void *opaque)
          * measured TOA 5, and must not be touched. */
         int marge = nwin >= 190 ? 21 : nwin >= 150 ? 3 : 0;
         { static unsigned n; if (n++ < 40 || (n % 500) == 0)
-            printf("  [cadre] nwin=%d margin=%d bias=%d iq=%d %s\n",
-                   nwin, marge, g_toa_bias, iq_count, nwin >= 190 ? "(SB window)" : "(NB)"); }
+            ; }
         if (nwin >= 190) {
             marge += g_toa_bias;
             if (marge < 0)  marge = 0;
@@ -3408,7 +3304,7 @@ static void bsp_trxd_readable(void *opaque)
             int n = iq_count < 2 * 148 ? iq_count : 2 * 148;   /* the burst alone, guard dropped */
             memset(cadre, 0, sizeof cadre);
             memcpy(cadre + 2 * marge, iq, (size_t)n * sizeof(int16_t));
-            { static unsigned nl; if (nl++ < 24 || nl % 5000 == 0) printf("  [livre] fn=%u p51=%u window=%d margin=%d\n", fn, fn % 51u, nwin, marge); }
+            { static unsigned nl; if (nl++ < 24 || nl % 5000 == 0) ; }
             calypso_bsp_rx_burst(tn, fn, cadre, 2 * total);
             return;
         }
@@ -3457,7 +3353,7 @@ void calypso_bsp_toa_feedback(int toa)
         if (en) BSP_LOG("TOA_LOCK on: native TOA lock on 23 (placement bias)");
     }
     { static unsigned n; if (n++ < 40 || (n % 500) == 0)
-        printf("  [toaloop] call n=%u en=%d toa=%d bias=%d\n", n, en, toa, g_toa_bias); }
+        ; }
     if (!en || toa <= 0) return;
     int within = toa % 156;              /* intra-frame position (ntdma removed) */
     int err = within - 23;               /* target: 23 */
@@ -3520,7 +3416,7 @@ static void bsp_livrer_trame(uint32_t fn)
                 memcpy(iq + 2 * marge, sl->iq, (size_t)n * sizeof(int16_t));
                 calypso_bsp_rx_burst(0, fn, iq, 2 * total);
                 bsp.bursts_written++;
-                { static unsigned nl; if (nl++ < 40 || nl % 2000 == 0) printf("  [livre] fn=%u p51=%u one_shot=1 nwin=%d margin=%d n=%d total=%d\n", fn, fn % 51u, nwin, marge, n / 2, total); }
+                { static unsigned nl; if (nl++ < 40 || nl % 2000 == 0) ; }
             }
         } else if (sl) {
             int n = sl->n < 296 ? sl->n : 296;
@@ -3542,7 +3438,7 @@ static void bsp_livrer_trame(uint32_t fn)
             } else
                 calypso_bsp_rx_burst((uint8_t)tn, fn, sl->iq, n);
             bsp.bursts_written++;
-            { static unsigned nl; if (tn == 0 && (nl++ < 40 || nl % 2000 == 0)) printf("  [livre] fn=%u p51=%u one_shot=0 nwin=%d margin=%d n=%d\n", fn, fn % 51u, nwin, marge, n / 2); }
+            { static unsigned nl; if (tn == 0 && (nl++ < 40 || nl % 2000 == 0)) ; }
         } else {
             calypso_bsp_rx_burst((uint8_t)tn, fn, (const int16_t *)g_remplissage, 2 * 148);
         }
@@ -3581,9 +3477,6 @@ static void bsp_attendre_trame(uint32_t tick_fn)
     if (max_ms < 0) {
         const char *e = calypso_getenv("CALYPSO_BSP_ATTENTE_MS");
         max_ms = e ? atoi(e) : 0;
-        if (max_ms > 0) {
-            printf("  [ts0] waiting for late BTS frames: up to %d ms\n", max_ms);
-        }
     }
     /* TRX mode (g_trx_cale): the uplink bursts are RARE (RACH, then 4 bursts per SDCCH block);
      * waiting 40 ms on every frame without burst would choke the lock-step DSP/ARM pace from the
@@ -3628,12 +3521,6 @@ static void bsp_attendre_trame(uint32_t tick_fn)
     double ms = (qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - t0) / 1e6;
     total_ms += ms;
     if (servie) servies++; else echues++;
-    if (attentes <= 10 || attentes % 1000 == 0) {
-        printf("  [ts0] wait %lu: fn=%u (%+d ahead of the BTS) %s in %.1f ms "
-               "(served=%lu expired=%lu, %.0f ms in total)\n",
-               attentes, (uint32_t)w, devant, servie ? "arrived" : "EXPIRED", ms,
-               servies, echues, total_ms);
-    }
 }
 
 int calypso_bsp_service(uint32_t current_fn)
@@ -4017,7 +3904,6 @@ static void bsp_enreg_burst(uint8_t tn, uint32_t fn, const int16_t *iq, int n)
                       (uint8_t)(n >> 8), (uint8_t)n };
     fwrite(h, 1, sizeof h, f);
     fwrite(iq, sizeof(int16_t), (size_t)n, f);
-    fflush(f);
     g_enreg_n++;
 }
 
@@ -4252,8 +4138,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
         if (coh > 0.85) {
             static int fcp = 0;
             if (fcp++ < 30)
-                fprintf(stderr, "[BSP] FCCH-PROBE fn=%u ns=%d coh=%.3f dphi=%.3f (target +1.571 @1SPS)\n",
-                        (unsigned)fn, ns, coh, dphi);
+                ;
         }
     }
 
@@ -4316,7 +4201,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
       uint16_t _mdf = c54x_task_md(bsp.dsp);
       int _fbsbf = (_mdf == 5 || _mdf == 6 || _mdf == 8 || _mdf == 9);
       if (_fbf && _fbsbf && bsp.dsp) {
-          { static unsigned _n; if (_n++ == 0) fprintf(stderr, "[bequille] RX_FBFLAGS ACTIVE\n"); }
+          { static unsigned _n; if (_n++ == 0) ; }
           bsp.dsp->data[0x3fad] |= 0x8000;   /* master kernel gate  @0x8754 */
           calypso_rxfb_fired = 1;   /* arms the 0x8753 probe on the c54x side */
           bsp.dsp->data[0x3faa] |= 0x0104;   /* bit2+bit8           @0x886b/85/98 */
@@ -4338,7 +4223,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
            */
           { static int _pt = -1; if (_pt < 0) { const char *_pe = calypso_getenv("CALYPSO_POKE_TASK_MD"); _pt = _pe ? (atoi(_pe) > 0) : 1; }  /* default ON, =0 to disable */
             if (_pt) { static unsigned _n;
-                       if (_n++ == 0) fprintf(stderr, "[bequille] POKE_TASK_MD ACTIVE (writes d_task_md=%u pages 0/1)\n", _mdf);
+                       if (_n++ == 0) ;
                        bsp.dsp->data[0x0804] = _mdf;   /* task_md page0 = mission (5=FB 6=SB) */
                        bsp.dsp->data[0x0818] = _mdf; } /* task_md page1 */ }
           /* POKE_DISPATCH replicates osmocom dsp_end_scenario (dsp.c:480):
@@ -4360,9 +4245,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
             } }
           static unsigned _fbfn = 0;
           if (_fbfn++ < 8)
-              fprintf(stderr, "[c54x] RX-FBFLAGS(live): 3fad|=0x8000 3faa|=0x104 "
-                      "3fab|=0x100 3fae|=0x100 (task_md=%u fn=%u)\n",
-                      _mdf, (unsigned)fn);
+              ;
       } }
 
     /* @BEQUILLE — BSP_DISPATCH_FB (+ _TGT, _NOIMR, _ONESHOT)  (CALYPSO_BSP_DISPATCH_FB,
@@ -4402,9 +4285,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
         }
         static unsigned _dl = 0;
         if (_dl++ < 8)
-            fprintf(stderr, "[c54x] BSP-DISPATCH-FB : install 0x%04x (LUT setup FB) "
-                    "-> slots 0x43c0/0x4387/0x43d8 + IMR|=bit9 (task_md=%u fn=%u) insn=%u\n",
-                    _tgt, _md2, (unsigned)fn, bsp.dsp->insn_count);
+            ;
       } }
 
     /* [2026-09-19] Deposit the WHOLE burst. The DARAM write used to be clamped to
@@ -4524,7 +4405,6 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
                         (uint8_t)tn, (uint8_t)n, (uint8_t)(n>>8), 0 };
                     fwrite(hdr, 1, 12, bf);
                     fwrite(iq, sizeof(int16_t), n, bf);
-                    fflush(bf);
                 }
             }
         }
@@ -4817,7 +4697,6 @@ void calypso_bsp_deliver_buffered(uint32_t current_fn)
                 };
                 fwrite(hdr, 1, 12, rx_dump_f);
                 fwrite(sl->iq, sizeof(int16_t), n, rx_dump_f);
-                fflush(rx_dump_f);
             }
         }
 

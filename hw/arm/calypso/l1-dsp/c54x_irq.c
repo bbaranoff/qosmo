@@ -108,9 +108,7 @@ bool c54x_irq_level_check(C54xState *s)
     g_c54x_it_prises++;   /* ANNEAU-EXEC diagnostic */
     static unsigned lvln = 0;
     if (lvln++ < 60)
-        fprintf(stderr, "[c54x] IRQ-LEVEL take bit=%d vec=%d -> PC=0x%04x "
-                "IPTR=0x%03x IMR=0x%04x IFR=0x%04x insn=%u\n",
-                b, vec, s->pc, iptr, s->imr, s->ifr, s->insn_count);
+        ;
     return true;
 }
 
