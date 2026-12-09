@@ -215,15 +215,6 @@ void calypso_twl3025_apply_phase(int16_t *iq_samples, int n_samples,
      * offset. A large offset (e.g. +200900 Hz) applied to every burst pushes the
      * FCCH outside the +/-20 kHz DSP capture range, so FB is never detected and
      * FBSB loops. */
-    if (calypso_debug_enabled("AFC-APPLY") &&
-        (twl.apply_calls <= 20 || (twl.apply_calls % 2000) == 0)) {
-        fprintf(stderr, "[twl3025] AFC-APPLY #%llu hz=%.1f dac=%d step=%.6f "
-                "n=%d fn=%u tn=%u\n",
-                (unsigned long long)twl.apply_calls,
-                calypso_twl3025_get_afc_hz(), twl.dac_value, step,
-                n_samples, fn, tn);
-        fflush(stderr);
-    }
     if (step == 0.0) return;   /* DAC at baseline and no force_hz: no-op */
 
     /* Absolute sample offset from FN=0,TN=0 is the system reference phase, which

@@ -220,13 +220,7 @@ void a_track_init_lazy(void)
 {
     if (g_a_trace_enabled >= 0) return;
     const char *e = calypso_getenv("CALYPSO_A_TRACE_PC");
-    if (calypso_debug_enabled("A-TRACE")) {
-        g_a_trace_pc = (e && *e) ? (uint16_t)strtoul(e, NULL, 0) : 0;
-        g_a_trace_enabled = 1;
-        fprintf(stderr,
-            "[c54x] A-TRACE enabled, trigger PC=0x%04x log_cap=%u\n",
-            g_a_trace_pc, g_a_trace_log_cap);
-    } else {
+    {
         g_a_trace_enabled = 0;
     }
 }
@@ -291,19 +285,7 @@ void ar6_at_init_lazy(void)
 {
     if (g_ar6_at_enabled >= 0) return;
     const char *e = calypso_getenv("CALYPSO_AR6_AT_PC");
-    if (calypso_debug_enabled("AR6-AT")) {
-        g_ar6_at_pc = (e && *e) ? (uint16_t)strtoul(e, NULL, 0) : 0;
-        g_ar6_at_enabled = 1;
-        const char *lo = calypso_getenv("CALYPSO_AR6_WIN_LO");
-        const char *hi = calypso_getenv("CALYPSO_AR6_WIN_HI");
-        const char *cap = calypso_getenv("CALYPSO_AR6_AT_LOG_CAP");
-        g_ar6_at_win_lo = (lo && *lo) ? (unsigned)strtoul(lo, NULL, 0) : 0;
-        g_ar6_at_win_hi = (hi && *hi) ? (unsigned)strtoul(hi, NULL, 0) : 0xFFFFFFFFu;
-        g_ar6_at_log_cap = (cap && *cap) ? (unsigned)strtoul(cap, NULL, 0) : 200;
-        fprintf(stderr,
-            "[c54x] AR6-AT-PC enabled, trigger PC=0x%04x window=[%u..%u] cap=%u\n",
-            g_ar6_at_pc, g_ar6_at_win_lo, g_ar6_at_win_hi, g_ar6_at_log_cap);
-    } else {
+    {
         g_ar6_at_enabled = 0;
     }
 }
@@ -790,11 +772,6 @@ static void stuck_probe_dump(uint64_t cur_insn, const char *trig)
             g_stuck_hist[best] = tmp;
         }
     }
-    if (calypso_debug_enabled("STUCK-HIST")) fprintf(stderr,
-        "[c54x] STUCK-HIST [%s] duration=%u insn since insn=%llu (now=%llu) top:\n",
-        trig, g_stuck_duration,
-        (unsigned long long)g_stuck_start_insn,
-        (unsigned long long)cur_insn);
     unsigned n_show = g_stuck_hist_used > 20 ? 20 : g_stuck_hist_used;
     for (unsigned i = 0; i < n_show; i++) {
         fprintf(stderr,
@@ -1000,12 +977,6 @@ void int3_cycle_start(C54xState *s, uint16_t target_pc)
     g_int3_cycle_entry_insn = s->insn_count;
     g_int3_trace_count = 0;
     g_int3_trace_overflow = 0;
-    if (calypso_debug_enabled("INT3-CYCLE")) fprintf(stderr,
-        "[c54x] INT3-CYCLE #%llu START @insn=%llu PC→0x%04x SP=0x%04x "
-        "PMST=0x%04x IFR=0x%04x\n",
-        (unsigned long long)g_int3_cycle_id,
-        (unsigned long long)s->insn_count, target_pc, s->sp,
-        s->pmst, s->ifr);
 }
 
 /* Called from c54x_run after c54x_exec_one. exec_pc/exec_op are the
@@ -1223,12 +1194,6 @@ inline void throughput_tick(uint64_t insn_count)
     uint64_t delta_insn = insn_count - g_throughput.last_logged_insn;
     uint64_t rate = (delta_ns > 0)
         ? (delta_insn * 1000000000ULL / (uint64_t)delta_ns) : 0;
-    if (calypso_debug_enabled("INSN-COUNT-STATS")) fprintf(stderr,
-            "[c54x] INSN-COUNT-STATS total=%llu delta=%llu elapsed_ms=%lld rate=%llu/s\n",
-            (unsigned long long)insn_count,
-            (unsigned long long)delta_insn,
-            (long long)(delta_ns / 1000000),
-            (unsigned long long)rate);
     g_throughput.last_logged_ts = now;
     g_throughput.last_logged_insn = insn_count;
 }
@@ -1277,16 +1242,6 @@ void read_stats_trigger_check(C54xState *s)
         delta[r] = g_read_stats.cumulative[r] - g_read_stats.snapshot[r];
         g_read_stats.snapshot[r] = g_read_stats.cumulative[r];
     }
-    if (calypso_debug_enabled("READ-AMONT")) fprintf(stderr,
-            "[c54x] READ-AMONT #%llu PC=0x%04x insn=%u "
-            "mmrs=%llu low=%llu apiram=%llu target=%llu wrap=%llu other=%llu\n",
-            (unsigned long long)g_read_stats.trigger_count, s->pc, s->insn_count,
-            (unsigned long long)delta[RR_MMRS],
-            (unsigned long long)delta[RR_LOW],
-            (unsigned long long)delta[RR_APIRAM],
-            (unsigned long long)delta[RR_TARGET],
-            (unsigned long long)delta[RR_WRAP],
-            (unsigned long long)delta[RR_OTHER]);
 }
 
 /* === NOP-region guard + transfer ring + A-write ring (2026-05-27 Plan B) ===

@@ -61,8 +61,7 @@ unsigned calypso_daram_last_fn;
 unsigned g_depot_fn, g_depot_seq;
 unsigned calypso_daram_wr_count;
 #define BSP_LOG(fmt, ...) \
-    do { if (calypso_debug_enabled("BSP")) \
-        fprintf(stderr, "[BSP] " fmt "\n", ##__VA_ARGS__); } while (0)
+    do {  } while (0)
 
 #define BSP_TRXD_PORT  6702   /* bridge forwards DL bursts here (5702 is bridge's own) */
 
@@ -4089,10 +4088,6 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
     /* Liveness marker for the rx_burst path (CALYPSO_DEBUG=BSP-RXBURST). */
     {
         static unsigned rxb_n;
-        if (calypso_debug_enabled("BSP-RXBURST") &&
-            (rxb_n <= 20 || rxb_n % 2000 == 0))
-            fprintf(stderr, "[BSP] BSP-RXBURST #%u fn=%u tn=%u n=%d\n",
-                    rxb_n, (unsigned)fn, (unsigned)tn, n_int16);
         rxb_n++;
     }
 
@@ -4267,13 +4262,6 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
         /* 0x08E2 is d_dsp_state; d_dsp_page is 0x08D4 (calypso_fbsb.h). */
         uint16_t cur = bsp.dsp->api_ram[0x08D4 - 0x0800];
         obs_n++;
-        if (calypso_debug_enabled("PUMP") &&
-            (obs_n <= 20 || obs_n % 37 == 0)) {
-            fprintf(stderr, "[bsp-page] #%u rx_burst fn=%u tn=%u "
-                    "d_dsp_page=0x%04x (B_GSM_TASK=%d w_page=%d)\n",
-                    obs_n, fn, tn, cur, !!(cur & 2), !!(cur & 1));
-            fflush(stderr);
-        }
     }
     /* This wire announces an RX BURST: end of RIF-RX DMA transfer, hence
      * vec30/bit14 (INT10n). The IFR test skips the assert while the DSP has not
@@ -4628,14 +4616,6 @@ void calypso_bsp_deliver_buffered(uint32_t current_fn)
             /* 0x08E2 is d_dsp_state; d_dsp_page is 0x08D4 (calypso_fbsb.h). */
         uint16_t cur = bsp.dsp->api_ram[0x08D4 - 0x0800];
             obs_n++;
-            if (calypso_debug_enabled("PUMP") &&
-                (obs_n <= 20 || obs_n % 37 == 0)) {
-                fprintf(stderr, "[bsp-page] #%u drain fn=%u tn=%u "
-                        "d_dsp_page=0x%04x (B_GSM_TASK=%d w_page=%d)\n",
-                        obs_n, current_fn, tn, cur,
-                        !!(cur & 2), !!(cur & 1));
-                fflush(stderr);
-            }
         }
         /* Anti-stacking gate: skip while the IFR bit is still set, i.e. the DSP
          * has not served the previous interrupt. */
@@ -4709,10 +4689,6 @@ void calypso_bsp_deliver_buffered(uint32_t current_fn)
          * (CALYPSO_DEBUG=BSP-DELIVER). */
         {
             static unsigned dlv_n;
-            if (calypso_debug_enabled("BSP-DELIVER") &&
-                (dlv_n <= 20 || dlv_n % 2000 == 0))
-                fprintf(stderr, "[BSP] BSP-DELIVER #%u fn=%u tn=%u n=%d (apply AFC)\n",
-                        dlv_n, (unsigned)sl->fn, (unsigned)tn, n);
             dlv_n++;
         }
         /* apply_phase lives in c54x_bsp_load, where ALL feeds converge towards

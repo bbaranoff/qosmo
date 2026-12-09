@@ -78,11 +78,6 @@ uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect)
                 const char *e = calypso_getenv("CALYPSO_AR2_FLOOR_DROP");
                 ar2_drop = (e && *e == '1') ? 1 : 0;
             }
-            if (calypso_debug_enabled("AR2-FLOOR"))
-                C54_DBG("AR2-FLOOR",
-                    "AR2=0x%04x < floor PC=0x%04x op=0x%04x BK=0x%04x A=%010llx insn=%u",
-                    addr, s->pc, prog_fetch(s, s->pc), s->bk,
-                    (unsigned long long)(s->a & 0xFFFFFFFFFFULL), s->insn_count);
             if (ar2_drop && addr < 0x0800)
                 addr = 0xFFFF;  /* scratch address: keeps the write out of MMR space */
         }
