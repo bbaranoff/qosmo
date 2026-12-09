@@ -67,10 +67,18 @@ void gmsk_moduler(const uint8_t *bits, int n, int amp, double phase0, double dec
         prev = bits[i] & 1;
         alpha[i] = 1.0 - 2.0 * d;
     }
+    /* A symbol whose pulse is over (t - i >= 1.5) contributes exactly (pi/2) alpha[i]: q_de() = 1.
+     * Those terms are the first of the sum, in index order, so their running total is kept from
+     * one sample to the next: the same additions in the same order as the full double loop,
+     * hence the same samples to the last bit, in O(n) instead of O(n^2) (the loop was 11 % of
+     * c54x_exe on the bench: eight bursts of 148 symbols per frame). */
+    double acquis = phase0;             /* phase0 + the finished symbols 0..fini-1 */
+    int fini = 0;
     for (int k = 0; k < n; k++) {
         double t = k + decalage;        /* sampling instant, in symbols */
-        double ph = phase0;
-        for (int i = 0; i < n; i++) {
+        while (fini < n && t - fini >= 1.5) { acquis += (M_PI / 2.0) * alpha[fini] * 1.0; fini++; }
+        double ph = acquis;
+        for (int i = fini; i < n; i++) {
             double dt = t - i;
             if (dt <= -1.5) break;      /* later symbols have not started contributing yet */
             ph += (M_PI / 2.0) * alpha[i] * q_de(dt);
