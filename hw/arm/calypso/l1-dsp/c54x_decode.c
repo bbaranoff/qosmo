@@ -49,7 +49,6 @@ uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect)
         bool cmpt_ar0 = (s->st1 & ST1_CMPT) && nar == 0;
         if (cmpt_ar0) cur_arp = arp(s);
         uint16_t addr = s->ar[cur_arp];
-        uint16_t ar_before = s->ar[cur_arp];  /* MOD-MISMATCH probe: base before post-modify */
 
         /* Probe: first use of each AR as an address base. A value still equal
          * to its reset content means read-before-write, i.e. the reset value
@@ -136,37 +135,6 @@ uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect)
             addr = prog_fetch(s, s->pc + 1);
             s->lk_used = true;
             break;
-        }
-
-        /* MOD-MISMATCH probe: recompute the silicon-correct AR in parallel and
-         * compare. Pure observation, it must NOT alter execution. Reference:
-         * tic54x-dis.c:506-518 for the canonical MOD order. Diagnostic only,
-         * to be removed. */
-        {
-            int16_t  a0  = (int16_t)s->ar[0];
-            uint16_t bk  = s->bk;
-            uint16_t sil;               /* AR value expected on silicon */
-            switch (mod) {
-            case 0x0: sil = ar_before;                       break; /* *ar      */
-            case 0x1: sil = (uint16_t)(ar_before - 1);       break; /* *ar-     */
-            case 0x2: sil = (uint16_t)(ar_before + 1);       break; /* *ar+     */
-            case 0x3: sil = (uint16_t)(ar_before + 1);       break; /* *+ar     */
-            case 0x4: sil = (uint16_t)(ar_before - a0);      break; /* *ar-0B   */
-            case 0x5: sil = (uint16_t)(ar_before - a0);      break; /* *ar-0    */
-            case 0x6: sil = (uint16_t)(ar_before + a0);      break; /* *ar+0    */
-            case 0x7: sil = (uint16_t)(ar_before + a0);      break; /* *ar+0B   */
-            case 0x8: sil = c54x_circ_ref(ar_before, -1,  bk); break; /* *ar-%  */
-            case 0x9: sil = c54x_circ_ref(ar_before, -a0, bk); break; /* *ar-0% */
-            case 0xA: sil = c54x_circ_ref(ar_before, +1,  bk); break; /* *ar+%  */
-            case 0xB: sil = c54x_circ_ref(ar_before, +a0, bk); break; /* *ar+0% */
-            default:  sil = s->ar[cur_arp];                  break; /* 12-15 lk : skip */
-            }
-            /* which MOD encodings the firmware actually uses (first hit each) */
-            /* silicon vs model divergence (modes 0..11 only) */
-            if (mod <= 0xB && sil != s->ar[cur_arp]) {
-                static uint32_t mm_n[16] = {0};
-                mm_n[mod]++;
-            }
         }
 
         /* Update ARP - only in compatibility mode (ST1.CMPT = 1, SPRU131G 5.4.1);

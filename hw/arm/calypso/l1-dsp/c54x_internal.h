@@ -191,7 +191,6 @@ void a_track_iter(C54xState *s, uint16_t prev_pc, uint16_t prev_op);
 void ar6_at_init_lazy(void);
 void ar6_at_iter(C54xState *s, uint16_t prev_pc, uint16_t prev_op);
 void awrite_log_push(uint16_t pc, uint8_t xpc, uint16_t op, int64_t old_a, int64_t new_a, uint64_t insn);
-int c54x_exec_one(C54xState *s);
 void c54x_fire_tint(C54xState *s);
 void c54x_ifr_clear(C54xState *s, uint16_t mask, const char *site);
 bool calypso_fix_enabled(const char *name);
@@ -201,6 +200,40 @@ void corr_read_dump(const char *trig);
 void corr_trace_init_lazy(void);
 uint16_t data_read(C54xState *s, uint16_t addr);
 void data_write(C54xState *s, uint16_t addr, uint16_t val);
+
+/* PLAIN DATA RAM, INLINE. Every DSP instruction reads or writes data memory; most of those accesses
+ * land in plain DARAM/SARAM, where data_read/data_write (c54x_mem.c) end in s->data[addr] after a
+ * row of special cases. Those cases all sit in: the memory-mapped registers and the scratch pad
+ * (< 0x0060), the API RAM (0x0800..0x27FF), the correlator buffer probe (0x2BC0..0x2BFF) and the
+ * write-dropped words 0x9000..0xDFFF with (addr & 0x7F) == 7. Outside them the inline path below
+ * does exactly what the full path does (mailbox hook included). c54x_mem.c itself keeps the full
+ * functions (C54X_MEM_C). */
+#ifndef C54X_MEM_C
+#include "calypso_mailbox.h"
+static inline bool c54x_ram_simple(uint16_t addr)
+{
+    return addr >= 0x0060 && (addr < 0x0800 || (addr >= 0x2800 && (addr < 0x2BC0 || addr > 0x2BFF)));
+}
+static inline uint16_t c54x_data_read_vite(C54xState *s, uint16_t addr)
+{
+    if (c54x_ram_simple(addr)) {
+        calypso_mbx(MBX_DSP_RD, addr, s->data[addr], 0, s->pc, 0, s->insn_count);
+        return s->data[addr];
+    }
+    return data_read(s, addr);
+}
+static inline void c54x_data_write_vite(C54xState *s, uint16_t addr, uint16_t val)
+{
+    if (c54x_ram_simple(addr) && !(addr >= 0x9000 && addr <= 0xDFFF && (addr & 0x7F) == 0x07)) {
+        calypso_mbx(MBX_DSP_WR, addr, val, s->data[addr], s->pc, 0, s->insn_count);
+        s->data[addr] = val;
+        return;
+    }
+    data_write(s, addr, val);
+}
+#define data_read(s, a)     c54x_data_read_vite((s), (a))
+#define data_write(s, a, v) c54x_data_write_vite((s), (a), (v))
+#endif
 void fbdb_probe_check_pc(uint16_t pc, void *s_void);
 void force_intm_oneshot_check(C54xState *s);
 void int3_cycle_end_good(C54xState *s, uint16_t return_addr);

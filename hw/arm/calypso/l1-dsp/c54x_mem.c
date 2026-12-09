@@ -4,6 +4,7 @@
  *
  * Split out of calypso_c54x.c on 2026-09-18; file map in c54x_internal.h.
  */
+#define C54X_MEM_C 1
 #include "c54x_internal.h"
 #include "hw/arm/calypso/calypso_debug.h"
 #include "calypso_bsp.h"
@@ -149,42 +150,6 @@ static bool apm_modele(const C54xState *s, uint16_t addr, uint16_t val, bool rom
 
 void data_write(C54xState *s, uint16_t addr, uint16_t val)
 {
-    /* GUARD 0x3d89: write pointer of the 232-word circular buffer at 0x4d00
-     * (init 0x90c0, advanced at 0x9173, copies 28 words of the DMA buffer
-     * 0x0cce on every TCH frame). If it lands in 0x08xx the buffer overlaps the
-     * W/R pages and the NDB of the API RAM (d_debug_ptr 0x08dc overwritten ->
-     * STL into SP from 0xb522, DSP lost). The first writes outside
-     * 0x4d00..0x4dff are logged, with enough context to trace the cause. */
-    if (addr == 0x3d89 && (val & 0xff00) != 0x4d00) {
-        static unsigned n;
-        if (n++ < 12)
-            printf("  [garde-3d89] data[0x3d89] <- 0x%04x (was 0x%04x) PC=0x%04x DP=0x%03x ST0=0x%04x "
-                    "ST1=0x%04x SP=0x%04x IMR=0x%04x IFR=0x%04x AR2=0x%04x BK=0x%04x insn=%u\n",
-                    val, s->data[0x3d89], s->pc & 0xffff, s->st0 & 0x1ff, s->st0, s->st1, s->sp,
-                    s->imr, s->ifr, s->ar[2], s->bk, s->insn_count), fflush(stdout);
-    }
-    /* [etat-tch] data[0x3fba]: state of the PROM0 TCH machine (be3e: list = 0xde27 + state*12 +
-     * (fn%26)/2). -1 (init: b456, c442, c8e1, PDROM e210); a dispatcher run without st #0 then
-     * reads a list outside the table (entry 0x01f6, DSP stuck). Logged: who writes it, from
-     * where, with d_ctrl_tch/d_task_d. */
-    if (addr == 0x3fba && val != s->data[0x3fba] && s->insn_count > 3000000) {
-        static unsigned n;
-        if (n++ < 80) {
-        }
-    }
-    /* [base-tch] base of the TCH state table (b928: 0xde57 if data[0x3fab] bit8, otherwise 0xde27
-     * at b930). 0xde57 + state 4 -> list 0xbc5a (outside the table). Logged: who sets 0xde57 and
-     * with which page (0x3fc1, word 9 = d_ctrl_tch, bit15 = B_SUBCHANNEL -> b829 orm #256,*(0x3fab)). */
-    if (addr == 0x4366 && val == 0xde57 && s->insn_count > 3000000) {
-        static unsigned n;
-        if (n++ < 40) {
-        }
-    }
-    if (addr == 0x3fab && (val & 0x100) && !(s->data[0x3fab] & 0x100) && s->insn_count > 3000000) {
-        static unsigned n;
-        if (n++ < 40) {
-        }
-    }
     {                     /* see calypso_c54x.h */
         /* the one functional substitution of the slow path: a_pm from the
          * measured downlink magnitude (CALYPSO_PM_RSSI, default 1) */

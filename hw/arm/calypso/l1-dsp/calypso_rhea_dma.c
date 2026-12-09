@@ -108,10 +108,18 @@
 
 static struct {
     bool     init;
+    bool     irq_any;     /* some channel has IRQ_STATE: read on every DSP instruction */
     uint16_t ctrl_cfg, alloc_cfg;
     struct { uint16_t rad, rdpth, aad, algth, ctrl, cur_off; } ch[4];
     unsigned n_wr, n_rd, n_start;
 } rd;
+/* rd.irq_any follows IRQ_STATE of the four channels; recomputed wherever a bit may drop. */
+static void irq_recalc(void)
+{
+    rd.irq_any = false;
+    for (int i = 0; i < 4; i++)
+        if (rd.ch[i].ctrl & CTRL_IRQ_STATE) rd.irq_any = true;
+}
 static C54xState *rd_dsp;   /* the DSP served by the last request (for pumps) */
 /* [2026-09-20] TOA ORIGIN. On silicon the FB search starts consuming the sample
  * stream at a TPU-timed instant inside the frame, and the firmware's constant
@@ -184,6 +192,7 @@ uint64_t calypso_rhea_dma_read(void *opaque, hwaddr off, unsigned size)
                      * "completed / acknowledged transfers" tells whether the
                      * ROM's queues overflow. */
                     rd.ch[n].ctrl &= (uint16_t)~(CTRL_IRQ_STATE | CTRL_RHEA_ERROR);
+                    irq_recalc();
                 }
                 break;
             case RD_CUR_OFF: v = rd.ch[n].cur_off; break;
@@ -329,12 +338,7 @@ uint16_t calypso_rhea_dma_get_len_words(void)
  * IRQ_STATE. */
 bool calypso_rhea_dma_irq_level(void)
 {
-    if (/*FIGE*/!rd.init)
-        return false;
-    for (int i = 0; i < 4; i++)
-        if (rd.ch[i].ctrl & CTRL_IRQ_STATE)
-            return true;
-    return false;
+    return rd.irq_any;   /* false before init: rd is zero */
 }
 
 void calypso_rhea_dma_rx_request(C54xState *s)
@@ -547,6 +551,7 @@ void calypso_rhea_dma_rx_request(C54xState *s)
     /* §11.3.5: transfer complete -> IRQ_STATE set, DMA_START drops. */
     rd.ch[n].ctrl = (uint16_t)((rd.ch[n].ctrl | CTRL_IRQ_STATE | CTRL_IDLE)
                                & ~CTRL_DMA_START);   /* done -> IDLE=1 */
+    rd.irq_any = true;
     if (rd.ch[n].ctrl & CTRL_ONE_SHOT) {
         rd.ch[n].ctrl &= (uint16_t)~CTRL_ENABLE;
         calypso_rif_flush();             /* window closed: the radio stops receiving */
