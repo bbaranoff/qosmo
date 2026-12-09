@@ -73,9 +73,6 @@ void calypso_fbsb_on_dsp_task_change(CalypsoFbsb *s, uint16_t d_task_md,
         calypso_fbsb_dump(s, "SB_SEARCH (real DSP path)");
         break;
     case DSP_TASK_ALLC: {
-        static int log_once;
-        if (!log_once++) {
-        }
         break;
     }
     case DSP_TASK_NONE:

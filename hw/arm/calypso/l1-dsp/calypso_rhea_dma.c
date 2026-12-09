@@ -105,7 +105,6 @@
  * CAL207 §11.3.5). If it reads less often than the DMA completes, its request
  * queues -- 14 circular entries, 0xaa83/0xaaad/0xaad1 -- overflow: that is a
  * permanent `DSP Error Status: 24` (DMA_PROG|DMA_TASK). */
-static unsigned long long g_rd_fini, g_rd_acquitte;
 
 static struct {
     bool     init;
@@ -181,15 +180,9 @@ uint64_t calypso_rhea_dma_read(void *opaque, hwaddr off, unsigned size)
                  * kept happening.
                  * ═════════════════════════════════════════════════════════════ */
                 if (rd.ch[n].ctrl & (CTRL_IRQ_STATE | CTRL_RHEA_ERROR)) {
-                    static unsigned long long n_clr;
-                    if (rd.ch[n].ctrl & CTRL_IRQ_STATE) {
-                        g_rd_acquitte++;
-                    }
                     /* Cap of 4000 lines with the counters attached: the ratio
                      * "completed / acknowledged transfers" tells whether the
                      * ROM's queues overflow. */
-                    if (n_clr++ < 4000)
-                        ;
                     rd.ch[n].ctrl &= (uint16_t)~(CTRL_IRQ_STATE | CTRL_RHEA_ERROR);
                 }
                 break;
@@ -261,9 +254,6 @@ void calypso_rhea_dma_write(void *opaque, hwaddr off, uint64_t val, unsigned siz
                 rd_skip_pending = arm_skip_words();      /* FB search armed: set the TOA origin */
             bool inerte = (rd.ch[n].ctrl == before) && !(v & CTRL_DMA_START);
             if (inerte) {
-                static unsigned long long n_rmw[4];
-                if (n_rmw[n]++ == 0 || (n_rmw[n] % 20000) == 0)
-                    ;
                 break;
             }
             log_ctrl(n, v);
@@ -310,9 +300,6 @@ void calypso_rhea_dma_write(void *opaque, hwaddr off, uint64_t val, unsigned siz
 static void rhea_abort_impl(const char *why)
 {
     rd.ch[1].ctrl |= CTRL_RHEA_ERROR;
-    static unsigned long long n_ab;
-    if (n_ab++ < 20)
-        ;
 }
 #define rhea_abort(w) rhea_abort_impl(w)
 
@@ -382,15 +369,9 @@ void calypso_rhea_dma_rx_request(C54xState *s)
 
     /* Only serve what the firmware has actually armed. */
     if (!(ctrl & CTRL_ENABLE)) {
-        static unsigned long long n_off;
-        if (n_off++ == 0 || (n_off % 5000) == 0)
-            ;
         return;
     }
     if (!(ctrl & CTRL_DIRECTION)) {
-        static unsigned n_dir;
-        if (n_dir++ < 5)
-            ;
         return;
     }
 
@@ -399,18 +380,12 @@ void calypso_rhea_dma_rx_request(C54xState *s)
     if (max_words <= 0) {
         rhea_abort("ALGTH zero");   /* BEFORE the if: the hardware state must not
                                       * depend on a log cap. */
-        static unsigned n_len;
-        if (n_len++ < 5)
-            ;
         return;
     }
 
     uint16_t *api = s ? s->api_ram : NULL;
     if (!api) {
         rhea_abort("API memory missing");
-        static unsigned n_api;
-        if (n_api++ < 5)
-            ;
         return;
     }
 
@@ -420,15 +395,10 @@ void calypso_rhea_dma_rx_request(C54xState *s)
     unsigned dst_idx = (rd.ch[n].aad & 0x0FFF) / 2;
     if (dst_idx + (unsigned)max_words > C54X_API_SIZE) {
         max_words = (int)(C54X_API_SIZE - dst_idx);
-        static unsigned n_clip;
         if (max_words <= 0) {
             rhea_abort("AAD outside API window");
-            if (n_clip++ < 5)
-                ;
             return;
         }
-        if (n_clip++ < 5)
-            ;
     }
 
     static uint16_t buf[4096];
@@ -535,12 +505,6 @@ void calypso_rhea_dma_rx_request(C54xState *s)
          * carries plain numbers (0x1111, 0x1388) that no firmware and no DSP
          * probe accounts for -- and an I/Q sample is exactly a plain number.
          * If a burst is deposited over the SB result, that is the carnage. */
-        if ((pdst <= 0x3b && pdst + (unsigned)got > 0x37) ||
-            (pdst <= 0x4f && pdst + (unsigned)got > 0x4b)) {
-            static unsigned nov;
-            if (nov++ < 20)
-                ;
-        }
         for (int i = 0; i < got; i++)
             if (pdst + (unsigned)i < C54X_API_SIZE)
                 api[pdst + i] = buf[i];
@@ -571,26 +535,16 @@ void calypso_rhea_dma_rx_request(C54xState *s)
         if (got < max_words)
             break;                                /* receiver emptied before the page filled */
         if (pages >= 64) {                        /* guard: never loop forever */
-            static unsigned n_cap;
-            if (n_cap++ < 5)
-                ;
             break;
         }
     }
 
     if (total <= 0) {
         rd.ch[n].ctrl |= CTRL_IDLE;            /* nothing transferred -> idle */
-        static unsigned long long n_empty;
-        if (n_empty++ == 0 || (n_empty % 5000) == 0)
-            ;
         return;
     }
-    int got = total;
 
     /* §11.3.5: transfer complete -> IRQ_STATE set, DMA_START drops. */
-    if (!(rd.ch[n].ctrl & CTRL_IRQ_STATE)) {
-        g_rd_fini++;   /* one more transfer the ROM will have to acknowledge */
-    }
     rd.ch[n].ctrl = (uint16_t)((rd.ch[n].ctrl | CTRL_IRQ_STATE | CTRL_IDLE)
                                & ~CTRL_DMA_START);   /* done -> IDLE=1 */
     if (rd.ch[n].ctrl & CTRL_ONE_SHOT) {
@@ -598,34 +552,24 @@ void calypso_rhea_dma_rx_request(C54xState *s)
         calypso_rif_flush();             /* window closed: the radio stops receiving */
     }
 
-    {
-        static unsigned long long n_ok;
-        n_ok++;
-        /* [2026-09-19] The frame number was missing, and without it a transfer
-         * cannot be put side by side with the firmware's own "=>FB @ FNR X" in
-         * osmocon.log — which is the only way to tell whether the SB window of
-         * frame X+1 really receives the SCH burst. calypso_daram_last_fn is set
-         * by calypso_bsp_rx_burst() for exactly this.
-         *
-         * A 296-word transfer is an ordinary burst; anything else is a window
-         * the firmware armed on purpose (380 words = the SB window), so those
-         * are traced one by one up to 2000 instead of one in 500. */
-        static unsigned long long n_sb;
-        bool fenetre = (got != 296);
-        if (n_ok <= 20 || (n_ok % 500) == 0 || (fenetre && n_sb++ < 2000))
-            ;
-        /* Sample the payload, not just the plumbing, on the SAME cadence as the
-         * TRANSFERT line above, so every sample matches a logged transfer.
-         * Capping this at the first 10 transfers only shows startup, where the
-         * input really is empty (measured: bursts #1..#5 at nz=0/2368, then #6
-         * at nz=2211/2368) and invites the wrong conclusion that the DMA carries
-         * only zeros. */
-    }
+    /* [2026-09-19] The frame number was missing, and without it a transfer
+     * cannot be put side by side with the firmware's own "=>FB @ FNR X" in
+     * osmocon.log — which is the only way to tell whether the SB window of
+     * frame X+1 really receives the SCH burst. calypso_daram_last_fn is set
+     * by calypso_bsp_rx_burst() for exactly this.
+     *
+     * A 296-word transfer is an ordinary burst; anything else is a window
+     * the firmware armed on purpose (380 words = the SB window), so those
+     * are traced one by one up to 2000 instead of one in 500. */
+    /* Sample the payload, not just the plumbing, on the SAME cadence as the
+     * TRANSFERT line above, so every sample matches a logged transfer.
+     * Capping this at the first 10 transfers only shows startup, where the
+     * input really is empty (measured: bursts #1..#5 at nz=0/2368, then #6
+     * at nz=2211/2368) and invites the wrong conclusion that the DMA carries
+     * only zeros. */
 
     /* §11.3.5 IRQ_MODE: the firmware decides whether it wants the interrupt. */
     if ((rd.ch[n].ctrl & CTRL_IRQ_MODE) && s) {
-        static unsigned long long n_it;
-        n_it++;
         c54x_interrupt_ex(s, C54X_IT_DMA_VEC, C54X_IT_DMA_BIT);
     }
 }

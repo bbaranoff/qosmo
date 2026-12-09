@@ -835,15 +835,7 @@ int c54x_exec_one(C54xState *s)
              * A list read outside the table yields entries such as 0x01f6 (DROM coefficients). Logged:
              * every call outside the ROM, and the first 40 after entering dedicated mode. */
             if (is_call && src_pc == 0xbc36) {
-                static unsigned n_lt;
                 bool hors_rom = tgt < 0x7000;
-                if (hors_rom || (s->insn_count > 3000000 && n_lt < 40)) {
-                    n_lt++;
-                    /* first call outside the ROM: base 0xde57 + state 4 -> list = 0xbc5a; where the base comes from */
-                    static unsigned n_hr;
-                    if (hors_rom && n_hr++ == 0) {
-                        }
-                }
                 /* GUARD: END OF LIST ON AN ENTRY OUTSIDE THE ROM. At every end of TCH, 0xb456 resets the
                  * TCH state data[0x3fba] to -1 and the dispatcher runs once more on base + (-1)*12:
                  * entries 0x1b04, 0x5213 then 0x01f6 (`bacc a` onto itself, [bacc-soi]) -> DSP busy
@@ -851,18 +843,10 @@ int c54x_exec_one(C54xState *s)
                  * entry outside the ROM is treated as the 0 that terminates the list (exit through the
                  * `bc pmad,aeq` of 0xbc32, pmad at 0xbc33). CALYPSO_C54X_GARDE_LISTE=0 disables. */
                 if (/*FIGE*/(hors_rom != 0)) {
-                    static unsigned n_gl;
                     uint16_t sortie = s->prog[0xbc33];
-                    if (n_gl++ < 40 || n_gl % 1000 == 0)
-                        ;
                     s->pc = sortie;
                     return 0;
                 }
-            }
-            if (!is_call && tgt == src_pc) {
-                static unsigned n_soi;
-                if (n_soi++ == 0) {
-                    }
             }
             /* FB-ENERGY reroute: the live FB dispatch (CALA at 0xb01e) resolves to
              * the SYMBOL correlator 0x8d00 / stub 0xab38, which never touches the
@@ -893,13 +877,6 @@ int c54x_exec_one(C54xState *s)
                     fflush(stderr);
                 }
             }
-            int fb_zone = (tgt >= 0x7730 && tgt <= 0x7990) ||
-                          (tgt >= 0x8800 && tgt <= 0x88FF) ||
-                          (tgt >= 0xA000 && tgt <= 0xA1FF);
-            static uint64_t dyn_total = 0;
-            static uint64_t dyn_fb = 0;
-            dyn_total++;
-            if (fb_zone) dyn_fb++;
             /* When OVLY=1 and src_pc in [0x80, 0x2800], the executed opcode
              * comes from data[] (DARAM), not prog[]. Reflect this in the
              * dump so we see the *actual* bytes that drove the CALA. */
@@ -931,8 +908,6 @@ int c54x_exec_one(C54xState *s)
             uint16_t tgt     = (uint16_t)(acc & 0xFFFF);
             uint8_t  new_xpc = (uint8_t)((acc >> 16) & 0xFF);
             if (new_xpc > 3) new_xpc &= 3;
-            static uint64_t facc_total;
-            facc_total++;
             if (is_call) {
                 /* FCALA: return PC+1 and XPC, frame order per c54x_far_push. */
                 c54x_far_push(s, (uint16_t)(s->pc + 1));
@@ -1019,10 +994,6 @@ int c54x_exec_one(C54xState *s)
             /* INT3-CYCLE-TRACE end-good hook NOT here : firmware exits ISR via
              * POPM ST1 + RCD (not RETE 0xF4EB), so this path is dead. Hook
              * moved to generic INTM 1→0 detector below — catches all idioms. */
-            {
-                static uint64_t rete_count;
-                rete_count++;
-            }
             s->pc = ra; return 0;
         }
         /* 0xF4E4 = FRET (far return). Pops PC and XPC unconditionally.
@@ -1047,17 +1018,11 @@ int c54x_exec_one(C54xState *s)
                     }
                 }
             s->xpc = nx & 3;
-            {
-                static uint64_t fret_count;
-                fret_count++;
-            }
             s->pc = ra;
             return 0;
         }
         /* IDLE 1/2/3: 0xF4E1, 0xF5E1, 0xF6E1, 0xF7E1 (mask 0xFCFF) */
         if ((op & 0xFCFF) == 0xF4E1) {
-            static int idle_log = 0;
-            idle_log++;
             if (s->pc >= 0x8000 && s->pc < 0x8020) {
                 return consumed + s->lk_used;
             }
@@ -1850,18 +1815,13 @@ int c54x_exec_one(C54xState *s)
                  *   with:    A = 0x0010000000, quotient 13737 then 11987, and the
                  *            0x01dbf46a attractor -- reproduced identically by the
                  *            synthetic fixture and by the real capture -- is gone. */
-                {
-                    if (subop >= 1 && subop <= 5 && (shift_raw & 0x8)) {
-                        /* Coverage counter: an A/B comparison is only meaningful if
-                         * the fix actually fires on the bench under test. Count the
-                         * cases where it changes the result (shift_raw >= 8, the only
-                         * range where signed and unsigned diverge) and report
-                         * periodically. */
-                        static unsigned long chg = 0;
-                        if (++chg == 1 || (chg % 20000) == 0)
-                            ;
-                        shift = shift_raw;          /* OP_SHFT: unsigned, 0..15 */
-                    }
+                if (subop >= 1 && subop <= 5 && (shift_raw & 0x8)) {
+                    /* Coverage counter: an A/B comparison is only meaningful if
+                     * the fix actually fires on the bench under test. Count the
+                     * cases where it changes the result (shift_raw >= 8, the only
+                     * range where signed and unsigned diverge) and report
+                     * periodically. */
+                    shift = shift_raw;          /* OP_SHFT: unsigned, 0..15 */
                 }
                 int src_b     = (op >> 9) & 1;
                 int dst_b     = (op >> 8) & 1;
@@ -1881,13 +1841,8 @@ int c54x_exec_one(C54xState *s)
                 case 0x5: result = src ^ lk_val; break;   /* XOR */
                 }
                 if (dst_b) s->b = sext40(result); else s->a = sext40(result);
-                {   /* Bounded trace, 40 lines: an ISA fix has to be observable
-                     * rather than assumed. */
-                    static unsigned _n = 0;
-                    if (_n < 40) {
-                        _n++;
-                    }
-                }
+                /* Bounded trace, 40 lines: an ISA fix has to be observable
+                 * rather than assumed. */
                 return consumed + s->lk_used;
             }
             /* ⚠️ Do not add a catch-all `if (hi8 == 0xF1) { FIRS }` here: per
@@ -2131,7 +2086,6 @@ int c54x_exec_one(C54xState *s)
             s->rsa = (uint16_t)(s->pc + 4);
             s->rptb_active = true;
             s->st1 |= ST1_BRAF;
-            { static int _rb=0; if (_rb<20) {  _rb++; } }
             return consumed + s->lk_used;
         }
         if (op == 0xF274) {
@@ -2278,9 +2232,6 @@ int c54x_exec_one(C54xState *s)
             }
             /* F2xx unmapped: log once, then NOP. This log firing means an F2xx
              * bit pattern is still uncovered. */
-            { static int f2_unm = 0;
-              if (f2_unm++ < 20)
-                  ; }
             return consumed + s->lk_used;
         }
         /* ⚠️ No LMS handler belongs in the F2xx/F3xx range. Per binutils
@@ -2386,8 +2337,6 @@ int c54x_exec_one(C54xState *s)
                 op2 = prog_fetch(s, s->pc + 1);
                 consumed = 2;
                 uint8_t new_xpc = (op & 0x7F) & 0x03;
-                static uint64_t fb_total;
-                fb_total++;
                 s->xpc = new_xpc;
                 s->pc  = op2;
                 return 0;
@@ -2622,11 +2571,6 @@ int c54x_exec_one(C54xState *s)
 
             /* F320-F32F + F368-F37F: unmapped per binutils. NOP fallback +
              * log-once for diagnostic. 9 firmware sites total. */
-            {
-                static int unmapped_log = 0;
-                if (unmapped_log++ < 20)
-                    ;
-            }
             return consumed + s->lk_used;
         }
         /* F6xx: various — LD/ST acc-acc, ABDST, SACCD, etc. */
@@ -2675,10 +2619,6 @@ int c54x_exec_one(C54xState *s)
                         g_vec28_tracing = false;
                     }
                 }
-                {
-                    static uint64_t reted_count;
-                    reted_count++;
-                }
                 return consumed + s->lk_used;
             }
             if (op == 0xF69B) {
@@ -2696,12 +2636,6 @@ int c54x_exec_one(C54xState *s)
                  * the full A on the first hit. CALAD preserves XPC per SPRU172C, so
                  * XPC=1 at entry means the firmware was already on the far page,
                  * while XPC=0 means it handed a far pointer to a near call. */
-                if (s->pc == 0x8353) {
-                    static int p8353_first = 0;
-                    if (!p8353_first) {
-                        p8353_first = 1;
-                    }
-                }
                 /* BACCD A / CALAD A — delayed branch/call to acc(low).
                  * 1-word op + 2 delay slots. CALAD pushes PC+3 (skip op +
                  * 2 delay slots) per TI convention (cf. CALLD which pushes
@@ -2710,8 +2644,6 @@ int c54x_exec_one(C54xState *s)
                  * before PC commits to tgt. */
                 uint16_t tgt = (uint16_t)(s->a & 0xFFFF);
                 bool is_call = (op == 0xF6E3);
-                static uint64_t bcd_total;
-                bcd_total++;
                 /* Pre-load context: dump the 8 words preceding PC (in OVLY
                  * the executor reads from DARAM, mirror that). Lets us see
                  * which LD/MAR sequence was supposed to put a valid target
@@ -2759,8 +2691,6 @@ int c54x_exec_one(C54xState *s)
                 uint8_t  new_xpc = (uint8_t)((s->a >> 16) & 0xFF);
                 if (new_xpc > 3) new_xpc &= 3;
                 bool is_call = (op == 0xF6E7);
-                static uint64_t fbcd_total;
-                fbcd_total++;
                 if (is_call) {
                     /* FCALAD (F6E7): pushes XPC and the return PC unconditionally
                      * (FL_FAR). ⚠️ Not gated on PMST bit 4, which is AVIS. */
@@ -2932,10 +2862,6 @@ int c54x_exec_one(C54xState *s)
                  * BK=0 breaks circular addressing and sends AR2 running away
                  * (0xfa98/0xf17c). Remove together with the MMR_BK probe. */
                 {
-                    static uint32_t bkw2_n = 0;
-                    if (bkw2_n < 40) {
-                        bkw2_n++;
-                    }
                 }
                 s->bk = k; break;
             case 0xD: s->sp = k; break;  /* LD #k8u, SP */
@@ -2957,8 +2883,6 @@ int c54x_exec_one(C54xState *s)
              * FRET sites popping both PC and XPC. */
             if ((op & 0x80) != 0) {
                 uint8_t new_xpc = (op & 0x7F) & 0x03;
-                static uint64_t fcall_total;
-                fcall_total++;
                 c54x_far_push(s, (uint16_t)(s->pc + 2));
                 s->xpc = new_xpc;
                 s->pc  = op2;
@@ -3003,8 +2927,6 @@ int c54x_exec_one(C54xState *s)
             if ((op & 0x80) != 0) {
                 /* FBD FAR delayed branch — XPC change, no push */
                 uint8_t new_xpc = (op & 0x7F) & 0x03;
-                static uint64_t fbd_total;
-                fbd_total++;
                 s->xpc = new_xpc;
                 s->delayed_pc  = op2;
                 s->delay_slots = 2;
@@ -3102,8 +3024,6 @@ int c54x_exec_one(C54xState *s)
              * FL_FAR|FL_DELAY. ⚠️ Not gated on PMST bit 4, which is AVIS. */
             if ((op & 0x80) != 0) {
                 uint8_t new_xpc = (op & 0x7F) & 0x03;
-                static uint64_t fcalld_total;
-                fcalld_total++;
                 c54x_far_push(s, (uint16_t)(s->pc + 4));
                 s->xpc = new_xpc;
                 s->delayed_pc  = op2;
@@ -3164,10 +3084,6 @@ int c54x_exec_one(C54xState *s)
             else cond = true; /* unknown: take it */
             if (cond) {
                 uint16_t ra = data_read(s, s->sp); s->sp++;
-                {
-                    static int rc_log = 0;
-                    rc_log++;
-                }
                 if (g_vec28_tracing) {
                     g_vec28_trace_pops++;
                     if (s->sp >= (uint16_t)(g_vec28_sp_entry + 2)) {
@@ -3178,13 +3094,6 @@ int c54x_exec_one(C54xState *s)
                  * (PC in 0x0000..0x0008) is the exit of the task-switch trampoline
                  * 0x701b/0x701d -> 0x0000, and the popped return address is the PC
                  * of the task taking control. */
-                if (s->pc <= 0x0008) {
-                    static unsigned bsr;
-                    bsr++;
-                    /* DEEP-TRAIL (CALYPSO_DEBUG=BOOTSTUB_TRAIL): for the first 5
-                     * POST-BOOTSTUB-RET events, dump pc_ring[-64..-1] to expose the
-                     * caller chain leading to the stack-underflow loop. */
-                }
                 s->pc = ra;
                 return 0;
             }
@@ -3242,10 +3151,6 @@ int c54x_exec_one(C54xState *s)
                 uint16_t ra = data_read(s, s->sp); s->sp++;
                 s->delayed_pc  = ra;
                 s->delay_slots = 2;
-                {
-                    static int rcd_log = 0;
-                    rcd_log++;
-                }
                 if (g_vec28_tracing) {
                     g_vec28_trace_pops++;
                     if (s->sp >= (uint16_t)(g_vec28_sp_entry + 2)) {
@@ -3276,7 +3181,6 @@ int c54x_exec_one(C54xState *s)
          * ================================================================ */
         {
             if ((op & 0xFC00) == 0xE000) {
-                static unsigned _e0_n = 0;
                 if (hi8 == 0xE0) {
                     uint16_t pmad0 = prog_fetch(s, s->pc + 1);
                     consumed = 2;
@@ -3318,11 +3222,6 @@ int c54x_exec_one(C54xState *s)
                         s->b = sext40(s->b + prod);
                         s->a = sext40(((int64_t)(int16_t)xv
                                      + (int64_t)(int16_t)yv) << 16);
-                        {   static unsigned _fn2 = 0;
-                            if (_fn2 < 16) {
-                                _fn2++;
-                            }
-                        }
                     }
                     /* ⚠️ On the C54x FIRS advances Xmem and Ymem in every case,
                      * so the post-modifications are unconditional. Leaving them
@@ -3382,9 +3281,6 @@ int c54x_exec_one(C54xState *s)
                     c54x_par_postmod(s, yar, ymod);
                     return consumed + s->lk_used;
                 }
-                if (_e0_n < 40) {
-                    _e0_n++;
-                }
                 return consumed + s->lk_used;
             }
         }
@@ -3393,10 +3289,6 @@ int c54x_exec_one(C54xState *s)
              * Per tic54x-opc.c: ld 0xEA00 mask 0xFE00, 1 word. */
             uint16_t k9 = op & 0x01FF;
             s->st0 = (s->st0 & ~ST0_DP_MASK) | k9;
-            {
-                static uint64_t dpc;
-                dpc++;
-            }
             return consumed + s->lk_used;
         }
         if (hi8 == 0xEC) {
@@ -3653,12 +3545,6 @@ int c54x_exec_one(C54xState *s)
              * happens and the repeat/instruction interaction is at fault.
              * Limited to the second loop's PC (0xb4c5), 60 lines. */
             addr = resolve_smem(s, op, &ind);
-            if (s->pc == 0xb4c5) {
-                static unsigned _ri;
-                if (_ri < 60) {
-                    _ri++;
-                }
-            }
             /* ⚠️ Under RPT the first iteration must start from A_low, the source
              * base, not from the mvpd_src left by a previous READA. Otherwise
              * `RPT #N ; READA *ARx+` copies from the wrong ROM region and fills
@@ -3689,11 +3575,9 @@ int c54x_exec_one(C54xState *s)
             }
             data_write(s, addr, v);
             s->mvpd_src = psrc + 1;
-            { /* Cap of 200: the first loop (rpt #0x4d, 77 copies) consumes a cap
-                 * of 20 entirely and hides the second one (rpt #0x02 into the
-                 * dispatch table at 0x43d5). */
-                static int reada_log = 0; if (reada_log++ < 200)
-                ; }
+            /* Cap of 200: the first loop (rpt #0x4d, 77 copies) consumes a cap
+             * of 20 entirely and hides the second one (rpt #0x02 into the
+             * dispatch table at 0x43d5). */
             return consumed + s->lk_used;
         }
         /* 7Fxx: WRITA Smem — write data[Smem] → prog[A_low] (mirror of READA) */
@@ -3727,12 +3611,9 @@ int c54x_exec_one(C54xState *s)
          * good, masks INT3 and BRINT0, and parks the DSP in the RPTB at
          * e9ab..e9b6 waiting for a frame interrupt that is never served. */
         if (hi8 == 0x76) {
-            static unsigned hit76_log;
             addr = resolve_smem(s, op, &ind);
             op2 = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
             consumed = 2;
-            if (hit76_log++ < 30) {
-            }
             data_write(s, addr, op2);
             return consumed + s->lk_used;
         }
@@ -3745,10 +3626,6 @@ int c54x_exec_one(C54xState *s)
              * the ones that leave INTM alone but redefine the whole ST1 word:
              * value written, bit 11 (INTM) and the delta against the current ST1.
              * First 200 entries for boot, then one in 100. */
-            if (mmr == 0x07) {
-                static unsigned st1w;
-                st1w++;
-            }
             data_write(s, mmr, op2);
             return consumed + s->lk_used;
         }
@@ -3822,11 +3699,6 @@ int c54x_exec_one(C54xState *s)
             /* PORTR-ANY (read-only, unconditional): counts every PORTR hit
              * whatever the PA, to tell "opcode never reached" from "reached but
              * PA is not 0xF430/0x0034". Capped at 30. */
-            {
-                static unsigned _pany = 0;
-                if (_pany++ < 30)
-                    ;
-            }
             /* RIF (calypso_rif.c, CAL207 §12) is the only target the firmware
              * polls here: [2026-08-03] all 30 PORTR-ANY samples had PA=0x0003,
              * i.e. SPCR. */
@@ -4122,10 +3994,8 @@ int c54x_exec_one(C54xState *s)
              * so BC NTC always branches and `ST #1, d_task_d` at PROM 0x9ab1 is
              * never reached. First 200 hits, then one in 1000. */
             {
-                static uint64_t bitf_total;
                 static uint64_t bitf_tc_set;
                 static uint64_t bitf_tc_clear;
-                bitf_total++;
                 if (tc_after) bitf_tc_set++;
                 else          bitf_tc_clear++;
             }
@@ -4339,8 +4209,7 @@ int c54x_exec_one(C54xState *s)
                 break;
             }
             default:
-                { static int unk6f = 0; if (unk6f++ < 10)
-                    ; }
+                {   }
                 break;
             }
             return consumed + s->lk_used;
@@ -4459,11 +4328,6 @@ int c54x_exec_one(C54xState *s)
         /* CALAD-zone LD trace: every LD/LDU/LDR that targets A while
          * executing in DARAM near the CALAD cluster. Reveals what
          * address/value is feeding A right before each CALAD A. */
-        if (dst == 0 && (s->pmst & PMST_OVLY) &&
-            s->pc >= 0x10b0 && s->pc < 0x1100) {
-            static uint64_t ldA_total;
-            ldA_total++;
-        }
         return consumed + s->lk_used;
     }
 
@@ -4520,11 +4384,6 @@ int c54x_exec_one(C54xState *s)
             }
         }
         /* CALAD-zone ADD/SUB trace: same scope as LD-A-TRACE. */
-        if (dst == 0 && (s->pmst & PMST_OVLY) &&
-            s->pc >= 0x10b0 && s->pc < 0x1100) {
-            static uint64_t addA_total;
-            addA_total++;
-        }
         return consumed + s->lk_used;
     }
 
@@ -5209,13 +5068,7 @@ int c54x_exec_one(C54xState *s)
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
             /* Log I/O port writes */
-            {
-                data_read(s, addr);
-                static int portw_log = 0;
-                if (portw_log < 30) {
-                    portw_log++;
-                }
-            }
+            data_read(s, addr);
             return consumed + s->lk_used;
         }
         /* 85xx: MVPD pmad, Smem (prog→data, different encoding) */

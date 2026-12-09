@@ -128,10 +128,6 @@ static void a5_calculer(C54xState *s, unsigned algo)
              * case; on SDCCH a_a5fn == BSP fn and nothing changes). */
             if (d >= -3 && d <= 3 && d != 0) { fn_dl = (uint32_t)((int32_t)ft + /*FIGE*/0); a5.n_dl_bsp++; }
             extern unsigned calypso_daram_last_fn;
-            static unsigned n_sd;
-            if (n_sd < 400 && ft != fn) {
-                n_sd++;
-            }
         }
     }
     ubit_t dl[114], ul[114], dl2[114];

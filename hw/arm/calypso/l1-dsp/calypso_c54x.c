@@ -65,8 +65,6 @@ int c54x_run(C54xState *s, int n_insns)
     int executed = 0;
 
     /* Run counter, used by the BOOT trace further down. */
-    static int run_num = 0;
-    run_num++;
 
     /* Head probes (one pass per call, but the bench and the replay call
      * c54x_run in slices of 1 to 64 instructions): all pure, behind the
@@ -164,10 +162,6 @@ int c54x_run(C54xState *s, int n_insns)
                 s->xpc = 0;
                 uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
                 s->pc = (iptr * 0x80) + vec * 4;
-                static int pending_log = 0;
-                if (pending_log < 20) {
-                    pending_log++;
-                }
             }
         }
 
@@ -215,9 +209,6 @@ int c54x_run(C54xState *s, int n_insns)
              */
               /* gate tests the VALUE: OFF=0 means active */
             if (/*FIGE*/s->data[0x435b] == 0) {
-                static unsigned in = 0;
-                if (in++ < 4)
-                    ;
                 s->data[0x435b] = /*FIGE*/0x52ed;   /* default 0x52ed: without bit 4 (TINT), which avoids the firmware clobber at 0xa509 that strips bit 12 (frame). 0x52fd sets bit 4 and breaks the frame, which shows the firmware does not use TINT0 */
             }
         }
@@ -259,7 +250,6 @@ int c54x_run(C54xState *s, int n_insns)
         {
             /* DISP-ENTRY: predecessor = the PC executed on the previous
              * iteration. */
-            static uint16_t s_last_run_pc = 0;
             static uint16_t s_last_run_op = 0;
             g_prev2_op = g_prev_op;     /* second to last (BC after cmpm/bitf ; st) */
             g_prev_op = s_last_run_op;
@@ -271,7 +261,6 @@ int c54x_run(C54xState *s, int n_insns)
                 else if (!((h >= 0x6800 && h <= 0x6B00) || h == 0x7600 || (h == 0x7700 && (g_prev_op & 0xFF) != 0x06)))
                     g_tc_fiable = 0;
             }
-            s_last_run_pc = s->pc;
             s_last_run_op = exec_op;
         }
 
@@ -518,10 +507,6 @@ int c54x_run(C54xState *s, int n_insns)
                 /* Don't advance PC — re-execute same instruction next cycle */
                 s->cycles++;
                 executed++;
-                if (s->rpt_count == 0) {
-                    static int rpt_done_log = 0;
-                    rpt_done_log++;
-                }
                 continue;
             } else {
                 s->rpt_active = false;
@@ -542,44 +527,39 @@ int c54x_run(C54xState *s, int n_insns)
          * it reloads from PRD and fires TINT. Gate CALYPSO_DSP_TIMER_OFF for
          * A/B, on by default. The firmware starts the timer (clearing TSS) and
          * configures PRD/TDDR. */
-        {
-            /* @BEQUILLE - TINT0_PERINSN  (CALYPSO_TINT0_PERINSN, EXISTS, default OFF)
-             *   masks   : the absence of a DSP time base. Fires TINT every 2000
-             *             insns, unrelated to the TDMA cadence.
-             *   remove  : superseded by the faithful TIMER0 tick just below.
-             *   TRAP    : this code IS executed; only the absence of the environment
-             *             variable keeps it quiet.
-             */
-            /* @BEQUILLE - TINT0_MASTER  (CALYPSO_TINT0_MASTER, EXISTS, default OFF
-             *              outside the WIRE profile - calypso.env/wire.env only set it
-             *              under CALYPSO_WIRE=1)
-             *   masks   : the ROM's TIMER0 configuration (TCR/PRD). The firmware stops the
-             *             timer (TSS=1) in an init that never runs, so PRD is forced to
-             *             0xFFFF and TIM is ticked DESPITE TSS. On real hardware TINT0 is
-             *             the TDMA master clock.
-             *   remove  : when the ROM's TIMER0 init sequence executes (TCR programmed,
-             *             TSS=0).
-             */
-            /* Under TINT0_MASTER the ROM is modelled as having configured and
-             * started the timer, so TIM ticks despite TSS. With PRD left at its
-             * reset value the underflow comes every ~65536 insns, which is
-             * about one TDMA frame at 13 MHz. The underflow fires TINT through
-             * c54x_fire_tint(), which HONOURS the IMR - nothing is forced. */
-            if (/*FIGE*/((!(s->data[TCR_ADDR] & TCR_TSS)) != 0)) {
-                if (s->timer_psc == 0) {
-                    s->timer_psc = s->data[TCR_ADDR] & TCR_TDDR_MASK;
-                    if (s->data[TIM_ADDR] == 0) {
-                        s->data[TIM_ADDR] = s->data[PRD_ADDR];
-                        static unsigned _tn = 0;
-                        if (_tn++ < 8)
-                            ;
-                        c54x_fire_tint(s);   /* SPRU131 5.1: TINT = bit 3 / vec 19 */
-                    } else {
-                        s->data[TIM_ADDR]--;
-                    }
+        /* @BEQUILLE - TINT0_PERINSN  (CALYPSO_TINT0_PERINSN, EXISTS, default OFF)
+         *   masks   : the absence of a DSP time base. Fires TINT every 2000
+         *             insns, unrelated to the TDMA cadence.
+         *   remove  : superseded by the faithful TIMER0 tick just below.
+         *   TRAP    : this code IS executed; only the absence of the environment
+         *             variable keeps it quiet.
+         */
+        /* @BEQUILLE - TINT0_MASTER  (CALYPSO_TINT0_MASTER, EXISTS, default OFF
+         *              outside the WIRE profile - calypso.env/wire.env only set it
+         *              under CALYPSO_WIRE=1)
+         *   masks   : the ROM's TIMER0 configuration (TCR/PRD). The firmware stops the
+         *             timer (TSS=1) in an init that never runs, so PRD is forced to
+         *             0xFFFF and TIM is ticked DESPITE TSS. On real hardware TINT0 is
+         *             the TDMA master clock.
+         *   remove  : when the ROM's TIMER0 init sequence executes (TCR programmed,
+         *             TSS=0).
+         */
+        /* Under TINT0_MASTER the ROM is modelled as having configured and
+         * started the timer, so TIM ticks despite TSS. With PRD left at its
+         * reset value the underflow comes every ~65536 insns, which is
+         * about one TDMA frame at 13 MHz. The underflow fires TINT through
+         * c54x_fire_tint(), which HONOURS the IMR - nothing is forced. */
+        if (/*FIGE*/((!(s->data[TCR_ADDR] & TCR_TSS)) != 0)) {
+            if (s->timer_psc == 0) {
+                s->timer_psc = s->data[TCR_ADDR] & TCR_TDDR_MASK;
+                if (s->data[TIM_ADDR] == 0) {
+                    s->data[TIM_ADDR] = s->data[PRD_ADDR];
+                    c54x_fire_tint(s);   /* SPRU131 5.1: TINT = bit 3 / vec 19 */
                 } else {
-                    s->timer_psc--;
+                    s->data[TIM_ADDR]--;
                 }
+            } else {
+                s->timer_psc--;
             }
         }
 
@@ -677,10 +657,6 @@ int c54x_run(C54xState *s, int n_insns)
         }
         const bool rptb_fin = /*FIGE*/(consumed > 0 && (uint16_t)s->pc == pc_sequentiel && exec_pc <= s->rea && (uint16_t)s->pc > s->rea);
         if (s->rptb_active && !s->rpt_active && rptb_fin) {
-            static int rptb_log = 0;
-            if (rptb_log < 20) {
-                rptb_log++;
-            }
             if (s->brc > 0) {
                 s->brc--;
                 s->pc = s->rsa;
@@ -1120,15 +1096,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
      * over-delivery (one per BSP burst), which drowns the DSP; near 256000 is
      * one per frame, which is correct. The frame interrupt is vec 28, not
      * vec 19 (19 is TINT). */
-    if (vec == C54X_IT_TPU_FRAME_VEC) {
-        static uint64_t last_i3 = 0;
-        static unsigned i3n = 0;
-        bool post_fb = s->insn_count > 160000u;   /* ~fn 1206: the FB order has been delivered */
-        if (i3n < 40 || (post_fb && i3n < 100)) {
-            i3n++;
-        }
-        last_i3 = s->insn_count;
-    }
 
     bool unmasked = (s->imr & (1 << imr_bit)) != 0;
     /* @BEQUILLE - FIX_BRINT0_UNMASK  (CALYPSO_FIXES=FIX_BRINT0_UNMASK, default OFF)
@@ -1144,9 +1111,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
      * the root cause is upstream, the candidate being vector 21 installed as
      * zero. */
     if (imr_bit == 5 && !unmasked && calypso_fix_enabled("FIX_BRINT0_UNMASK")) {
-        static unsigned _bu = 0;
-        if (_bu++ < 5)
-            ;
         unmasked = true;
     }
 
@@ -1157,12 +1121,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
      * path on every raise, which would explain "never seen pending by the
      * poller" without any bug: the two mechanisms simply never overlap in the
      * window LEVELCHK-EMPIRICAL observes. */
-    if (vec == 21) {
-        static unsigned _sd = 0;
-        if (_sd < 100) {
-            _sd++;
-        }
-    }
 
     /* Per SPRU131: IDLE exits on ANY interrupt (masked or unmasked).
      * - Unmasked: branch to vector, set INTM=1
@@ -1232,8 +1190,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
      * PMST/IPTR included so we can correlate which vector base the IRQ
      * lands at — INT3 at IPTR=0x1ff (vec=0xffcc) hits a garbage ROM stub,
      * INT3 at IPTR=0x140 (vec=0xa04c) hits the firmware's real handler. */
-    static uint64_t int_log_count;
-    int_log_count++;
 }
 
 void c54x_wake(C54xState *s)
@@ -1334,7 +1290,5 @@ void c54x_bsp_load(C54xState *s, const uint16_t *samples, int n)
      * and also flag if the DSP consumed less than half of the previous
      * batch before a new one arrived (would indicate correlator starvation
      * or DSP never reading via PORTR at all). */
-    static uint64_t load_count;
-    load_count++;
 }
 

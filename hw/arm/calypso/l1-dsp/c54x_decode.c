@@ -54,12 +54,6 @@ uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect)
         /* Probe: first use of each AR as an address base. A value still equal
          * to its reset content means read-before-write, i.e. the reset value
          * is load-bearing. Diagnostic only, to be removed. */
-        {
-            static uint8_t ar_used = 0;
-            if (!(ar_used & (1 << cur_arp))) {
-                ar_used |= (1 << cur_arp);
-            }
-        }
 
 
         /* Post-modify */
@@ -168,10 +162,6 @@ uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect)
             default:  sil = s->ar[cur_arp];                  break; /* 12-15 lk : skip */
             }
             /* which MOD encodings the firmware actually uses (first hit each) */
-            static uint16_t mod_seen = 0;
-            if (!(mod_seen & (1u << mod))) {
-                mod_seen |= (1u << mod);
-            }
             /* silicon vs model divergence (modes 0..11 only) */
             if (mod <= 0xB && sil != s->ar[cur_arp]) {
                 static uint32_t mm_n[16] = {0};
@@ -363,19 +353,12 @@ void c54x_ifr_clear(C54xState *s, uint16_t mask, const char *site)
     if (!perdus) {
         return;
     }
-    static unsigned long long par_bit[16];
-    static unsigned nlog = 0;
     for (int b = 0; b < 16; b++) {
         if (!(perdus & (1u << b))) {
             continue;
         }
-        par_bit[b]++;
         /* bit 5 = BRINT0 (I/Q delivery by the BSP) and bit 12 = frame are the
          * two bits of interest: log the first 20 of each, then periodically. */
-        bool cible = (b == 5 || b == 12);
-        if ((cible && par_bit[b] <= 20) || (par_bit[b] % 5000) == 0) {
-            nlog++;
-        }
     }
 }
 

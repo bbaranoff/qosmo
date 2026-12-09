@@ -56,11 +56,6 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
         case MMR_IMR:  return s->imr;
         case MMR_IFR:
         {
-            static int ifr_log = 0;
-            if ((s->ifr & 0x0020) && ifr_log < 10) {
-                /* bit 5 = BRINT0 per C54X header (vec 21). */
-                ifr_log++;
-            }
             return s->ifr;
         }
         case MMR_ST0:  return s->st0;
@@ -92,21 +87,11 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
         if (s->api_ram) {
             uint16_t val = s->api_ram[addr - C54X_API_BASE];
             /* Log ALL API reads during interrupt handler (first 100) */
-            static int api_rd_log = 0;
-            if (api_rd_log < 100 && s->insn_count > 66000) {
-                api_rd_log++;
-            }
             return val;
         }
     }
 
     /* Log data reads during SINT17 handler (PC in 0xFFC0-0xFFFF) */
-    if (s->pc >= 0xFFC0 && s->insn_count > 66090) {
-        static int handler_rd_log = 0;
-        if (handler_rd_log < 30) {
-            handler_rd_log++;
-        }
-    }
 
     /* PROBE-3FAD-GATE (gate CALYPSO_PROBE_3FAD_GATE, cap 200, no cost when OFF):
      * captures the exact value read by BITF *(0x3fad),#0x8000 at 0x8753, the only
@@ -247,42 +232,20 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
      * PC. Separates an active write from a leftover reset value: whether the FIFO
      * is really initialized, and whether the soft vector is actively pointed at
      * 0xa4df. */
-    if (addr == 0x434f || addr == 0x434e || addr == 0x3f6d) {
-        static unsigned ww = 0;
-        if (ww++ < 80)
-            ;
-    }
     /* F70-SETBIT1 (read-only, cap 40): bit1 of data[0x3f70] is the flag that
      * leaves the wait loop (tested at 0xa4d4, RET if TC). Logs only when bit1
      * (0x0002) is written; never firing means the DSP never raises "frame ready".
      * Known writers of 0x0002: 0x710c, 0xa5bd, 0xb3ef, 0xde9c. */
-    if (addr == 0x3f70 && (val & 0x0002)) {
-        static unsigned f70 = 0;
-        if (f70++ < 40)
-            ;
-    }
     /* VEC-INSTALL (read-only, cap 200): the runtime vector table lives in DARAM
      * at 0x0080 (IPTR=1, OVLY). Measured cold: vec19 (FRAME) at 0xcc and vec21
      * (BRINT0) at 0xd4 are RETE (0xf4eb) / NOP stubs, while vec17/20/22/24..
      * carry real handlers (FB 0xf8xx). Watches the 8 words of those two slots
      * plus any word 0 of the table [0x80..0xFC] receiving an FB branch (0xf8xx),
      * to say whether the firmware ever installs a real branch there, and when. */
-    if ((addr >= 0x00cc && addr <= 0x00cf) || (addr >= 0x00d4 && addr <= 0x00d7) ||
-        ((addr >= 0x0080 && addr <= 0x00ff) && ((addr & 3) == 0) &&
-         (val & 0xFF80) == 0xF880)) {
-        static unsigned vi = 0;
-        if (vi++ < 200) {
-        }
-    }
     /* TASKTAB-WR (read-only): who seeds data[0x4c5b/0x4c5c], the task table read
      * by LD *(0x4c5c),A followed by CALA, expected to come from the FRAME handler
      * at 0xA04C. No write means never seeded: CALA with A=0 lands in the boot
      * stub. */
-    if (addr >= 0x4c5b && addr <= 0x4c5d) {
-        static unsigned ttab_n = 0;
-        if (ttab_n++ < 80)
-            ;
-    }
     /* ARM<->DSP coherence sentinel (CALYPSO_FBDET_SENTINEL=1): forces every DSP
      * write of d_fb_det (0x08f8) to 0xDEAD. The ARM reads that word through
      * arm=0x01f0 -> s->dsp->data[0x08f8] (calypso_trx.c), so the "ARM RD
@@ -332,12 +295,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     /* FBMODE-WR: who writes d_fb_mode (0x08f9) and with which value (wide vs
      * narrow search)? Switching to narrow after the boot reject means no more
      * cold acquisition. */
-    if (addr == 0x08f9) {
-        static unsigned fm = 0;
-        if (fm < 40) {
-            fm++;
-        }
-    }
     /* ANGLE-WR: who writes a_sync_demod ANGLE (0x08fc), TOA (0x08fa) and SNR
      * (0x08fd), the output of the real FCCH frequency detector. Captures A/B
      * (complex correlation) and the reference pointers AR3/4/5 at the store, to
@@ -348,12 +305,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
      * (API_R_PAGE + RP_A_SCH). If the ROM writes the page the firmware is not
      * reading, the firmware decodes a stale cell -- which is what an SB result
      * that is wrong yet repeatable looks like. */
-    if ((addr >= 0x0837 && addr <= 0x083b) || (addr >= 0x084b && addr <= 0x084f)) {
-        static unsigned sw = 0;
-        if (val != 0 && sw < 120) {
-            sw++;
-        }
-    }
     if (addr >= 0x08fa && addr <= 0x08fd) {
         static unsigned aw = 0, awz = 0;
         /* [2026-09-19] Only the NON-ZERO stores are of interest, and the cap of
@@ -512,9 +463,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
      * firmware never legitimately runs with DROM=0 (legitimate PMST is
      * 0xffa8/0xffb8, DROM=1 in both). Drops silently, like silicon. */
     if (addr >= 0x9000 && addr <= 0xDFFF && (addr & 0x7F) == 0x07) {
-        static unsigned drom_w_attempts = 0;
-        if (drom_w_attempts++ < 40) {
-        }
         return;
     }
 
@@ -591,22 +539,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
              * (old -> new) with bit12 = vec28 (scheduler), bit3 = vec19,
              * bit5 = vec21. Measured IMR=0x52fd (bit12 set) cleared by 0xb37e,
              * so this names who writes 0x52fd and whether a re-arm follows. */
-            if ((uint16_t)val != s->imr) {
-                static unsigned ia = 0;
-                if (ia++ < 80)
-                    ;
-            }
-            if (val != s->imr) {
-                static unsigned imr_log = 0;
-                /* Always log transitions TO zero (mask-everything) - that
-                 * is the cascade root suspected in 2026-05-08 v2 diag :
-                 * IMR=0 -> INT3 IFR pending forever -> RPTB at 0xe9ac never
-                 * exits. We need the PC + opcode of every IMR=0 write,
-                 * uncapped, so we can identify the buggy code path. */
-                bool to_zero = (val == 0);
-                if (imr_log++ < 50 || to_zero) {
-                }
-            }
             /* The IMR bit9 toggle (0xddf9 ANDM / 0xde84 ORM) is driven by
              * the TPU - dynamic masking per burst window - and must not be
              * pinned statically: IMR stays whatever the firmware and TPU
@@ -618,11 +550,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
              * IMR, from where, with which return stack. */
             /* [imrW]: ALL the IMR writes after boot (60 lines), with DP and the words of the DP
              * page that routine 1:e4d1 (IMR save / restore) reads and writes. */
-            if (s->insn_count > 1000000 && (uint16_t)val != s->imr) {
-                static unsigned nw;
-                if (nw++ < 60) {
-                }
-            }
             /* IMR GUARD OF THE FR CODEC. Right after an uplink FACCH, the PDROM FR encoder (called
              * at 0xe3fc, return 0xe3fe) can write A through "STL A,*AR3+%" (0xe7ad, op 0x81d3) with
              * AR3 ~ 0: IMR 0x7012 -> 0, all DSP interrupts masked, voice port stopped (rint 0),
@@ -630,18 +557,8 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
              * the IMR: that is a corrupted pointer (AR3 traced below). The write is ignored if it
              * comes from the codec PDROM (0xe000..0xefff, XPC 0). CALYPSO_C54X_GARDE_IMR=0 lets
              * it through. */
-            {
-                if (/*FIGE*/s->xpc == 0 && s->pc >= 0xe000 && s->pc <= 0xefff && s->insn_count > 1000000) {
-                    static unsigned ng;
-                    if (ng++ < 40)
-                        ;
-                    return;
-                }
-            }
-            if (val == 0 && s->imr != 0) {
-                static unsigned n0;
-                if (n0++ < 40)
-                    ;
+            if (/*FIGE*/s->xpc == 0 && s->pc >= 0xe000 && s->pc <= 0xefff && s->insn_count > 1000000) {
+                return;
             }
             s->imr = val; return;
         case MMR_IFR: {
@@ -649,18 +566,8 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
              * IFR directly (write-1-to-clear) on bit5 (BRINT0) / bit12 (frame)
              * without ever dispatching - a software acknowledge that throws the
              * pending interrupt away instead of servicing it? */
-            static unsigned _ifrw = 0;
-            if ((val & 0x1020) && _ifrw < 100) {
-                _ifrw++;
-            }
             {   /* IFR-CLEAR-WHO: reports the pending interrupts this clear loses. */
-                uint16_t _av = s->ifr;
                 s->ifr &= (uint16_t)~val;
-                uint16_t _pd = (uint16_t)(_av & ~s->ifr & s->imr);
-                if (_pd) { static unsigned _n = 0;
-                    if (_n++ < 40 || (_n % 5000) == 0)
-                        ;
-                }
             }
             return;
         }
@@ -692,13 +599,8 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
              * what is wrong (DP traced here). A stack below 0x0060 (MMR, scratch) makes no sense:
              * the write is ignored when it comes from the PDROM (0xe000..0xffff, XPC 0).
              * CALYPSO_C54X_GARDE_SP=0 disables. */
-            {
-                if (/*FIGE*/val < 0x0060 && s->xpc == 0 && s->pc >= 0xe000 && s->insn_count > 1000000) {
-                    static unsigned ngs;
-                    if (ngs++ < 40)
-                        ;
-                    return;
-                }
+            if (/*FIGE*/val < 0x0060 && s->xpc == 0 && s->pc >= 0xe000 && s->insn_count > 1000000) {
+                return;
             }
               /* site 0: MMR_SP via STL/STM/STLM */
             s->sp = val;
@@ -707,10 +609,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             /* Who writes BK? BK=0 breaks circular addressing and sends AR2
              * running away (0xfa98/0xf17c); this names the writer and the value. */
             {
-                static uint32_t bkw_n = 0;
-                if (bkw_n < 40) {
-                    bkw_n++;
-                }
             }
             s->bk = val; return;
         case MMR_BRC:  s->brc = val; return;
@@ -721,24 +619,9 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                 /* PMST-WR (read-only, ungated): separates "relocated IPTR 0x140
                  * lost" from "never emitted". First 300 writes, plus always when
                  * IPTR is 0x140. */
-                {
-                    static unsigned pmst_n = 0;
-                    uint16_t niptr = (val >> PMST_IPTR_SHIFT) & 0x1FF;
-                    if (pmst_n < 300 || niptr == 0x140) {
-                        pmst_n++;
-                    }
-                }
-                static unsigned pmst_wr_attempts = 0;
-                if (pmst_wr_attempts++ < 100)
-                    ;
             }
             if (val != s->pmst) {
                 uint16_t new_iptr = (val >> PMST_IPTR_SHIFT) & 0x1FF;
-                {
-                    static unsigned pmst_log = 0;
-                    if (pmst_log++ < 100)
-                        ;
-                }
 
                 static uint16_t last_dumped_iptr = 0xFFFF;
                 static unsigned vecdump_count = 0;
@@ -766,9 +649,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             s->pmst = val; return;
         case MMR_XPC:
             {
-                static int xpc_log = 0;
-                if (xpc_log++ < 50)
-                    ;
             }
             s->xpc = val & 3;
             return;
@@ -865,13 +745,11 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         if (addr == 0x08F9 || addr == 0x08FA ||
             addr == 0x08FB || addr == 0x08FC || addr == 0x08FD) {
             static unsigned ts_log[5] = {0};
-            static uint16_t prev_d_fb_mode = 0xFFFF;
             int idx = (addr == 0x08F9) ? 0 :
                       (addr == 0x08FA) ? 1 :
                       (addr == 0x08FB) ? 2 :
                       (addr == 0x08FC) ? 3 : 4;
             ts_log[idx]++;
-            if (idx == 0) prev_d_fb_mode = val;
         }
         /* d_fb_det (NDB word 36 = DSP data 0x08F8). The firmware FB-det path
          * treats the correlator output as Q15 signed. Logs every write (thinned
@@ -879,7 +757,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
          * correlator output, the flag and the a_sync_demod fields can be read
          * together. */
         if (addr == 0x08F8) {
-            static unsigned fbd_log = 0;
             /* Filter out stack-stomp at d_fb_det: only PCs known to be
              * actual fb-det correlator stores (0x8d33, 0x8eb9, 0x8f51) get
              * the full per-write log + NDB+DARAM dumps. Other PCs (e.g.
@@ -909,11 +786,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                     next_window = (s->insn_count / 1000000 + 1) * 1000000;
                 }
             }
-            if (real_fbdet && (fbd_log < 200 || (fbd_log % 1000) == 0)) {
-            } else if (!real_fbdet) {
-                static unsigned other_pc_count = 0;
-                other_pc_count++;
-            }
             /* d_fb_det zero-override trace. Measured race window: the DSP
              * writes a high SNR (e.g. 0x7902, 0x7766) at the fb-det PCs, then
              * something zeroes d_fb_det before the ARM reads it; the ARM sees 200
@@ -921,90 +793,37 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
              * Captures EVERY write of 0 to 0x08F8 with full context, to identify
              * the zeroing PCs and reconstruct the condition (threshold check,
              * post-correlation reset, error path). Cap 200. */
-            if (val == 0) {
-                static unsigned zero_log = 0;
-                if (zero_log < 200) {
-                    zero_log++;
-                }
-            }
             /* Transition trace : non-zero -> zero (the override moment).
              * Logs whenever d_fb_det was non-zero just before this write
              * but the new write makes it zero. Cap 100. */
-            if (val == 0 && s->data[0x08F8] != 0) {
-                static unsigned override_log = 0;
-                if (override_log < 100) {
-                    override_log++;
-                }
-            }
             /* Non-zero SET trace plus SET->CLEAR delta, the mirror of ZERO-WR.
              * Captures every write of a non-zero value to 0x08F8 to identify who
              * sets "FB found" and how many cycles it survives before a clear.
              * A delta below 100 insn points at an opcode bug hitting immediately;
              * a delta of thousands of insn is a legitimate timing race between
              * the DSP set and the ARM read. */
-            {
-                static uint64_t last_set_insn;
-                static uint16_t last_set_val;
-                static uint16_t last_set_pc;
-                static unsigned set_log_n = 0;
-                static unsigned delta_log_n = 0;
-                if (val != 0) {
-                    /* SET event */
-                    if (set_log_n < 500) {
-                        set_log_n++;
-                    }
-                    last_set_insn = s->insn_count;
-                    last_set_val = val;
-                    last_set_pc = s->pc;
-                } else if (s->data[0x08F8] != 0 && last_set_insn != 0) {
-                    /* CLEAR after non-zero - log delta */
-                    if (delta_log_n < 100) {
-                        delta_log_n++;
-                    }
-                }
-            }
-            fbd_log++;
+            if (val != 0) {
+                /* SET event */
+            } else ;
         }
     }
 
     /* Log DARAM writes to code target area and count total */
-    if (addr >= 0x0020 && addr < 0x0800) {
-        static int dw_total = 0;
-        dw_total++;
-    }
 
     /* Frame-IT probe: who writes the flags the wedged DSP polls (data[0x006e],
      * data[0x585f])? Separates an ISR relocation from a hardware write. No write
      * at all, or a value never matching what is expected, means the flag is never
      * set and the DSP deadlocks. */
-    if (addr == 0x006e || addr == 0x585f || addr == 0x8a44) {
-        static uint32_t fw_n = 0;
-        if (fw_n < 80) {
-            fw_n++;
-        }
-    }
 
     /* SBSLOT-WR (read-only, cap 300): who writes the SB slots
      * a_serv_demod[D_TOA] in db_r (p0 data[0x0830], p1 data[0x0844]) and a_sch[3]
      * (p0 data[0x083a], p1 data[0x084e])? Separates a scatter write from another
      * writer from never written. Logs PC, opcode, A low and value. */
-    if (addr == 0x0830 || addr == 0x0844 || addr == 0x083a || addr == 0x084e) {
-        static unsigned sbw_n = 0;
-        if (sbw_n < 300) {
-            sbw_n++;
-        }
-    }
 
     /* Who writes d_fb_mode (0x08f9) with garbage (> 1)? The detector runs but
      * d_fb_mode was measured at 0x435b instead of 0 or 1, so the window or the
      * scaling is wrong; a runaway AR2 with BK=0 would corrupt it. Names the
      * corrupter. */
-    if (addr == 0x08f9 && val > 1) {   /* garbage only (value other than 0/1) */
-        static uint32_t fm_n = 0;
-        if (fm_n < 40) {
-            fm_n++;
-        }
-    }
 
 
     s->data[addr] = val;

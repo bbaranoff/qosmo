@@ -77,9 +77,6 @@ bool c54x_irq_level_check(C54xState *s)
     s->xpc = 0;
     uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
     s->pc = (uint16_t)((iptr * 0x80) + vec * 4);
-    static unsigned lvln = 0;
-    if (lvln++ < 60)
-        ;
     return true;
 }
 
