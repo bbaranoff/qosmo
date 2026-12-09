@@ -522,12 +522,6 @@ static inline void bsp_daram_wr_bucket(uint16_t addr)
     }
     if (bsp.wr_total - bsp.wr_last_logged >= BSP_DARAM_WR_LOG_EVERY) {
         bsp.wr_last_logged = bsp.wr_total;
-        BSP_LOG("DARAM-WR-STATS low=%llu target=%llu wrap=%llu other=%llu total=%llu",
-                (unsigned long long)bsp.wr_low,
-                (unsigned long long)bsp.wr_target,
-                (unsigned long long)bsp.wr_wrap,
-                (unsigned long long)bsp.wr_other,
-                (unsigned long long)bsp.wr_total);
     }
 }
 
@@ -573,9 +567,6 @@ static void bsp_enqueue(uint8_t tn, uint32_t fn, const int16_t *iq, int n)
     } else {
         idx = oldest_idx;
         bsp.bursts_dropped_queue_full++;
-        if (bsp.bursts_dropped_queue_full == 1 || (bsp.bursts_dropped_queue_full % 10000) == 0)
-            BSP_LOG("QUEUE FULL tn=%u: %llu bursts dropped (the DSP consumes slower than the BTS sends)",
-                    tn, (unsigned long long)bsp.bursts_dropped_queue_full);
     }
     BspBurstSlot *s = &qq->slot[idx];
     memcpy(s->iq, iq, n * sizeof(int16_t));
@@ -624,10 +615,6 @@ static BspBurstSlot *bsp_take_for_fn(uint8_t tn, uint32_t current_fn)
         static uint64_t last_logged_stale;
         if (bsp.bursts_dropped_stale - last_logged_stale >= 5000) {
             last_logged_stale = bsp.bursts_dropped_stale;
-            BSP_LOG("STALE ratio: stale=%llu written=%llu (cur_fn=%u)",
-                    (unsigned long long)bsp.bursts_dropped_stale,
-                    (unsigned long long)bsp.bursts_written,
-                    current_fn);
         }
     }
     return match;
@@ -1279,7 +1266,6 @@ int calypso_bsp_trx_calage(uint32_t fn_sb, uint32_t tick)
     if (actif < 0) {
         const char *e = /*FIGE*/NULL; actif = (e && *e == '1') ? 1 : 0;
         e = /*FIGE*/NULL; if (e && *e) delta = atoi(e);
-        if (actif) BSP_LOG("TRX mode: fn/tick offset set by the sent SB (delta %d), uplink bursts played at the firmware's frame", delta);
     }
     if (!actif) return 0;
     int64_t off = ((int64_t)fn_sb + delta - (int64_t)tick) % (int64_t)BSP_FN_MAX; if (off < 0) off += BSP_FN_MAX;
@@ -1522,10 +1508,6 @@ static void bsp_dedie_etat(const char *quoi)
 void calypso_bsp_set_dedie(int tn, int genre, int ss)
 {
     if (tn <= 0 || tn > 7 || genre == 0xFF) {
-        if (g_dedie_tn > 0) {
-            BSP_LOG("dedicated channel released (TS%d): %lu bursts stored, %lu played",
-                    g_dedie_tn, g_dedie_stockes, g_dedie_joues);
-        }
         g_dedie_tn = -1;
         bsp_dedie_etat("libere");
         return;
@@ -1544,17 +1526,11 @@ void calypso_bsp_set_dedie(int tn, int genre, int ss)
     g_dedie_genre = genre;
     bsp_dedie_etat("arme");
     if (genre == BSP_DEDIE_PDCH) {
-        BSP_LOG("dedicated channel armed: PDCH TS%d (GPRS) - ALL its frames replace TS0", tn);
         return;
     }
     if (genre == BSP_DEDIE_TCH) {
-        BSP_LOG("dedicated channel armed: TCH TS%d - ALL its frames replace TS0", tn);
         return;
     }
-    BSP_LOG("dedicated channel armed: SDCCH/%d SS=%d TS%d - its bursts replace TS0 on the "
-            "channel's frames (fn%%51 = %u-%u and SACCH %u-%u), TS0 elsewhere",
-            genre ? 8 : 4, ss, tn, 4u * ((unsigned)ss & 7u), 4u * ((unsigned)ss & 7u) + 3u,
-            32u + 4u * ((unsigned)ss & 3u), 32u + 4u * ((unsigned)ss & 3u) + 3u);
 }
 
 static void bsp_dedie_stocker(uint32_t fn, const uint8_t *bits)
@@ -1642,10 +1618,7 @@ static unsigned long g_sb_relivres, g_sb_expires;
 static uint32_t g_tick_courant;        /* current tick (bsp_ts0_service), to date the redelivery */
 static int sb_fenetre_on(void)
 {
-    static int on = -1;
-    if (on < 0) {on = /*FIGE*/1;
-                  BSP_LOG("SB_FENETRE on: an SCH deposited while the DMA is not armed is kept one tick and delivered in the next one-shot SB window"); }
-    return on;
+    return /*FIGE*/1;
 }
 /* Frames the SB burst in `iq` for the one-shot window as programmed at this
  * instant (191 samples, burst at 21: TOA 23); returns the number of samples
@@ -1676,7 +1649,6 @@ static void sb_moduler(const uint8_t *bits, int16_t *dst, uint32_t fn)
         e = /*FIGE*/NULL;   dec   = (e && *e) ? atof(e) : 0.35;
         e = /*FIGE*/NULL; sigma = (e && *e) ? atof(e) : 3000.0;
         if (dec < 0 || dec >= 1.0) dec = 0.5;
-        BSP_LOG("SCH: widening %.2f, instant %.2f symbol, noise sigma %.0f (replay measurement of 2026-09-30: 82 %% of SCH decoded)", sym, dec, sigma);
     }
     gmsk_moduler(bits, 148, 30000, 0.0, dec, dst);
     if (sym != 0.0) gmsk_elargir(dst, 148, sym);
@@ -1776,8 +1748,6 @@ static int nb_retenter_on(void)
     static int on = -1;
     if (on < 0) {
         on = /*FIGE*/(calypso_getenv("MS_MAGNETITE") ? 1 : 2);
-        BSP_LOG("NB_RETENTER=%d (%s): NB keep %s", on, (/*FIGE*/0) ? "forced" : "firmware default",
-                on == 1 ? "in idle and in dedicated" : on == 2 ? "in dedicated only" : "off");
     }
     return on == 1 || (on == 2 && g_dedie_ti);
 }
@@ -2176,18 +2146,11 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
                  * whether the BTS really emits the SDCCH. */
                 int uns = 0;
                 for (int k = 0; k < 148; k++) uns += (d[k] & 1);
-                BSP_LOG("dedicated: TS%d played (fn=%u p51=%u uns=%d, %lu times)",
-                        g_dedie_tn, g_ts0[i].fn, g_ts0[i].fn % 51u, uns, g_dedie_joues);
             }
         } else if (a_nous) {
             /* The frame belongs to the channel, but no burst of that timeslot
              * arrived: the block will be incomplete and fail the Fire code. */
             g_dedie_manques++;
-            if (g_dedie_manques <= 40 || g_dedie_manques % 1000 == 0) {
-                BSP_LOG("dedicated: TS%d MISSING for fn=%u p51=%u (%lu times) - "
-                        "the block will go out incomplete",
-                        g_dedie_tn, g_ts0[i].fn, g_ts0[i].fn % 51u, g_dedie_manques);
-            }
         }
         if (a_nous) {
             bsp_dedie_etat(NULL);
@@ -2354,11 +2317,6 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
             calypso_bsp_rx_burst((uint8_t)tn, g_ts0[i].fn, iq_autre, 2 * 148);
             g_autres_joues++;
         }
-        if ((g_autres_joues % 5000) == 1) {
-            BSP_LOG("full frame: %lu non-TS0 bursts stored, %lu played "
-                    "(zero padding is now only used for the missing ones)",
-                    g_autres_stockes, g_autres_joues);
-        }
     }
 }
 /* THE BENCH CLOCK IS THE DSP'S, NOT THE WALL'S.
@@ -2450,8 +2408,7 @@ static int sb_double_on(void)
      * the SB (SB_FIN_TRAME) and reading ahead skews its alignment - measured on a lone Magnetite,
      * 150 s: BCCH locked 0 times with it, 6 and 17 times without. */
     if (on < 0) {                  on = /*FIGE*/(calypso_getenv("MS_MAGNETITE") ? 0 : 2);
-                  if (on == 1) BSP_LOG("SB_DOUBLE on: the next SCH is also delivered (form D) in the window of attempt 1");
-                  if (on == 2) BSP_LOG("SB_DOUBLE during the first synchronisation only (before the BCCH lock)"); }
+                   }
     return on == 1 || (on == 2 && !g_bcch_verrou);
 }
 /* a_sch[0..4] of R page pg: words (0x50|0x78 + 0x1E)/2 of the API RAM (calypso_api.h) */
@@ -2640,10 +2597,6 @@ static void bsp_ts0_service(uint32_t tick_fn)
             /* Dedicated channel frame skipped entirely: out of reach of
              * g_dedie_manques, which is only touched in bsp_ts0_livrer(). */
             g_dedie_perdues++;
-            if (g_dedie_perdues <= 40 || g_dedie_perdues % 200 == 0) {
-                BSP_LOG("dedicated channel (TS%d): frame fn=%u lost, no burst from the BTS (lost=%lu, played=%lu)",
-                        g_dedie_tn, (uint32_t)w, g_dedie_perdues, g_dedie_joues);
-            }
             bsp_dedie_etat(NULL);
         }
         if (manques_log++ < 10 || manques % 200 == 0) {
@@ -2671,12 +2624,7 @@ static void bsp_ts0_service(uint32_t tick_fn)
          * `perdues`, which serves as a no-effect witness.
          * CALYPSO_BSP_SILENCE=0 disables the erasure. */
         {
-            static int silence = -1;
-            if (silence < 0) {
-                silence = /*FIGE*/1;
-                BSP_LOG("erasure active: a frame without a burst deposits zero samples");
-            }
-            if (silence) {
+            {
                 static int16_t vide[2 * 256];
                 const bool one_shot = calypso_rhea_dma_one_shot();
                 int nwin  = one_shot ? calypso_rhea_dma_get_len_words() / 2 : 0;
@@ -2819,307 +2767,8 @@ static void bsp_trxd_readable(void *opaque)
      * calypso_bsp_service() stops as soon as it does not. */
     bsp.bursts_seen++;
     { static unsigned long n_hors; if (n_hors++ == 0 || n_hors % 20000 == 0)
-          BSP_LOG("STREAM: %lu non-TS0 bursts ignored (the frame is assembled by bsp_ts0_livrer)", n_hors); }
+          ; }
     return;
-
-    /* Log burst type: check if all-zero (FB) or mixed (NB/SB) */
-    {
-        int zeros = 0, ones = 0;
-        for (int i = 0; i < nbits; i++) {
-            if (bits[i] == 0) zeros++;
-            else ones++;
-        }
-        static int burst_log = 0;
-        if (burst_log < 20 || (burst_log % 10000) == 0) {
-            BSP_LOG("BURST fn=%u tn=%u zeros=%d ones=%d %s",
-                    fn, tn, zeros, ones,
-                    zeros == nbits ? "*** FB ***" :
-                    ones > 100 ? "DUMMY/NB" : "SB/OTHER");
-        }
-        burst_log++;
-    }
-
-    /* FN-alignment instrumentation: measure burst arrival FN vs QEMU
-     * virtual FN. A persistent negative delta means BTS is lagging
-     * (bursts arrive for FNs that have already passed); a positive
-     * delta is normal lookahead. */
-    {
-        uint32_t cur_fn = calypso_trx_get_fn();
-        int32_t  delta  = bsp_fn_delta(fn, cur_fn);
-
-        static int rx_log = 0;
-        if (rx_log < 100 || (rx_log % 1000) == 0) {
-            BSP_LOG("RX tn=%u fn=%u cur_fn=%u delta=%d",
-                    tn, fn, cur_fn, delta);
-        }
-        rx_log++;
-
-        /* Rolling summary over last 500 samples: min/max/mean */
-        static int32_t  hist[500];
-        static unsigned hist_pos = 0;
-        static unsigned hist_seen = 0;
-        hist[hist_pos] = delta;
-        hist_pos = (hist_pos + 1) % 500;
-        hist_seen++;
-        if ((hist_seen % 500) == 0) {
-            unsigned nh = hist_seen < 500 ? hist_seen : 500;
-            int32_t mn = INT32_MAX, mx = INT32_MIN;
-            int64_t sum = 0;
-            for (unsigned i = 0; i < nh; i++) {
-                int32_t d = hist[i];
-                if (d < mn) mn = d;
-                if (d > mx) mx = d;
-                sum += d;
-            }
-            BSP_LOG("RX delta stats (last %u): min=%d max=%d mean=%lld",
-                    nh, mn, mx, (long long)(sum / (int64_t)nh));
-        }
-    }
-
-    /* GMSK modulation: convert TRXDv0 hard bits to I/Q samples.
-     * GMSK with h=0.5: each bit adds ±π/2 to the phase.
-     * NRZ encoding: bit 0 → phase += π/2, bit 1 → phase -= π/2.
-     *
-     * The Calypso IOTA chip delivers complex I/Q pairs to the BSP.
-     * Phase increments are exactly ±π/2, so I=cos(φ) and Q=sin(φ)
-     * cycle through {±1, 0}. We produce interleaved I,Q pairs.
-     *
-     * For FB (all-zero bits): phase advances π/2 per bit → pure tone.
-     * I/Q sequence: (1,0),(0,1),(-1,0),(0,-1),(1,0),...
-     *
-     * IQ PASSTHROUGH: when the UDP payload is >= 296 bytes and
-     * CALYPSO_BSP_IQ_PASSTHROUGH is on, buf[8..] is read as LE int16 I/Q pairs
-     * (the format calypso-ipc-device sends: scipy GMSK at BT=0.3, more
-     * realistic than our hard +/-pi/2 modulation). Otherwise the internal
-     * modulator runs (148 hard bits -> 296 int16). */
-    int16_t iq[BSP_IQ_MAX_I16];  /* see BSP_IQ_MAX_I16 */
-    int iq_count = 0;
-
-    static int iq_pt_mode = -1;
-    if (iq_pt_mode < 0) {
-        /* Passthrough is the DEFAULT: cos/sin synthesis yields an incoherent
-         * tone. Opt out explicitly with CALYPSO_BSP_IQ_PASSTHROUGH=0. */
-        iq_pt_mode = /*FIGE*/1;
-        BSP_LOG("IQ_PASSTHROUGH=%d (default ON; synthesis=opt-out =0)", iq_pt_mode);
-    }
-    int iq_bytes = (int)n - 8;  /* payload bytes after 8-byte hdr */
-    /* The bridge sends 2 int16 per bit (I,Q interleaved) = 4 bytes/bit, so
-     * 146-148 bits is 584-592 payload bytes. Auto-detect: >= 4*146 bytes means
-     * I/Q mode, otherwise soft bits at 1 byte per bit. */
-    int iq_min_bits = 146;
-    if (iq_pt_mode && iq_bytes >= 4 * iq_min_bits) {
-        /* The device sends 592 I/Q at 4 SPS (OSR=4) while the DSP correlator
-         * wants 148 samples at 1 SPS (FCCH = +pi/2 per sample). Decimate by
-         * CALYPSO_BSP_IQ_DECIM (default 4): the +0.393 rad/sample tone at 4 SPS
-         * becomes +0.393*decim = +pi/2. decim=1 keeps the first 148 samples at
-         * 4 SPS = 37 symbols, which never correlates. */
-        static int decim = -1;
-        if (decim < 0) {
-            decim = /*FIGE*/4;
-            if (decim < 1) decim = 1;
-            BSP_LOG("IQ_DECIM=%d (STEP3 decimation ->1SPS)", decim);
-        }
-        const int16_t *isrc = (const int16_t *)(buf + 8);
-        int total_cplx = iq_bytes / 4;   /* up to 592 (buf[4096]) */
-        iq_count = 0;
-        for (int k = 0; k * decim < total_cplx && iq_count <= BSP_IQ_MAX_I16 - 2; k++) {
-            iq[iq_count++] = isrc[2 * (k * decim)];      /* I */
-            iq[iq_count++] = isrc[2 * (k * decim) + 1];  /* Q */
-        }
-        nbits = iq_count / 2;
-
-        /* WINDOW WIDENING (passthrough branch). Same reason as the synthesis
-         * branch: the DSP consumes 150 samples for an NB and 190 for an SB,
-         * and we delivered 148. The UDP payload is 592 complex at 4 SPS =
-         * exactly 148 symbols, so the missing 42 symbol periods are not in it
-         * either.
-         *
-         * Rather than arbitrary guard bits, EXTRAPOLATE the phase rotation
-         * measured on the last two real samples and continue it. For an FCCH
-         * (pure tone) this is exact; for a normal burst it is a phase-coherent
-         * extrapolation, which avoids punching a hole right inside the SB
-         * correlation window (50 bits from r39).
-         *
-         * ⚠️ THESE SAMPLES ARE SYNTHETIC. A detection that appears ONLY
-         *    thanks to them is suspect and must be reported as such.
-         * Default 148 leaves behaviour unchanged. */
-        {
-            static int win = -1;
-            if (win < 0) {
-                win = /*FIGE*/148;
-                if (win > BSP_IQ_MAX_I16 / 2) win = BSP_IQ_MAX_I16 / 2;
-                if (win != 148)
-                    BSP_LOG("RX_WINDOW=%d samples (passthrough) — "
-                            "extended by phase extrapolation, SYNTHETIC",
-                            win);
-            }
-            if (win > nbits && iq_count >= 4) {
-                double i1 = iq[iq_count - 2], q1 = iq[iq_count - 1];
-                double i0 = iq[iq_count - 4], q0 = iq[iq_count - 3];
-                double n0 = i0 * i0 + q0 * q0;
-                double pr = 1.0, pi_ = 0.0;      /* rotation per sample */
-                if (n0 > 0.0) {
-                    pr  = (i1 * i0 + q1 * q0) / n0;
-                    pi_ = (q1 * i0 - i1 * q0) / n0;
-                }
-                double cr = i1, ci = q1;
-                while (nbits < win && iq_count + 1 < BSP_IQ_MAX_I16) {
-                    double nr = cr * pr - ci * pi_;
-                    double ni = cr * pi_ + ci * pr;
-                    cr = nr; ci = ni;
-                    if (cr >  32767.0) cr =  32767.0;
-                    if (cr < -32768.0) cr = -32768.0;
-                    if (ci >  32767.0) ci =  32767.0;
-                    if (ci < -32768.0) ci = -32768.0;
-                    iq[iq_count++] = (int16_t)cr;
-                    iq[iq_count++] = (int16_t)ci;
-                    nbits++;
-                }
-            }
-        }
-
-        /* AFC rotation (TWL3025 VCXO offset) is NOT applied here: it runs at
-         * delivery time, where the DAC value is current instead of stale by
-         * the lookahead depth. The AFC loop closes as firmware delta -> DSP
-         * TSP -> TWL3025 DAC -> rotated samples -> DSP correlator. */
-        /* calypso_twl3025_apply_phase(iq, copy_count / 2, fn, tn); */
-        static int pt_log = 0;
-        if (pt_log < 10 || (pt_log % 5000) == 0) {
-            BSP_LOG("IQ passthrough #%d fn=%u tn=%u bytes=%d nbits=%d "
-                    "iq[0..3]=%d,%d,%d,%d",
-                    pt_log, fn, tn, iq_bytes, nbits,
-                    iq[0], iq[1], iq[2], iq[3]);
-        }
-        pt_log++;
-    } else {
-        /* Q15 full-scale amplitude: real BSP/IOTA delivers near-full-range Q15
-         * samples. ±0x7FFE keeps one bit of headroom below INT16_MIN. */
-        /* [2026-09-20] GMSK (BT = 0.3, one sample per symbol at the symbol
-         * centre), the same modulator as the synthetic cell of c54x_exe. The
-         * hard +-90-degree MSK used before (I/Q on the phase points, full scale)
-         * let the ROM find the FCCH tone but not decode the SCH: replayed on the
-         * c54x_exe bench with that modulation, 1 CRC OK on 81 SB attempts
-         * against 27 on 76 with GMSK, and the FB frequency estimate wandered to
-         * +1050 Hz. Amplitude 30000 as the synthetic cell. */
-        /* the SCH goes through sb_moduler() (instant, widening, noise tuned in
-         * replay); FCCH as is; NB widened (CALYPSO_BSP_NB_SYM). */
-        int est_sb = 0;
-        if (nbits == 148) {
-            static const uint8_t train_sb[64] = { 1,0,1,1,1,0,0,1,0,1,1,0,0,0,1,0,0,0,0,0,0,1,0,0,0,0,0,0,1,1,1,1, 0,0,1,0,1,1,0,1,0,1,0,0,0,1,0,1,0,1,1,1,0,1,1,0,0,0,0,1,1,0,1,1, };
-            est_sb = 1;
-            for (int k = 0; k < 64 && est_sb; k++) if ((bits[42 + k] & 1) != train_sb[k]) est_sb = 0;
-        }
-        /* realistic air also on this direct path (without CALYPSO_BSP_STREAM: banc-rssi) */
-        int amp_dir = 30000, bruit_dir = 0;
-        if (air_niveaux_on() && nbits == 148) {
-            const uint8_t *b2 = air_choisir(g_tick_courant, 5000, fn, tn, bits, &amp_dir);
-            if (!b2) bruit_dir = 1;
-            else if (b2 != bits) { bits = b2; est_sb = 0; }
-        }
-        if (bruit_dir) air_bruit(iq + iq_count, nbits);
-        else if (est_sb) {
-            /* the SCH at the same level as the rest of the cell: at 30000 among bursts at 3000, it
-             * would saturate after the gain setting on the FB (FB1 -71 dBm then "Sync error") */
-            sb_moduler(bits, iq + iq_count, fn);
-            air_echelle(iq + iq_count, nbits, amp_dir);
-        }
-        else {
-            gmsk_moduler(bits, nbits, amp_dir, 0.0, 0.5, iq + iq_count);
-            if (nbits == 148) {
-                int zeros = 1;
-                for (int k = 0; k < 148 && zeros; k++) if (bits[k]) zeros = 0;
-                if (!zeros) gmsk_elargir(iq + iq_count, nbits, /*FIGE*/0.3);
-            }
-        }
-        iq_count += 2 * nbits;
-
-        /* WINDOW WIDENING — CALYPSO_BSP_RX_WINDOW.
-         *
-         * We delivered exactly `nbits` samples, i.e. 148 = a GSM burst in BITS
-         * (3+57+1+26+1+57+3), with no margin. What the DSP consumes (Osmocom
-         * wiki HardwareCalypsoDSP, task by task):
-         *   RX NB : 150 samples, 10-bit TSC window from r68, correlation over
-         *           16 bits (TSC[10..25])
-         *   SB    : 190 samples, 50-bit window from r39, correlation over the
-         *           full 64 bits
-         *
-         * The capture does start AT THE BEGINNING of the burst: in an SB the
-         * 64-bit training sequence occupies bits 42..105 (3 tail + 39 data +
-         * 64 TSC) and the DSP searches 50 bits from r39 -> 39..89, which
-         * contains 42. The missing samples are therefore AFTER the burst: the
-         * guard period (8.25 bits) then the start of the neighbouring slot.
-         * Hardware agrees: the TRF6151 analog window measures 914.6 us against
-         * 577 us of useful burst, about 1.58x.
-         *
-         * ⚠️ ASSUMPTION, and the limit of this fix: we do NOT have the
-         *    neighbouring slot signal — the source supplies one burst only. So
-         *    we extend the modulator with GUARD bits (bit=1, like the firmware
-         *    TX padding), which gives a defined, phase-continuous fill instead
-         *    of zeros that would punch a hole right in the middle of the SB
-         *    correlation window.
-         *    => A detection that appears ONLY thanks to those samples is
-         *    suspect: they are synthetic. Report it as such.
-         *
-         * Default 148 leaves behaviour unchanged. Use 190 to test SB.
-         */
-        {
-            static int win = -1;
-            if (win < 0) {
-                win = /*FIGE*/148;
-                if (win < nbits) win = nbits;               /* never truncate */
-                if (win > BSP_IQ_MAX_I16 / 2) win = BSP_IQ_MAX_I16 / 2;
-            }
-            for (int g = nbits; g < win && iq_count + 1 < BSP_IQ_MAX_I16; g++) {
-                iq[iq_count++] = 0;                 /* guard: silence */
-                iq[iq_count++] = 0;
-            }
-        }
-    }
-
-    /* Hand the burst straight to the DSP: the samples land in DARAM now, as
-     * the RIF delivers them on silicon. There is no FN rendez-vous to keep —
-     * the burst carries its own frame number for the SCH, and the correlator
-     * only ever sees the window it is given. */
-    /* [2026-09-21] Frame the TS0 burst like the synthetic cell when the ARM
-     * has armed a task window (one-shot RIF DMA of 151 samples for a normal
-     * burst, 191 for the SB; tpu_window.c): 3 (NB) or 21 (SB) silent samples
-     * ahead, the window length in all. Measured on the real chain before: the
-     * bare 148-sample burst put the ROM's NB TOA at 2 instead of 5, the
-     * equaliser's pre-cursor tap fell outside its 3-tap window and every BCCH
-     * block failed the Fire code; the SB read TOA 3 instead of 23. */
-    if (tn == 0 && calypso_rhea_dma_one_shot()) {
-        int nwin = calypso_rhea_dma_get_len_words() / 2;
-        /* THE BIAS OF THE TOA LOOP IS APPLIED HERE.
-         * calypso_bsp_toa_feedback() (below) measures the gap between the TOA
-         * seen by the ROM and the target 23, and integrates it into
-         * g_toa_bias. ONLY the SB window (nwin >= 190) is corrected. The
-         * normal burst keeps its margin of 3, which gives it the expected and
-         * measured TOA 5, and must not be touched. */
-        int marge = nwin >= 190 ? 21 : nwin >= 150 ? 3 : 0;
-        { static unsigned n; if (n++ < 40 || (n % 500) == 0)
-            ; }
-        if (nwin >= 190) {
-            marge += g_toa_bias;
-            if (marge < 0)  marge = 0;
-            if (marge > 96) marge = 96;   /* la fenetre SB fait ~191 echantillons */
-        }
-        if (marge > 0 && iq_count >= 2 * 148) {
-            static int16_t cadre[2 * 256];
-            int total = nwin > marge + 148 ? nwin : marge + 148;
-            if (total > 256) total = 256;
-            int n = iq_count < 2 * 148 ? iq_count : 2 * 148;   /* the burst alone, guard dropped */
-            memset(cadre, 0, sizeof cadre);
-            memcpy(cadre + 2 * marge, iq, (size_t)n * sizeof(int16_t));
-            { static unsigned nl; if (nl++ < 24 || nl % 5000 == 0) ; }
-            calypso_bsp_rx_burst(tn, fn, cadre, 2 * total);
-            return;
-        }
-    }
-    calypso_bsp_rx_burst(tn, fn, iq, iq_count);
-
-    /* Delivery is handled exclusively by calypso_bsp_deliver_buffered()
-     * called from the TDMA tick. No immediate delivery — it would
-     * double-consume BDLENA pulses and race with the buffered path. */
 }
 
 /* ---- Init ---- */
@@ -3245,7 +2894,7 @@ static void bsp_livrer_trame(uint32_t fn)
             BspBurstSlot *s2 = &bsp.q[tn].slot[i];
             if (s2->valid && bsp_fn_delta(s2->fn, fn) < 0) { s2->valid = false; bsp.bursts_dropped_stale++; }
         }
-    { static unsigned nl; if (nl++ < 3) BSP_LOG("STREAM frame fn=%u delivered (%s)", fn, one_shot ? "SB window, TS0 + margins" : "8 TS, 1250 symbols"); }
+    { static unsigned nl; if (nl++ < 3) ; }
 }
 
 /* WAIT FOR THE LATE FRAME RATHER THAN HOLE IT.
@@ -3290,19 +2939,11 @@ int calypso_bsp_service(uint32_t current_fn)
      * stalling the output. Decouples the absolute FN (BTS) from the tick FN
      * (QEMU): only the ORDER matters, and the SCH carries the real FN for
      * synchronisation. */
-    static int stream = -1;
-    if (stream < 0) {stream = /*FIGE*/1;
-                      BSP_LOG("STREAM on: 1 TS0 burst/frame in FN order (clock coherence)"); }
-    if (stream) {
-        /* [2026-09-21] FN-keyed TS0 store (bsp_ts0_service): arrival order
-         * until an SB fixes the ARM/tick offset, then the burst of the ARM's
-         * frame at every tick. */
-        bsp_attendre_trame(current_fn);
-        bsp_ts0_service(current_fn);
-        return n;
-    }
-    /* 2) otherwise: deliver this frame's bursts (DARAM + interrupt). */
-    calypso_bsp_deliver_buffered(current_fn);
+    /* [2026-09-21] FN-keyed TS0 store (bsp_ts0_service): arrival order
+     * until an SB fixes the ARM/tick offset, then the burst of the ARM's
+     * frame at every tick. */
+    bsp_attendre_trame(current_fn);
+    bsp_ts0_service(current_fn);
     return n;
 }
 
@@ -3361,13 +3002,7 @@ static void bsp_replay_cb(void *opaque)
     if (replay_idx < replay_count) {
         ReplayBurst *r = &replay_bursts[replay_idx++];
         bsp_enqueue(r->tn, r->fn, r->iq, r->n);
-        if (replay_idx <= 5 || (replay_idx % 1000) == 0) {
-            BSP_LOG("REPLAY inject #%zu fn=%u tn=%u n=%u",
-                    replay_idx, r->fn, (unsigned)r->tn, (unsigned)r->n);
-        }
     } else if (replay_idx == replay_count && replay_count > 0) {
-        BSP_LOG("REPLAY exhausted after %zu bursts (idle from now)",
-                replay_count);
         replay_idx++;  /* prevent log spam */
     }
     timer_mod(replay_timer,
@@ -3419,7 +3054,6 @@ static size_t bsp_replay_load(const char *path)
         uint8_t hdr[12];
         if (fread(hdr, 1, 12, f) != 12) break;
         if (memcmp(hdr, "IQ16", 4) != 0) {
-            BSP_LOG("REPLAY bad magic at burst %zu, stop", loaded);
             break;
         }
         uint32_t fn = (uint32_t)hdr[4]
@@ -3429,7 +3063,6 @@ static size_t bsp_replay_load(const char *path)
         uint8_t  tn = hdr[8];
         uint16_t n  = (uint16_t)hdr[9] | ((uint16_t)hdr[10] << 8);
         if (n == 0 || n > BSP_IQ_MAX_I16) {
-            BSP_LOG("REPLAY out-of-range n=%u at burst %zu, stop", n, loaded);
             break;
         }
         if (loaded >= cap) {
@@ -3437,7 +3070,6 @@ static size_t bsp_replay_load(const char *path)
             ReplayBurst *grown = realloc(replay_bursts,
                                          cap * sizeof(ReplayBurst));
             if (!grown) {
-                BSP_LOG("REPLAY OOM at %zu bursts, stop", loaded);
                 break;
             }
             replay_bursts = grown;
@@ -3447,7 +3079,6 @@ static size_t bsp_replay_load(const char *path)
         r->tn = tn;
         r->n  = n;
         if (fread(r->iq, sizeof(int16_t), n, f) != (size_t)n) {
-            BSP_LOG("REPLAY truncated at burst %zu, stop", loaded);
             break;
         }
         loaded++;
@@ -3480,18 +3111,12 @@ void calypso_bsp_init(C54xState *dsp)
      * Removal criterion: DARAM target identified and a_pm / a_sync_demod
      * published nonzero by the DSP. */
     bsp.bypass_bdlena = (uint8_t)parse_uint_env("CALYPSO_BSP_BYPASS_BDLENA", 0);
-    if (bsp.bypass_bdlena) {
-        BSP_LOG("HACK: CALYPSO_BSP_BYPASS_BDLENA=1 — IOTA BDLENA gate DISABLED");
-    }
     /* Canary injection (debug): with CALYPSO_BSP_INJECT_CANARY=1 the BSP
      * overwrites every sample with the 0xCAFE marker before the DARAM write.
      * Combined with the data_read_locked canary watch in calypso_c54x.c, this
      * pinpoints WHERE the DSP reads the BSP buffer at runtime. Disable in
      * normal runs. */
     bsp.inject_canary = (uint8_t)parse_uint_env("CALYPSO_BSP_INJECT_CANARY", 0);
-    if (bsp.inject_canary) {
-        BSP_LOG("HACK: CALYPSO_BSP_INJECT_CANARY=1 — samples overwritten with 0xCAFE for buffer discovery");
-    }
     bsp.bursts_dropped_queue_full = 0;
     bsp.bursts_dropped_stale = 0;
     memset(bsp.q, 0, sizeof(bsp.q));
@@ -3546,8 +3171,6 @@ void calypso_bsp_init(C54xState *dsp)
             .sin_port = htons(bsp_port),
         };
         if (inet_aton(bind_addr, &sa.sin_addr) == 0) {
-            BSP_LOG("CALYPSO_BSP_BIND_ADDR=%s invalid, falling back to 0.0.0.0",
-                    bind_addr);
             sa.sin_addr.s_addr = htonl(INADDR_ANY);
             bind_addr = "0.0.0.0";
         }
@@ -3555,7 +3178,6 @@ void calypso_bsp_init(C54xState *dsp)
             fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
             qemu_set_fd_handler(fd, bsp_trxd_readable, NULL, NULL);
             bsp.trxd_fd = fd;
-            BSP_LOG("TRXD UDP listening on %s:%d", bind_addr, bsp_port);
         } else {
             BSP_LOG("TRXD bind %s:%d failed: %s",
                     bind_addr, bsp_port, strerror(errno));
@@ -3575,13 +3197,7 @@ void calypso_bsp_init(C54xState *dsp)
     bsp.drain_timer = timer_new_ns(QEMU_CLOCK_REALTIME, bsp_drain_cb, NULL);
     timer_mod(bsp.drain_timer,
               qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + BSP_DRAIN_PERIOD_NS);
-    BSP_LOG("BSP drain timer armed: %dms REALTIME wall-paced, monotonic",
-            BSP_DRAIN_PERIOD_MS);
 
-    BSP_LOG("init dsp=%p daram_addr=0x%04x len=%u%s%s",
-            (void *)dsp, bsp.daram_addr, bsp.daram_len,
-            bsp.daram_addr ? "" : "  (DISCOVERY mode — no DMA)",
-            "");
 }
 
 /* ---- DL burst → DSP DARAM ---- */
@@ -3663,7 +3279,6 @@ static void bsp_iq_exporter(const int16_t *iq, int n_int16)
             if (stat(p, &st) == 0 && S_ISFIFO(st.st_mode)) {
                 fd = open(p, O_RDWR | O_NONBLOCK | O_CLOEXEC);
             }
-            BSP_LOG("IQ-EXPORT -> %s (%s)", p, fd >= 0 ? "ok" : "impossible");
         }
     }
     if (fd < 0 || !iq || n_int16 < 2) {
@@ -3709,8 +3324,6 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
     }
 
     if (!bsp.dsp) {
-        if (bsp.bursts_seen <= 3)
-            BSP_LOG("rx_burst: no DSP attached, dropping fn=%u tn=%u", fn, tn);
         return;
     }
     if (n_int16 <= 0 || iq == NULL) return;
@@ -3757,7 +3370,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
             uint16_t aad = calypso_rhea_dma_get_daram();
             if (aad && aad != bsp.daram_addr) {
                 static uint16_t prev; static unsigned nl;
-                if (aad != prev && nl < 8) { BSP_LOG("AAD_FOLLOW: burst deposited at 0x%04x (was 0x%04x)", aad, bsp.daram_addr); prev = aad; nl++; }
+                if (aad != prev && nl < 8) {  prev = aad; nl++; }
                 bsp.daram_addr = aad;
             }
             /* AND THE LENGTH. bsp.daram_len was hardcoded to 296, which
@@ -3772,8 +3385,6 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
                 if (lw && lw != bsp.daram_len && lw <= 2048) {
                     static uint16_t prevl; static unsigned nll;
                     if (lw != prevl && nll < 8) {
-                        BSP_LOG("LEN_FOLLOW: window of %u words (was %u) — "
-                                "296 truncated the SB, which needs 380", lw, bsp.daram_len);
                         prevl = lw; nll++;
                     }
                     bsp.daram_len = lw;
@@ -3818,9 +3429,6 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
                 if (cible != bsp.daram_addr) {
                     static unsigned nl;
                     if (nl < 8) {
-                        BSP_LOG("PAGE_FOLLOW: w_page=%d -> deposit at 0x%04x "
-                                "(AAD said 0x%04x, base 0x%04x, step %+ld)",
-                                (int)(pg & 1), cible, bsp.daram_addr, base0, stride);
                         nl++;
                     }
                     bsp.daram_addr = cible;
@@ -3830,10 +3438,6 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
     }
 
     if (bsp.daram_addr == 0) {
-        if (bsp.bursts_seen <= 5) {
-            BSP_LOG("rx_burst fn=%u tn=%u n=%d (target unset)",
-                    fn, tn, n_int16);
-        }
         return;
     }
 
@@ -3994,7 +3598,6 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
      * fix: 0/296 words identical to the injected burst right after rx_burst, on
      * every SCH frame. The only real bound is the buffer itself. The serial-port
      * path above was already fixed this way; the DARAM write was not. */
-    int n = n_int16 < BSP_IQ_MAX_I16 ? n_int16 : BSP_IQ_MAX_I16;
 
     /* Load samples into the BSP serial port buffer (PORTR PA=0x0034). The DSP
      * reads one sample per PORTR instruction from this buffer. Deliver the
@@ -4064,28 +3667,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
 
     /* Log DARAM content after write for FB bursts (inside lock so values
      * read are consistent with what we just wrote). */
-    if (bsp.bursts_written <= 3) {
-        BSP_LOG("DARAM after write [0x%04x]: %d %d %d %d %d %d %d %d",
-                bsp.daram_addr,
-                n>0?(int16_t)bsp.dsp->data[bsp.daram_addr]:0,
-                n>1?(int16_t)bsp.dsp->data[bsp.daram_addr+1]:0,
-                n>2?(int16_t)bsp.dsp->data[bsp.daram_addr+2]:0,
-                n>3?(int16_t)bsp.dsp->data[bsp.daram_addr+3]:0,
-                n>4?(int16_t)bsp.dsp->data[bsp.daram_addr+4]:0,
-                n>5?(int16_t)bsp.dsp->data[bsp.daram_addr+5]:0,
-                n>6?(int16_t)bsp.dsp->data[bsp.daram_addr+6]:0,
-                n>7?(int16_t)bsp.dsp->data[bsp.daram_addr+7]:0);
-    }
     calypso_pcb_daram_lock_release();
-    if (bsp.bursts_written <= 5 || (bsp.bursts_written % 1000) == 0) {
-        BSP_LOG("DMA fn=%u tn=%u n=%d → DARAM[0x%04x..0x%04x] total=%llu "
-                "iq[0..3]=%d,%d,%d,%d",
-                fn, tn, n, bsp.daram_addr,
-                (unsigned)(bsp.daram_addr + n - 1),
-                (unsigned long long)bsp.bursts_written,
-                n>0 ? iq[0] : 0, n>1 ? iq[1] : 0,
-                n>2 ? iq[2] : 0, n>3 ? iq[3] : 0);
-    }
 
     /* Fire BRINT0. On silicon the firmware opens the RX window through a TPU
      * scenario -> TSP write -> IOTA BDLENA, and BRINT0 fires once per window;
@@ -4190,16 +3772,7 @@ void calypso_bsp_deliver_buffered(uint32_t current_fn)
                 if (nmax < 64) cat = "SILENT";
                 else if (same_sign >= 8) cat = "TONAL_FB";
                 else cat = "MODULATED";
-                BSP_LOG("BURST-IN fn=%u tn=%u %s nmax=%d cross0=%d same=%d/10 "
-                        "signs=%d,%d,%d,%d,%d,%d,%d,%d",
-                        (unsigned)sl->fn, (unsigned)tn, cat,
-                        nmax, cross0, same_sign,
-                        cross_logged[0], cross_logged[1], cross_logged[2],
-                        cross_logged[3], cross_logged[4], cross_logged[5],
-                        cross_logged[6], cross_logged[7]);
                 db_log++;
-                if (db_log == LIMIT)
-                    BSP_LOG("BURST-IN log capped at %u", LIMIT);
             }
         }
 
@@ -4283,15 +3856,6 @@ void calypso_bsp_deliver_buffered(uint32_t current_fn)
             static int   rx_dump_init = 0;
             if (!rx_dump_init) {
                 rx_dump_init = 1;
-                const char *p = /*FIGE*/NULL;
-                if (p && *p) {
-                    rx_dump_f = fopen(p, "ab");
-                    BSP_LOG("BSP_DUMP_RX_FILE='%s' fopen=%s",
-                            p, rx_dump_f ? "ok" : strerror(errno));
-                } else {
-                    BSP_LOG("BSP_DUMP_RX_FILE not set (p=%p p[0]=%c)",
-                            (void *)p, p ? p[0] : '?');
-                }
             }
             if (rx_dump_f) {
                 uint8_t hdr[12] = {
@@ -4308,26 +3872,11 @@ void calypso_bsp_deliver_buffered(uint32_t current_fn)
         }
 
         if (bsp.bursts_written <= 10 || (bsp.bursts_written % 1000) == 0) {
-            BSP_LOG("DMA tn=%u fn=%u n=%d total=%llu stale=%llu qfull=%llu",
-                    tn, sl->fn, n,
-                    (unsigned long long)bsp.bursts_written,
-                    (unsigned long long)bsp.bursts_dropped_stale,
-                    (unsigned long long)bsp.bursts_dropped_queue_full);
 
             /* Dump first 8 words written so we can verify the I/Q
              * constellation actually landed in the DSP data memory at
              * daram_addr — independent of any ARM-side mapping. */
             calypso_pcb_daram_lock_acquire();
-            BSP_LOG("DMA @0x%04x: %04x %04x %04x %04x %04x %04x %04x %04x",
-                    bsp.daram_addr,
-                    bsp.dsp->data[bsp.daram_addr + 0],
-                    bsp.dsp->data[bsp.daram_addr + 1],
-                    bsp.dsp->data[bsp.daram_addr + 2],
-                    bsp.dsp->data[bsp.daram_addr + 3],
-                    bsp.dsp->data[bsp.daram_addr + 4],
-                    bsp.dsp->data[bsp.daram_addr + 5],
-                    bsp.dsp->data[bsp.daram_addr + 6],
-                    bsp.dsp->data[bsp.daram_addr + 7]);
             calypso_pcb_daram_lock_release();
         }
 
@@ -4375,19 +3924,6 @@ void calypso_bsp_send_ul(uint8_t tn, uint32_t fn, const uint8_t bits[148])
     {
         static unsigned ul_log_count = 0;
         if (ul_log_count++ < 200 || (ul_log_count % 1000) == 0) {
-            BSP_LOG("UL #%u TN=%u fn=%u rssi=-60 toa=0 len=%zu "
-                    "hdr=%02x%02x%02x%02x%02x%02x%02x%02x "
-                    "bits[0:16]=[%+d %+d %+d %+d %+d %+d %+d %+d "
-                    "%+d %+d %+d %+d %+d %+d %+d %+d]",
-                    ul_log_count, tn, fn, sizeof(pkt),
-                    pkt[0], pkt[1], pkt[2], pkt[3],
-                    pkt[4], pkt[5], pkt[6], pkt[7],
-                    (int8_t)pkt[8], (int8_t)pkt[9], (int8_t)pkt[10],
-                    (int8_t)pkt[11], (int8_t)pkt[12], (int8_t)pkt[13],
-                    (int8_t)pkt[14], (int8_t)pkt[15],
-                    (int8_t)pkt[16], (int8_t)pkt[17], (int8_t)pkt[18],
-                    (int8_t)pkt[19], (int8_t)pkt[20], (int8_t)pkt[21],
-                    (int8_t)pkt[22], (int8_t)pkt[23]);
         }
     }
 
@@ -4437,7 +3973,6 @@ static uint32_t d_rach_word_offset(void)
     static bool     done = false;
     if (done) return cached;
     cached = D_RACH_DEFAULT_OFFSET;
-    BSP_LOG("d_rach offset: 0x%04x (default macro — pinned 2026-05-07)", cached);
     done = true;
     return cached;
 }
@@ -4463,7 +3998,6 @@ static int rach_force_bsic(void)
     if (cached != -2) return cached;
     /* Same empty-string-as-unset handling as d_rach_word_offset(). */
     cached = -1;
-    BSP_LOG("CALYPSO_RACH_FORCE_BSIC unset → BSIC read from d_rach");
     return cached;
 }
 
@@ -4482,9 +4016,6 @@ bool calypso_bsp_tx_rach_burst(uint32_t fn, uint8_t bits[148])
          * (cap log to first 5 to keep it visible if there's a real issue). */
         static unsigned zero_log = 0;
         if (zero_log++ < 5) {
-            BSP_LOG("RACH: d_rach@0x%04x is zero — skipping #%u "
-                    "(normal pre-LU, mobile not yet in RR_EST_REQ)",
-                    off, zero_log);
         }
         return false;
     }
@@ -4505,14 +4036,11 @@ bool calypso_bsp_tx_rach_burst(uint32_t fn, uint8_t bits[148])
      * into burst[]. is_11bit=false → use 8-bit RACH (legacy GSM). */
     int rc = gsm0503_rach_ext_encode(bits, ra, uic_or_bsic, false);
     if (rc < 0) {
-        BSP_LOG("RACH encode failed rc=%d ra=0x%02x bsic=0x%02x", rc, ra, uic_or_bsic);
         return false;
     }
 
     static int rach_log = 0;
     if (++rach_log <= 20) {
-        BSP_LOG("RACH encode #%d fn=%u ra=0x%02x bsic=0x%02x d_rach=0x%04x",
-                rach_log, fn, ra, uic_or_bsic, d_rach);
     }
     return true;
 }
@@ -4528,12 +4056,11 @@ bool calypso_bsp_send_rach_ra(uint8_t ra, uint8_t bsic, uint32_t fn, uint8_t tn)
     uint8_t bits[148] = {0};
     int rc = gsm0503_rach_ext_encode(bits, ra, bsic, false);
     if (rc < 0) {
-        BSP_LOG("RACH-RA encode fail rc=%d ra=0x%02x bsic=0x%02x", rc, ra, bsic);
         return false;
     }
     static int lg = 0;
     if (++lg <= 20)
-        BSP_LOG("RACH-RA encode #%d fn=%u ra=0x%02x bsic=0x%02x (hook d_rach)", lg, fn, ra, bsic);
+        ;
     calypso_bsp_send_ul(tn, fn, bits);   /* -> 127.0.0.1:5702 -> bridge g_bsp_fd */
     return true;
 }

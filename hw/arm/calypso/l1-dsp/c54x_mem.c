@@ -140,8 +140,6 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
             /* Log ALL API reads during interrupt handler (first 100) */
             static int api_rd_log = 0;
             if (api_rd_log < 100 && s->insn_count > 66000) {
-                C54_LOG("API RD [0x%04x] = 0x%04x PC=0x%04x insn=%u",
-                        addr, val, s->pc, s->insn_count);
                 api_rd_log++;
             }
             return val;
@@ -152,7 +150,6 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
     if (s->pc >= 0xFFC0 && s->insn_count > 66090) {
         static int handler_rd_log = 0;
         if (handler_rd_log < 30) {
-            C54_LOG("H_RD [0x%04x]=0x%04x PC=0x%04x", addr, s->data[addr], s->pc);
             handler_rd_log++;
         }
     }
@@ -1002,17 +999,14 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                 }
                 static unsigned pmst_wr_attempts = 0;
                 if (pmst_wr_attempts++ < 100)
-                    C54_LOG("PMST WR attempt #%u: val=0x%04x cur=0x%04x PC=0x%04x insn=%u",
-                            pmst_wr_attempts, val, s->pmst, s->pc, s->insn_count);
+                    ;
             }
             if (val != s->pmst) {
-                uint16_t old_iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
                 uint16_t new_iptr = (val >> PMST_IPTR_SHIFT) & 0x1FF;
                 {
                     static unsigned pmst_log = 0;
                     if (pmst_log++ < 100)
-                        C54_LOG("PMST change 0x%04x → 0x%04x (IPTR=0x%03x→0x%03x OVLY=%d) PC=0x%04x SP=0x%04x insn=%u #%u/100",
-                                s->pmst, val, old_iptr, new_iptr, !!(val & PMST_OVLY), s->pc, s->sp, s->insn_count, pmst_log);
+                        ;
                 }
 
                 static uint16_t last_dumped_iptr = 0xFFFF;
@@ -1028,8 +1022,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                     uint32_t base = (uint32_t)new_iptr << 7;
                     uint16_t saved_pmst = s->pmst;
                     s->pmst = val;
-                    C54_LOG("VECDUMP IPTR=0x%03x base=0x%04x (32 vectors) #%u/8:",
-                            new_iptr, (uint16_t)base, vecdump_count);
                     for (int vec = 0; vec < 32; vec++) {
                         uint32_t a = base + vec * 4;
                         prog_read(s, a + 0);
@@ -1045,8 +1037,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             {
                 static int xpc_log = 0;
                 if (xpc_log++ < 50)
-                    C54_LOG("MMR_XPC WR val=0x%04x (was %d) PC=0x%04x SP=0x%04x insn=%u",
-                            val, s->xpc, s->pc, s->sp, s->insn_count);
+                    ;
             }
             s->xpc = val & 3;
             return;
@@ -1078,11 +1069,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         uint16_t sa = s->dma_subaddr;
         if (sa < 24) {  /* 6 channels x 4 regs */
             s->dma_subregs[sa] = val;
-            int ch = sa / 4;
-            int reg = sa % 4;
             static const char *rnames[] = {"SRC","DST","CTR","MCR"};
-            C54_LOG("DMA ch%d %s = 0x%04x (sub 0x%02x) PC=0x%04x",
-                    ch, rnames[reg], val, sa, s->pc);
         }
         s->data[addr] = val;
         if (addr == 0x0055) s->dma_subaddr++;  /* auto-increment */
@@ -1094,7 +1081,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
     if (addr == 0x0038 || addr == 0x0039) {
         if (addr == 0x0038) s->spsa = val;
         else {
-            C54_LOG("McBSP sub[0x%02x] = 0x%04x PC=0x%04x", s->spsa, val, s->pc);
         }
         s->data[addr] = val;
         return;
@@ -1181,24 +1167,8 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
          * mailbox region [0x0800..0x08FF]. Only fires when SP has
          * already been corrupted into that range. */
         /* Always log writes to d_dsp_page (0x08D4 ; 0x08E2 = d_dsp_state) */
-        if (addr == 0x08D4) {
-            C54_LOG("DSP WR d_dsp_page = 0x%04x PC=0x%04x insn=%u op[pc-2..pc+1]=%04x %04x %04x %04x",
-                    val, s->pc, s->insn_count,
-                    s->prog[(uint16_t)(s->pc - 2)],
-                    s->prog[(uint16_t)(s->pc - 1)],
-                    s->prog[s->pc],
-                    s->prog[(uint16_t)(s->pc + 1)]);
-        }
 
         /* d_spcx_rif (NDB word 2 = DSP data 0x08D6) - BSP serial port config */
-        if (addr == 0x08D6) {
-            C54_LOG("DSP WR d_spcx_rif = 0x%04x PC=0x%04x insn=%u op[pc-2..pc+1]=%04x %04x %04x %04x",
-                    val, s->pc, s->insn_count,
-                    s->prog[(uint16_t)(s->pc - 2)],
-                    s->prog[(uint16_t)(s->pc - 1)],
-                    s->prog[s->pc],
-                    s->prog[(uint16_t)(s->pc + 1)]);
-        }
         /* Full a_sync_demod + d_fb_mode write watch: every cell, no PC filter,
          * so real fb-det writes and stomp candidates are both caught. Writes from
          * PC=0x06xx are tagged [STOMP?] for easy grepping.
@@ -1215,27 +1185,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                       (addr == 0x08FA) ? 1 :
                       (addr == 0x08FB) ? 2 :
                       (addr == 0x08FC) ? 3 : 4;
-            const char *name = (idx == 0) ? "d_fb_mode"  :
-                               (idx == 1) ? "a_sync_TOA" :
-                               (idx == 2) ? "a_sync_PM"  :
-                               (idx == 3) ? "a_sync_ANG" : "a_sync_SNR";
             ts_log[idx]++;
-            bool transition = (idx == 0) &&
-                              (prev_d_fb_mode != 0xFFFF) &&
-                              (prev_d_fb_mode != val) &&
-                              (val != 0 || prev_d_fb_mode != 0);
-            bool stomp_zone = (s->pc >= 0x0600 && s->pc < 0x0700);
-            bool log_it = transition ||
-                          (idx == 0 && val != 0) ||
-                          (val != 0 && ts_log[idx] <= 50) ||
-                          (ts_log[idx] % 1000) == 0;
-            if (log_it) {
-                C54_LOG("DSP WR %s = 0x%04x (s=%d) PC=0x%04x%s insn=%u #%u%s",
-                        name, val, (int)(int16_t)val, s->pc,
-                        stomp_zone ? " [STOMP?]" : "",
-                        s->insn_count, ts_log[idx],
-                        transition ? " *TRANSITION*" : "");
-            }
             if (idx == 0) prev_d_fb_mode = val;
         }
         /* d_fb_det (NDB word 36 = DSP data 0x08F8). The firmware FB-det path
@@ -1269,41 +1219,15 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                     n_distinct++;
                 }
                 if (s->insn_count >= next_window) {
-                    C54_LOG("FBDET-DIVERSITY window=%uM distinct=%d",
-                            next_window / 1000000, n_distinct);
                     n_distinct = 0;
                     for (int i = 0; i < 8; i++) recent_vals[i] = 0;
                     next_window = (s->insn_count / 1000000 + 1) * 1000000;
                 }
             }
             if (real_fbdet && (fbd_log < 200 || (fbd_log % 1000) == 0)) {
-                C54_LOG("DSP WR d_fb_det = 0x%04x (s=%d) PC=0x%04x insn=%u op[pc-2..pc+1]=%04x %04x %04x %04x",
-                        val, (int)(int16_t)val, s->pc, s->insn_count,
-                        s->prog[(uint16_t)(s->pc - 2)],
-                        s->prog[(uint16_t)(s->pc - 1)],
-                        s->prog[s->pc],
-                        s->prog[(uint16_t)(s->pc + 1)]);
-                C54_LOG("  NDB[0x08F0..0x0900]: %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x",
-                        s->data[0x08F0], s->data[0x08F1], s->data[0x08F2], s->data[0x08F3],
-                        s->data[0x08F4], s->data[0x08F5], s->data[0x08F6], s->data[0x08F7],
-                        val,             s->data[0x08F9], s->data[0x08FA], s->data[0x08FB],
-                        s->data[0x08FC], s->data[0x08FD], s->data[0x08FE], s->data[0x08FF],
-                        s->data[0x0900]);
-                if (fbd_log < 5) {
-                    C54_LOG("  DARAM[0x3FB0..0x3FBF]: %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x %04x",
-                            s->data[0x3FB0], s->data[0x3FB1], s->data[0x3FB2], s->data[0x3FB3],
-                            s->data[0x3FB4], s->data[0x3FB5], s->data[0x3FB6], s->data[0x3FB7],
-                            s->data[0x3FB8], s->data[0x3FB9], s->data[0x3FBA], s->data[0x3FBB],
-                            s->data[0x3FBC], s->data[0x3FBD], s->data[0x3FBE], s->data[0x3FBF]);
-                }
             } else if (!real_fbdet) {
                 static unsigned other_pc_count = 0;
                 other_pc_count++;
-                if (other_pc_count == 1 || other_pc_count == 100 ||
-                    other_pc_count == 10000 || other_pc_count == 1000000) {
-                    C54_LOG("d_fb_det NON-FBDET-PC write #%u val=0x%04x PC=0x%04x SP=0x%04x",
-                            other_pc_count, val, s->pc, s->sp);
-                }
             }
             /* d_fb_det zero-override trace. Measured race window: the DSP
              * writes a high SNR (e.g. 0x7902, 0x7766) at the fb-det PCs, then
@@ -1315,14 +1239,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             if (val == 0) {
                 static unsigned zero_log = 0;
                 if (zero_log < 200) {
-                    C54_DBG("FBDET", "D_FB_DET ZERO-WR #%u PC=0x%04x op=0x%04x prev=0x%04x "
-                            "A=%010llx B=%010llx T=0x%04x ST0=0x%04x ST1=0x%04x insn=%u",
-                            zero_log + 1,
-                            s->pc, s->prog[s->pc],
-                            s->data[0x08F8],
-                            (unsigned long long)(s->a & 0xFFFFFFFFFFLL),
-                            (unsigned long long)(s->b & 0xFFFFFFFFFFLL),
-                            s->t, s->st0, s->st1, s->insn_count);
                     zero_log++;
                 }
             }
@@ -1332,12 +1248,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             if (val == 0 && s->data[0x08F8] != 0) {
                 static unsigned override_log = 0;
                 if (override_log < 100) {
-                    C54_DBG("FBDET", "D_FB_DET OVERRIDE #%u prev=0x%04x → 0 PC=0x%04x op=0x%04x "
-                            "A=%010llx ST0=0x%04x insn=%u",
-                            override_log + 1,
-                            s->data[0x08F8], s->pc, s->prog[s->pc],
-                            (unsigned long long)(s->a & 0xFFFFFFFFFFLL),
-                            s->st0, s->insn_count);
                     override_log++;
                 }
             }
@@ -1356,13 +1266,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                 if (val != 0) {
                     /* SET event */
                     if (set_log_n < 500) {
-                        C54_DBG("FBDET", "D_FB_DET SET #%u val=0x%04x PC=0x%04x op=0x%04x "
-                                "prev=0x%04x A=%010llx insn=%u",
-                                set_log_n + 1,
-                                val, s->pc, s->prog[s->pc],
-                                s->data[0x08F8],
-                                (unsigned long long)(s->a & 0xFFFFFFFFFFLL),
-                                s->insn_count);
                         set_log_n++;
                     }
                     last_set_insn = s->insn_count;
@@ -1370,15 +1273,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                     last_set_pc = s->pc;
                 } else if (s->data[0x08F8] != 0 && last_set_insn != 0) {
                     /* CLEAR after non-zero - log delta */
-                    uint64_t delta = (uint64_t)s->insn_count - last_set_insn;
                     if (delta_log_n < 100) {
-                        C54_LOG("D_FB_DET SET-TO-CLEAR-DELTA #%u "
-                                "set_PC=0x%04x set_insn=%llu set_val=0x%04x "
-                                "clear_PC=0x%04x clear_insn=%u delta=%llu cycles",
-                                delta_log_n + 1,
-                                last_set_pc, (unsigned long long)last_set_insn,
-                                last_set_val, s->pc, s->insn_count,
-                                (unsigned long long)delta);
                         delta_log_n++;
                     }
                 }
@@ -1391,12 +1286,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
     if (addr >= 0x0020 && addr < 0x0800) {
         static int dw_total = 0;
         dw_total++;
-        if (addr >= 0x1200 && addr <= 0x1240) {
-            C54_LOG("DARAM WR [0x%04x] = 0x%04x PC=0x%04x insn=%u",
-                    addr, val, s->pc, s->insn_count);
-        }
-        if (dw_total == 1 || dw_total == 100 || dw_total == 1000 || dw_total == 10000)
-            C54_LOG("DARAM write count: %d (last: [0x%04x]=0x%04x)", dw_total, addr, val);
     }
 
     /* Frame-IT probe: who writes the flags the wedged DSP polls (data[0x006e],

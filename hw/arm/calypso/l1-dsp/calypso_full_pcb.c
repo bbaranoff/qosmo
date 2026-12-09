@@ -94,7 +94,6 @@ static void async_log_init(void)
     async_log_inited = true;
     qemu_thread_create(&async_log_thread, "cal-asynclog",
                        async_log_drain_fn, NULL, QEMU_THREAD_JOINABLE);
-    PCB_LOG("async log queue armed (size=%d)", ASYNC_LOG_QSIZE);
 }
 
 void calypso_async_log(const char *fmt, ...)
@@ -125,7 +124,6 @@ void calypso_async_log(const char *fmt, ...)
 CalypsoPcb *calypso_pcb_init(qemu_irq *inth_inputs)
 {
     if (g_pcb) {
-        PCB_LOG("WARN: calypso_pcb_init called twice — returning existing");
         return g_pcb;
     }
 
@@ -145,8 +143,6 @@ CalypsoPcb *calypso_pcb_init(qemu_irq *inth_inputs)
         }
     }
 
-    PCB_LOG("init OK (locks armed, IRQ table %s)",
-            inth_inputs ? "copied from INTH" : "none");
     return g_pcb;
 }
 

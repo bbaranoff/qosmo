@@ -1087,43 +1087,13 @@ void nop_guard_dump(C54xState *s, uint16_t pc, uint8_t xpc)
 {
     if (g_nop_tripped) return;
     g_nop_tripped = 1;
-    C54_LOG("================================================");
-    C54_LOG("NOP-REGION GUARD TRIPPED");
-    C54_LOG("  trigger PC=0x%04x XPC=%u  prog[lin]=0x%04x  insn=%u",
-            pc, xpc, s->prog[((uint32_t)xpc << 16) | pc], s->insn_count);
-    C54_LOG("  state : A=%010llx B=%010llx SP=0x%04x ST1=0x%04x INTM=%d "
-            "AR0..7: %04x %04x %04x %04x %04x %04x %04x %04x",
-            (unsigned long long)(s->a & 0xFFFFFFFFFFULL),
-            (unsigned long long)(s->b & 0xFFFFFFFFFFULL),
-            s->sp, s->st1, !!(s->st1 & ST1_INTM),
-            s->ar[0], s->ar[1], s->ar[2], s->ar[3],
-            s->ar[4], s->ar[5], s->ar[6], s->ar[7]);
 
-    C54_LOG("--- last %d control-flow transfers (oldest → newest) ---", NOP_RING_N);
     unsigned start = g_xfer_idx > NOP_RING_N ? (g_xfer_idx - NOP_RING_N) : 0;
     for (unsigned i = start; i < g_xfer_idx; i++) {
-        const XferLog *t = &g_xfer_ring[i % NOP_RING_N];
-        C54_LOG("  [%u] %-7s src=(xpc=%u,pc=0x%04x) op=0x%04x → tgt=(xpc=%u,pc=0x%04x) "
-                "A=%010llx insn=%llu",
-                i, t->type, t->src_xpc, t->src_pc, t->op,
-                t->tgt_xpc, t->tgt_pc,
-                (unsigned long long)(t->a_val & 0xFFFFFFFFFFULL),
-                (unsigned long long)t->insn);
     }
 
-    C54_LOG("--- last %d A-writes (oldest → newest) ---", NOP_RING_N);
     unsigned astart = g_awrite_idx > NOP_RING_N ? (g_awrite_idx - NOP_RING_N) : 0;
     for (unsigned i = astart; i < g_awrite_idx; i++) {
-        const AWriteLog *a = &g_awrite_ring[i % NOP_RING_N];
-        int64_t do_old = a->old_a & 0xFFFFFFFFFFLL;
-        int64_t do_new = a->new_a & 0xFFFFFFFFFFLL;
-        C54_LOG("  [%u] PC=0x%04x xpc=%u op=0x%04x  A: %010llx → %010llx "
-                "(Δ=%+lld) insn=%llu",
-                i, a->pc, a->xpc, a->op,
-                (unsigned long long)do_old, (unsigned long long)do_new,
-                (long long)(do_new - do_old),
-                (unsigned long long)a->insn);
     }
-    C54_LOG("================================================");
 }
 

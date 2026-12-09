@@ -101,8 +101,6 @@ static void __attribute__((noinline, cold)) dsp_idle_ff_init(void)
                              "%s0x%04x..0x%04x",
                              i ? "," : "", ff_lo[i], ff_hi[i]);
         }
-        C54_LOG("DSP IDLE FF: %s, ranges=[%s]",
-                ff_enabled ? "enabled" : "disabled", buf);
     }
 }
 
@@ -145,10 +143,6 @@ static inline bool dsp_idle_fast_forward(C54xState *s, int *consumed_out)
      * calypso_trx.c, not to this function. */
     *consumed_out = 8;
     ff_hits++;
-    if ((ff_hits & 0xFFFFFFu) == 0) {
-        C54_LOG("DSP IDLE FF: %llu skips so far (PC=0x%04x SP=0x%04x)",
-                (unsigned long long)ff_hits, s->pc, s->sp);
-    }
     return true;
 }
 
@@ -568,8 +562,6 @@ int c54x_run(C54xState *s, int n_insns)
                 s->pc = (iptr * 0x80) + vec * 4;
                 static int pending_log = 0;
                 if (pending_log < 20) {
-                    C54_LOG("PENDING IRQ replay vec=%d bit=%d PC->0x%04x SP=0x%04x insn=%u",
-                            vec, imr_bit, s->pc, s->sp, s->insn_count);
                     pending_log++;
                 }
             }
@@ -1509,8 +1501,6 @@ int c54x_run(C54xState *s, int n_insns)
                 executed++;
                 if (s->rpt_count == 0) {
                     static int rpt_done_log = 0;
-                    if (rpt_done_log < 10)
-                        C54_LOG("RPT DONE PC=0x%04x op=0x%04x count_was=%d", s->pc, prog_fetch(s, s->pc), 0);
                     rpt_done_log++;
                 }
                 continue;
@@ -1702,8 +1692,6 @@ int c54x_run(C54xState *s, int n_insns)
         if (s->rptb_active && !s->rpt_active && rptb_fin) {
             static int rptb_log = 0;
             if (rptb_log < 20) {
-                C54_LOG("RPTB redirect PC=0x%04x→RSA=0x%04x REA=0x%04x BRC=%d",
-                        s->pc, s->rsa, s->rea, s->brc);
                 rptb_log++;
             }
             if (s->brc > 0) {
@@ -1713,8 +1701,6 @@ int c54x_run(C54xState *s, int n_insns)
                 s->rptb_active = false;
                 { static int _re=0;
                   if (_re<50) {
-                    C54_LOG("RPTB EXIT PC=0x%04x RSA=0x%04x REA=0x%04x insn=%u SP=0x%04x",
-                            s->pc, s->rsa, s->rea, s->insn_count, s->sp);
                     _re++;
                   }
                 }
@@ -1815,7 +1801,6 @@ void c54x_set_initial_pc(C54xState *s, uint32_t pc)
 {
     s->pc = pc;
     s->blob_loaded = true;
-    C54_LOG("set_initial_pc: PC=0x%05x (blob_loaded=1)", pc);
 }
 
 /* ==========================================================================
@@ -1857,7 +1842,6 @@ int c54x_load_blob_daram(C54xState *s, const char *path, uint16_t daram_addr)
 {
     FILE *f = fopen(path, "rb");
     if (!f) {
-        C54_LOG("load_blob_daram: cannot open '%s'", path);
         return -1;
     }
     int words = 0;
@@ -1873,8 +1857,6 @@ int c54x_load_blob_daram(C54xState *s, const char *path, uint16_t daram_addr)
         words++;
     }
     fclose(f);
-    C54_LOG("load_blob_daram: %d words at DARAM[0x%04x..0x%04x] from %s",
-            words, daram_addr, addr - 1, path);
     return words;
 }
 
@@ -1883,7 +1865,6 @@ int c54x_load_section(C54xState *s, const char *path,
 {
     FILE *f = fopen(path, "rb");
     if (!f) {
-        C54_LOG("load_section: cannot open '%s'", path);
         return -1;
     }
     uint16_t *mem = is_program ? s->prog : s->data;
@@ -1901,9 +1882,6 @@ int c54x_load_section(C54xState *s, const char *path,
         words++;
     }
     fclose(f);
-    C54_LOG("load_section: %d words at %s[0x%05x..0x%05x] from %s",
-            words, is_program ? "prog" : "data",
-            start_addr, addr - 1, path);
     return words;
 }
 
@@ -1911,7 +1889,6 @@ int c54x_load_registers(C54xState *s, const char *path)
 {
     FILE *f = fopen(path, "rb");
     if (!f) {
-        C54_LOG("load_registers: cannot open '%s'", path);
         return -1;
     }
     int words = 0;
@@ -1930,8 +1907,6 @@ int c54x_load_registers(C54xState *s, const char *path)
     fclose(f);
     if (words >= 0x20)
         s->reg_init_valid = true;
-    C54_LOG("load_registers: %d words from %s (MMR reset override %s)",
-            words, path, s->reg_init_valid ? "ON" : "OFF (file too short)");
     return words;
 }
 
@@ -2099,9 +2074,6 @@ void c54x_reset(C54xState *s)
                     s->sp, s->pmst, s->st0, s->st1, s->imr, s->ifr, s->ar[0],
                     s->brc, s->rsa, s->rea);
         } else {
-            C54_LOG("reset: registers = hardcoded C (c54x mode or no .bin) "
-                    "SP=0x%04x PMST=0x%04x IMR=0x%04x IFR=0x%04x AR0=0x%04x",
-                    s->sp, s->pmst, s->imr, s->ifr, s->ar[0]);
         }
     }
     s->timer_psc = 0;
@@ -2109,7 +2081,7 @@ void c54x_reset(C54xState *s)
     s->data[TIM_ADDR] = 0xFFFF;   /* TIM = max at reset */
     s->data[PRD_ADDR] = 0xFFFF;   /* PRD = max at reset */
     s->rpt_active = false;
-    s->rptb_active = false; { static int _re=0; if (_re<50) { C54_LOG("RPTB EXIT PC=0x%04x RSA=0x%04x REA=0x%04x insn=%u SP=0x%04x", s->pc, s->rsa, s->rea, s->insn_count, s->sp); _re++; } }
+    s->rptb_active = false; { static int _re=0; if (_re<50) {  _re++; } }
     s->idle = false;
     s->running = true;
     s->cycles = 0;
@@ -2185,10 +2157,6 @@ void c54x_reset(C54xState *s)
     C54_LOG("BUILD-IDENT silicon-reset: SP=0x%04x BK=0x%04x IMR=0x%04x "
             "ST0=0x%04x ST1=0x%04x PMST=0x%04x",
             s->sp, s->bk, s->imr, s->st0, s->st1, s->pmst);
-    C54_LOG("BUILD-IDENT silicon-AR: AR0=0x%04x AR1=0x%04x AR2=0x%04x AR3=0x%04x "
-            "AR4=0x%04x AR5=0x%04x AR6=0x%04x AR7=0x%04x",
-            s->ar[0], s->ar[1], s->ar[2], s->ar[3],
-            s->ar[4], s->ar[5], s->ar[6], s->ar[7]);
     /* Decoder fix flags: removing these fixes from the source changes or
      * removes this line, which identifies the binary that produced a run. */
     C54_LOG("BUILD-IDENT decoder-fixes: F1xx-FIRS-catch=REMOVED "
@@ -2371,14 +2339,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
      * INT3 at IPTR=0x140 (vec=0xa04c) hits the firmware's real handler. */
     static uint64_t int_log_count;
     int_log_count++;
-    if (int_log_count <= 20 || (int_log_count % 100) == 0) {
-        uint16_t iptr_now = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
-        C54_LOG("IRQ #%llu vec=%d bit=%d: INTM=%d IMR=0x%04x IFR=0x%04x "
-                "idle=%d PC=0x%04x PMST=0x%04x IPTR=0x%03x",
-                (unsigned long long)int_log_count,
-                vec, imr_bit, !!(s->st1 & ST1_INTM), s->imr, s->ifr,
-                s->idle, s->pc, s->pmst, iptr_now);
-    }
 }
 
 void c54x_wake(C54xState *s)
@@ -2533,13 +2493,5 @@ void c54x_bsp_load(C54xState *s, const uint16_t *samples, int n)
      * or DSP never reading via PORTR at all). */
     static uint64_t load_count;
     load_count++;
-    if (load_count <= 10 || (load_count % 1000) == 0) {
-        C54_LOG("BSP LOAD #%llu n=%d: %04x %04x %04x %04x %04x %04x %04x %04x",
-                (unsigned long long)load_count, n,
-                n > 0 ? samples[0] : 0, n > 1 ? samples[1] : 0,
-                n > 2 ? samples[2] : 0, n > 3 ? samples[3] : 0,
-                n > 4 ? samples[4] : 0, n > 5 ? samples[5] : 0,
-                n > 6 ? samples[6] : 0, n > 7 ? samples[7] : 0);
-    }
 }
 

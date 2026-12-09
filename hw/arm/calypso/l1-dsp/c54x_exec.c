@@ -962,24 +962,6 @@ _fbe = /*FIGE*/0;
             /* When OVLY=1 and src_pc in [0x80, 0x2800], the executed opcode
              * comes from data[] (DARAM), not prog[]. Reflect this in the
              * dump so we see the *actual* bytes that drove the CALA. */
-            int ovly_active = (s->pmst & PMST_OVLY) && src_pc >= 0x80 && src_pc < 0x2800;
-            uint16_t m0 = ovly_active ? s->data[(uint16_t)(src_pc - 2)] : s->prog[(uint16_t)(src_pc - 2)];
-            uint16_t m1 = ovly_active ? s->data[(uint16_t)(src_pc - 1)] : s->prog[(uint16_t)(src_pc - 1)];
-            uint16_t m2 = ovly_active ? s->data[src_pc] : s->prog[src_pc];
-            uint16_t m3 = ovly_active ? s->data[(uint16_t)(src_pc + 1)] : s->prog[(uint16_t)(src_pc + 1)];
-            if (dyn_total <= 200 || fb_zone || (dyn_total % 5000) == 0) {
-                C54_LOG("DYN-CALL #%llu %s%c src=0x%04x tgt=0x%04x A=%010llx B=%010llx SP=0x%04x mem[%c]=%04x %04x %04x %04x%s",
-                        (unsigned long long)dyn_total,
-                        is_call ? "CALA" : "BACC",
-                        is_b ? 'B' : 'A',
-                        src_pc, tgt,
-                        (unsigned long long)(s->a & 0xFFFFFFFFFFULL),
-                        (unsigned long long)(s->b & 0xFFFFFFFFFFULL),
-                        s->sp,
-                        ovly_active ? 'D' : 'P',
-                        m0, m1, m2, m3,
-                        fb_zone ? " *FB-ZONE*" : "");
-            }
             if (is_call) {
                 uint16_t ret_pc = src_pc + 1;
                 s->sp = (s->sp - 1) & 0xFFFF;
@@ -1010,16 +992,6 @@ _fbe = /*FIGE*/0;
             if (new_xpc > 3) new_xpc &= 3;
             static uint64_t facc_total;
             facc_total++;
-            if (facc_total <= 30 || (facc_total % 5000) == 0) {
-                C54_LOG("%s%c FAR #%llu PC=0x%04x → XPC=%u PC=0x%04x "
-                        "(A=%010llx SP=0x%04x was XPC=%u)",
-                        is_call ? "FCALA" : "FBACC",
-                        is_b ? 'B' : 'A',
-                        (unsigned long long)facc_total,
-                        s->pc, new_xpc, tgt,
-                        (unsigned long long)(acc & 0xFFFFFFFFFFULL),
-                        s->sp, s->xpc & 0x3);
-            }
             if (is_call) {
                 /* FCALA: return PC+1 and XPC, frame order per c54x_far_push. */
                 c54x_far_push(s, (uint16_t)(s->pc + 1));
@@ -1050,7 +1022,6 @@ _fbe = /*FIGE*/0;
         /* F4EB = RETE (return from interrupt). Pop PC, pop XPC iff APTS=1.
          * Symmetric with c54x_interrupt_ex push order. */
         if (op == 0xF4EB) {
-            uint16_t prev_xpc = s->xpc;
             /* @BEQUILLE — CALYPSO_RETE_POP2 (default 0).
              *
              * Both interrupt entry paths in calypso_c54x.c push UNCONDITIONALLY:
@@ -1096,12 +1067,8 @@ _fbe = /*FIGE*/0;
              * already kept by the ledger at each real dispatch. Capped at one line
              * every 500 RETE, 40 lines total.
              */
-            {
-                static int _ra_g = -1; 
-                if (_ra_g < 0) _ra_g = /*FIGE*/(0);
-                /* net_words comes from the SP ring, fed only under C54X_SONDES:
-                 * the probe follows the same switch. */
-            }
+            /* net_words comes from the SP ring, fed only under C54X_SONDES:
+             * the probe follows the same switch. */
                 if (g_vec28_tracing) {
                     g_vec28_trace_pops++;
                     if (s->sp >= (uint16_t)(g_vec28_sp_entry + 2)) {
@@ -1114,10 +1081,6 @@ _fbe = /*FIGE*/0;
             {
                 static uint64_t rete_count;
                 rete_count++;
-                if (rete_count <= 20 || (rete_count % 100) == 0)
-                    C54_LOG("RETE #%llu PC=0x%04x -> ra=0x%04x XPC=%u→%u SP=0x%04x",
-                            (unsigned long long)rete_count,
-                            s->pc, ra, prev_xpc, s->xpc, s->sp);
             }
             s->pc = ra; return 0;
         }
@@ -1133,7 +1096,6 @@ _fbe = /*FIGE*/0;
             /* F4E5 = FRETE: same pop, plus 0 -> INTM (SPRU172C). It used to fall
              * into the F4E0-F4FF NOP catch-all; no PROM0..3 site uses it. */
             uint16_t ra, nx;
-            uint16_t prev_xpc = s->xpc;
             if (c54x_far_spru()) {
                 nx = data_read(s, s->sp); s->sp++;   /* TOS -> XPC */
                 ra = data_read(s, s->sp); s->sp++;   /* TOS -> PC  */
@@ -1155,22 +1117,13 @@ _fbe = /*FIGE*/0;
             {
                 static uint64_t fret_count;
                 fret_count++;
-                if (fret_count <= 30 || (fret_count % 1000) == 0)
-                    C54_LOG("FRET #%llu PC=0x%04x -> ra=0x%04x XPC=%u→%u SP=0x%04x",
-                            (unsigned long long)fret_count,
-                            s->pc, ra, prev_xpc, s->xpc, s->sp);
             }
             s->pc = ra;
             return 0;
         }
         /* IDLE 1/2/3: 0xF4E1, 0xF5E1, 0xF6E1, 0xF7E1 (mask 0xFCFF) */
         if ((op & 0xFCFF) == 0xF4E1) {
-            int level = ((op >> 8) & 0x3) + 1;
             static int idle_log = 0;
-            if (idle_log < 20)
-                C54_LOG("IDLE%d @0x%04x INTM=%d IMR=0x%04x SP=0x%04x insns=%u XPC=%d",
-                        level, s->pc, !!(s->st1 & ST1_INTM),
-                        s->imr, s->sp, s->insn_count, s->xpc);
             idle_log++;
             if (s->pc >= 0x8000 && s->pc < 0x8020) {
                 return consumed + s->lk_used;
@@ -1605,8 +1558,6 @@ _fbe = /*FIGE*/0;
                 data_write(s, s->sp, (uint16_t)(s->pc + 1));
                 uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
                 s->pc = (iptr * 0x80) + k * 4;
-                C54_LOG("TRAP-FIRED #%d → PC=0x%04x (from PC=0x%04x) [XPC not saved: corruption vs RETE pop-2 if fired]", k, s->pc,
-                        (uint16_t)(s->pc - (iptr * 0x80 + k * 4) + 1 - 1));
                 return 0;
             }
 
@@ -2248,7 +2199,7 @@ _fbe = /*FIGE*/0;
             s->rsa = (uint16_t)(s->pc + 4);
             s->rptb_active = true;
             s->st1 |= ST1_BRAF;
-            { static int _rb=0; if (_rb<20) { C54_LOG("RPTBD PC=0x%04x REA=0x%04x RSA=0x%04x BRC=%d", s->pc, s->rea, s->rsa, s->brc); _rb++; } }
+            { static int _rb=0; if (_rb<20) {  _rb++; } }
             return consumed + s->lk_used;
         }
         if (op == 0xF274) {
@@ -2397,7 +2348,7 @@ _fbe = /*FIGE*/0;
              * bit pattern is still uncovered. */
             { static int f2_unm = 0;
               if (f2_unm++ < 20)
-                  C54_LOG("F2xx unmapped op=0x%04x PC=0x%04x (NOP)", op, s->pc); }
+                  ; }
             return consumed + s->lk_used;
         }
         /* ⚠️ No LMS handler belongs in the F2xx/F3xx range. Per binutils
@@ -2505,11 +2456,6 @@ _fbe = /*FIGE*/0;
                 uint8_t new_xpc = (op & 0x7F) & 0x03;
                 static uint64_t fb_total;
                 fb_total++;
-                if (fb_total <= 30 || (fb_total % 5000) == 0) {
-                    C54_LOG("FB FAR #%llu PC=0x%04x → XPC=%u PC=0x%04x (was XPC=%u)",
-                            (unsigned long long)fb_total, s->pc,
-                            new_xpc, op2, s->xpc);
-                }
                 s->xpc = new_xpc;
                 s->pc  = op2;
                 return 0;
@@ -2747,8 +2693,7 @@ _fbe = /*FIGE*/0;
             {
                 static int unmapped_log = 0;
                 if (unmapped_log++ < 20)
-                    C54_LOG("F3xx unmapped op=0x%04x PC=0x%04x (NOP)",
-                            op, s->pc);
+                    ;
             }
             return consumed + s->lk_used;
         }
@@ -2801,10 +2746,6 @@ _fbe = /*FIGE*/0;
                 {
                     static uint64_t reted_count;
                     reted_count++;
-                    if (reted_count <= 20 || (reted_count % 100) == 0)
-                        C54_LOG("RETED-FIRED #%llu PC=0x%04x -> ra=0x%04x SP=0x%04x INTM=0 [XPC not popped: if fired post-XPC-fix = reopener drain, fix in pending-XPC]",
-                                (unsigned long long)reted_count,
-                                s->pc, ra, s->sp);
                 }
                 return consumed + s->lk_used;
             }
@@ -2827,16 +2768,6 @@ _fbe = /*FIGE*/0;
                     static int p8353_first = 0;
                     if (!p8353_first) {
                         p8353_first = 1;
-                        C54_LOG("PROBE-CALAD-8353-FIRST insn=%u XPC=%u "
-                                "A=%010llx (A_G=0x%02x A_H=0x%04x A_L=0x%04x) "
-                                "B=%010llx SP=0x%04x PMST=0x%04x",
-                                s->insn_count, s->xpc & 0x3,
-                                (unsigned long long)(s->a & 0xFFFFFFFFFFULL),
-                                (uint8_t)((s->a >> 32) & 0xFF),
-                                (uint16_t)((s->a >> 16) & 0xFFFF),
-                                (uint16_t)(s->a & 0xFFFF),
-                                (unsigned long long)(s->b & 0xFFFFFFFFFFULL),
-                                s->sp, s->pmst);
                     }
                 }
                 /* BACCD A / CALAD A — delayed branch/call to acc(low).
@@ -2858,19 +2789,6 @@ _fbe = /*FIGE*/0;
                 for (int i = 0; i < 8; i++) {
                     uint16_t a = (uint16_t)(s->pc - 8 + i);
                     pre[i] = pre_ovly ? s->data[a] : s->prog[a];
-                }
-                if (bcd_total <= 60 || (bcd_total % 5000) == 0) {
-                    C54_LOG("BCD/CAD F6E%c #%llu PC=0x%04x tgt=0x%04x A=%010llx SP=0x%04x DP=0x%03x mem[%c PC-8..-1]=%04x %04x %04x %04x %04x %04x %04x %04x%s",
-                            is_call ? '3' : '2',
-                            (unsigned long long)bcd_total,
-                            s->pc, tgt,
-                            (unsigned long long)(s->a & 0xFFFFFFFFFFULL),
-                            s->sp,
-                            (s->st0 & 0x1FF),
-                            pre_ovly ? 'D' : 'P',
-                            pre[0], pre[1], pre[2], pre[3],
-                            pre[4], pre[5], pre[6], pre[7],
-                            is_call ? " CALAD" : " BACCD");
                 }
                 if (is_call) {
                     uint16_t ret_pc = (uint16_t)(s->pc + 3);
@@ -2911,15 +2829,6 @@ _fbe = /*FIGE*/0;
                 bool is_call = (op == 0xF6E7);
                 static uint64_t fbcd_total;
                 fbcd_total++;
-                if (fbcd_total <= 10 || (fbcd_total % 5000) == 0) {
-                    C54_LOG("FBCD/FCAD F6E%c #%llu PC=0x%04x tgt=0x%04x newXPC=%u A=%010llx SP=0x%04x%s",
-                            is_call ? '7' : '6',
-                            (unsigned long long)fbcd_total,
-                            s->pc, tgt, new_xpc,
-                            (unsigned long long)(s->a & 0xFFFFFFFFFFULL),
-                            s->sp,
-                            is_call ? " FCALAD" : " FBACCD");
-                }
                 if (is_call) {
                     /* FCALAD (F6E7): pushes XPC and the return PC unconditionally
                      * (FL_FAR). ⚠️ Not gated on PMST bit 4, which is AVIS. */
@@ -2973,8 +2882,6 @@ _fbe = /*FIGE*/0;
             static int f7xx_seen[256] = {0};
             int sub_idx = op & 0xFF;
             if (++f7xx_seen[sub_idx] <= 100 || (f7xx_seen[sub_idx] % 1000) == 0) {
-                C54_LOG("F7xx EXEC op=0x%04x PC=0x%04x XPC=%d insn=%u",
-                        op, s->pc, s->xpc, s->insn_count);
             }
         }
         /* F7Bx: SSBX bit, ST1 (incl. SSBX INTM at F7BB).
@@ -2985,11 +2892,7 @@ _fbe = /*FIGE*/0;
          * itself incorrect — per SPRU172C, LD #k8 lives at E800-E9FF). */
         if ((op & 0xFFF0) == 0xF7B0) {
             int bit = op & 0x0F;
-            bool is_intm = (bit == 11);
             s->st1 |= (1 << bit);
-            if (is_intm)
-                C54_LOG("*** SSBX INTM (F7BB) *** PC=0x%04x ST1=0x%04x insn=%u",
-                        s->pc, s->st1, s->insn_count);
             return consumed + s->lk_used;
         }
         /* F7xx: LD/ST #k to various registers */
@@ -3126,11 +3029,6 @@ _fbe = /*FIGE*/0;
                 static uint64_t fcall_total;
                 fcall_total++;
                 c54x_far_push(s, (uint16_t)(s->pc + 2));
-                if (fcall_total <= 30 || (fcall_total % 5000) == 0) {
-                    C54_LOG("FCALL FAR #%llu PC=0x%04x → XPC=%u PC=0x%04x (was XPC=%u SP=0x%04x)",
-                            (unsigned long long)fcall_total, s->pc,
-                            new_xpc, op2, s->xpc, s->sp);
-                }
                 s->xpc = new_xpc;
                 s->pc  = op2;
                 return 0;
@@ -3156,9 +3054,8 @@ _fbe = /*FIGE*/0;
                     }
                     if (!found && cc_n < 64) { cc_targets[cc_n] = op2; cc_counts[cc_n++] = 1; }
                     if ((++total_cc % 100) == 0) {
-                        C54_LOG("F9xx CC TOP TARGETS (SP=0x%04x total=%u):", s->sp, total_cc);
                         for (int i = 0; i < cc_n && i < 10; i++)
-                            C54_LOG("  CC→0x%04x count=%u", cc_targets[i], cc_counts[i]);
+                            ;
                     }
                 }
                 s->pc = op2;
@@ -3177,11 +3074,6 @@ _fbe = /*FIGE*/0;
                 uint8_t new_xpc = (op & 0x7F) & 0x03;
                 static uint64_t fbd_total;
                 fbd_total++;
-                if (fbd_total <= 30 || (fbd_total % 5000) == 0) {
-                    C54_LOG("FBD FAR #%llu PC=0x%04x → XPC=%u PC=0x%04x (was XPC=%u, delayed 2 slots)",
-                            (unsigned long long)fbd_total, s->pc,
-                            new_xpc, op2, s->xpc);
-                }
                 s->xpc = new_xpc;
                 s->delayed_pc  = op2;
                 s->delay_slots = 2;
@@ -3286,11 +3178,6 @@ _fbe = /*FIGE*/0;
                 static uint64_t fcalld_total;
                 fcalld_total++;
                 c54x_far_push(s, (uint16_t)(s->pc + 4));
-                if (fcalld_total <= 30 || (fcalld_total % 5000) == 0) {
-                    C54_LOG("FCALLD FAR #%llu PC=0x%04x → XPC=%u PC=0x%04x (was XPC=%u SP=0x%04x, delayed)",
-                            (unsigned long long)fcalld_total, s->pc,
-                            new_xpc, op2, s->xpc, s->sp);
-                }
                 s->xpc = new_xpc;
                 s->delayed_pc  = op2;
                 s->delay_slots = 2;
@@ -3352,9 +3239,6 @@ _fbe = /*FIGE*/0;
                 uint16_t ra = data_read(s, s->sp); s->sp++;
                 {
                     static int rc_log = 0;
-                    if (rc_log < 50)
-                        C54_LOG("RC/RET PC=0x%04x cc=0x%02x -> ra=0x%04x SP=0x%04x",
-                                s->pc, cc, ra, s->sp);
                     rc_log++;
                 }
                 if (g_vec28_tracing) {
@@ -3433,9 +3317,6 @@ _fbe = /*FIGE*/0;
                 s->delay_slots = 2;
                 {
                     static int rcd_log = 0;
-                    if (rcd_log < 50)
-                        C54_LOG("RCD/RETD PC=0x%04x cc=0x%02x -> ra=0x%04x SP=0x%04x (delayed)",
-                                s->pc, cc, ra, s->sp);
                     rcd_log++;
                 }
                 if (g_vec28_tracing) {
@@ -3576,11 +3457,6 @@ _fbe = /*FIGE*/0;
                 }
                 if (_e0_n < 40) {
                     _e0_n++;
-                    C54_LOG("E0-FAM not implemented op=0x%04x (%s) PC=0x%04x "
-                            "consumed=%d insn=%u", op,
-                            hi8 == 0xE0 ? "FIRS" : hi8 == 0xE1 ? "LMS" :
-                            hi8 == 0xE2 ? "SQDST" : "ABDST",
-                            s->pc, consumed, s->insn_count);
                 }
                 return consumed + s->lk_used;
             }
@@ -3589,18 +3465,11 @@ _fbe = /*FIGE*/0;
             /* EAxx: LD #k9, DP — Load Data Page pointer (1-word).
              * Per tic54x-opc.c: ld 0xEA00 mask 0xFE00, 1 word. */
             uint16_t k9 = op & 0x01FF;
-            uint16_t old_dp = s->st0 & ST0_DP_MASK;
             s->st0 = (s->st0 & ~ST0_DP_MASK) | k9;
             g_last_ldp_pc = s->pc; g_last_ldp_val = k9; g_last_ldp_kind = 2;
             {
                 static uint64_t dpc;
                 dpc++;
-                if (dpc <= 80 || (dpc % 5000) == 0 || k9 == 0x83) {
-                    C54_LOG("DP-SET EAxx #%llu PC=0x%04x DP 0x%03x → 0x%03x %s",
-                            (unsigned long long)dpc, s->pc,
-                            old_dp, k9,
-                            k9 == 0x83 ? "*** 0x83 (CALAD-zone base 0x4180) ***" : "");
-                }
             }
             return consumed + s->lk_used;
         }
@@ -3898,8 +3767,7 @@ _fbe = /*FIGE*/0;
                  * of 20 entirely and hides the second one (rpt #0x02 into the
                  * dispatch table at 0x43d5). */
                 static int reada_log = 0; if (reada_log++ < 200)
-                C54_LOG("READA: prog[0x%04x]=0x%04x → data[0x%04x] PC=0x%04x rpt=%d insn=%u",
-                        psrc, v, addr, s->pc, s->rpt_count, s->insn_count); }
+                ; }
             return consumed + s->lk_used;
         }
         /* 7Fxx: WRITA Smem — write data[Smem] → prog[A_low] (mirror of READA) */
@@ -4561,8 +4429,7 @@ _fbe = /*FIGE*/0;
             }
             default:
                 { static int unk6f = 0; if (unk6f++ < 10)
-                    C54_LOG("0x6F unknown sub=%d op=0x%04x op2=0x%04x PC=0x%04x",
-                            sub, op, op2, s->pc); }
+                    ; }
                 break;
             }
             return consumed + s->lk_used;
@@ -4687,16 +4554,6 @@ _fbe = /*FIGE*/0;
          * CALA to 0 (PC=0xfa7e by default, CALYPSO_TRACE_LDU_PC to move it), dumps
          * the effective address, the value read, the indirect flag and the AR/DP,
          * to name the zero cell: an uninitialised table pointer or a wrong EA. */
-        if (/*FIGE*/s->pc == 64126) {
-            C54_DBG("LDU-PTR",
-                "LDU-PTR PC=0x%04x op=0x%04x sub=%d EA=0x%04x val=0x%04x ind=%d "
-                "DP=0x%03x AR0=%04x AR1=%04x AR2=%04x AR3=%04x AR4=%04x "
-                "AR5=%04x AR6=%04x AR7=%04x insn=%u",
-                s->pc, op, sub, addr, val, ind, (s->st0 & 0x1FF),
-                s->ar[0], s->ar[1], s->ar[2], s->ar[3],
-                s->ar[4], s->ar[5], s->ar[6], s->ar[7],
-                (unsigned)s->insn_count);
-        }
         /* CALAD-zone LD trace: every LD/LDU/LDR that targets A while
          * executing in DARAM near the CALAD cluster. Reveals what
          * address/value is feeding A right before each CALAD A. */
@@ -4704,13 +4561,6 @@ _fbe = /*FIGE*/0;
             s->pc >= 0x10b0 && s->pc < 0x1100) {
             static uint64_t ldA_total;
             ldA_total++;
-            if (ldA_total <= 60 || (ldA_total % 5000) == 0) {
-                C54_LOG("LD-A-TRACE #%llu PC=0x%04x op=0x%04x sub=%d addr=0x%04x val=0x%04x A_after=0x%04x DP=0x%03x",
-                        (unsigned long long)ldA_total,
-                        s->pc, op, sub, addr, val,
-                        (uint16_t)(s->a & 0xFFFF),
-                        (s->st0 & 0x1FF));
-            }
         }
         return consumed + s->lk_used;
     }
@@ -4772,12 +4622,6 @@ _fbe = /*FIGE*/0;
             s->pc >= 0x10b0 && s->pc < 0x1100) {
             static uint64_t addA_total;
             addA_total++;
-            if (addA_total <= 30 || (addA_total % 5000) == 0) {
-                C54_LOG("ADDSUB-A-TRACE #%llu PC=0x%04x op=0x%04x sub=%d addr=0x%04x val=0x%04x A_after=%010llx",
-                        (unsigned long long)addA_total,
-                        s->pc, op, sub, addr, val,
-                        (unsigned long long)(s->a & 0xFFFFFFFFFFULL));
-            }
         }
         return consumed + s->lk_used;
     }
@@ -5367,11 +5211,6 @@ _fbe = /*FIGE*/0;
              * "POPM ST1 never executed" from "executed, but the popped value
              * already has INTM=1", which restores 1 and never clears it. Silent by
              * default. */
-            if (mmr == 0x07) {
-                C54_DBG("POPM-ST1",
-                        "POPM ST1 val=0x%04x INTM_bit=%u PC=0x%04x SP=0x%04x insn=%u",
-                        val, !!(val & ST1_INTM), s->pc, s->sp, s->insn_count);
-            }
             data_write(s, mmr, val);
             return consumed + s->lk_used;
         }
@@ -5474,10 +5313,9 @@ _fbe = /*FIGE*/0;
             consumed = 2;
             /* Log I/O port writes */
             {
-                uint16_t wval = data_read(s, addr);
+                data_read(s, addr);
                 static int portw_log = 0;
                 if (portw_log < 30) {
-                    C54_LOG("PORTW PA=0x%04x val=0x%04x PC=0x%04x", op2, wval, s->pc);
                     portw_log++;
                 }
             }
@@ -6058,8 +5896,6 @@ ba_handler:
 unimpl:
     s->unimpl_count++;
     if (s->unimpl_count <= 200 || op != s->last_unimpl) {
-        C54_LOG("UNIMPL @0x%04x: 0x%04x (hi8=0x%02x) [#%u]",
-                s->pc, op, hi8, s->unimpl_count);
         s->last_unimpl = op;
     }
     return consumed + s->lk_used;
