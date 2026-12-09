@@ -10,48 +10,24 @@
 #include "calypso_bsp.h"
 
 static uint16_t data_read_locked(C54xState *s, uint16_t addr);
-/* DEMODIO: forward declaration - the helper is defined further down, but its
- * caller data_read comes first. */
-
-/* FBWATCH: FB-dispatch probe behind its own env (CALYPSO_FBWATCH=1), resolved
- * once into a static int so the hot path costs one int test. Deliberately NOT
- * routed through calypso_debug_enabled: the master gate must stay 0 to keep the
- * 127 debug gates short-circuited and QEMU real-time. Declared here because
- * data_read_locked uses it. Watches page reads, d_fb_det and the canary. */
 
 uint16_t data_read(C54xState *s, uint16_t addr)
 {
-    /* Mailbox monitor: logs the value as found in memory on entry. The few cells
-     * synthesized further down (FB-STREAM) show up on the write side anyway.
-     * Placed BEFORE the fast path: c54x_exe runs with c54x_rapide and
-     * CALYPSO_MAILBOX=1 must still produce its file. Monitor off, the cost is
-     * one int load (calypso_mbx_actif) per access. */
+    /* Mailbox monitor (CALYPSO_MAILBOX=1): the value as found in memory. Off, the cost is one
+     * int load (calypso_mbx_actif) per access. */
     calypso_mbx(MBX_DSP_RD, addr, s->data[addr], 0, s->pc, 0, s->insn_count);
     return data_read_locked(s, addr);
 }
 
-/* RMAP: aggregated map of the addresses READ by the PCs of a range. Mirror of
- * WMAP. */
-uint16_t g_rmap_pclo, g_rmap_pchi;
-
 static uint16_t data_read_locked(C54xState *s, uint16_t addr)
 {
-    /* All the read probes (DTASKD-WATCH .. FBWATCH-PAGE-RD: RMAP, FLOWTRACE,
-     * read_stats, histograms, WATCH-READ, ...) only read and count: behind the
-     * C54X_SONDES switch. The semantics (timers, MMR, API RAM, FORCE_3FAD_KERNEL
-     * crutch) follow below. */
-       /* C54X_SONDES: read probes */
-    /* Timer registers (0x0024-0x0026) - read returns current value */
     if (addr == TIM_ADDR) return s->data[TIM_ADDR];
     if (addr == PRD_ADDR) return s->data[PRD_ADDR];
     if (addr == TCR_ADDR) {
-        /* TCR: PSC is read from bits 9:6, rest from stored value */
         uint16_t tcr = s->data[TCR_ADDR] & ~TCR_PSC_MASK;
         tcr |= (s->timer_psc & 0xF) << TCR_PSC_SHIFT;
         return tcr;
     }
-
-    /* MMR region */
     if (addr < 0x20) {
         switch (addr) {
         case MMR_IMR:  return s->imr;
@@ -82,400 +58,56 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
         default: return 0;
         }
     }
-
     /* API RAM (shared with ARM) */
-    if (addr >= C54X_API_BASE && addr < C54X_API_BASE + C54X_API_SIZE) {
-        if (s->api_ram) {
-            uint16_t val = s->api_ram[addr - C54X_API_BASE];
-            /* Log ALL API reads during interrupt handler (first 100) */
-            return val;
-        }
+    if (addr >= C54X_API_BASE && addr < C54X_API_BASE + C54X_API_SIZE && s->api_ram) {
+        return s->api_ram[addr - C54X_API_BASE];
     }
-
-    /* Log data reads during SINT17 handler (PC in 0xFFC0-0xFFFF) */
-
-    /* PROBE-3FAD-GATE (gate CALYPSO_PROBE_3FAD_GATE, cap 200, no cost when OFF):
-     * captures the exact value read by BITF *(0x3fad),#0x8000 at 0x8753, the only
-     * lock on the FB dispatcher (CC 0xa0a0 -> kernel 0xa076). Nothing else blocks
-     * the sweep, so bit15 of 0x3fad alone decides.
-     *   val & 0x8000      -> TC=1, the kernel runs.
-     *   val & 0x8000 == 0 while RX-FBFLAGS set it -> a per-frame clearer
-     *   (76f8 3fad 0000, XPC=0 at 0xace8/0xad04/0xad24 or XPC=2 overlay at
-     *   0x28040/0x282d0) wiped it between the BSP write and the DSP sweep. */
-
     return s->data[addr];
 }
 
 static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val);
 
-/* Stack-write ring (ORPHAN trace): records data writes into the stack area so
- * that, at the POPM ST0 at 0xf48b, the writer of the popped slot can be named
- * (clobber below SP, circular / dual-operand family). No writer at dump time
- * means nobody wrote the slot in this frame: the slot is stale and SP is
- * misaligned (a POP with no matching PUSH). */
-
-/* SCRATCH-WR (CALYPSO_SCRATCH_WR, default OFF, read-only) - is the FIRS
- * coefficient table ever written?
- * Measured: prog[0x61..0x66]=0xF4E4 (filler) and data[0x61..0x66]=0 at execution
- * time. Program space 0x0000-0x6FFF is covered by no ROM file (PROM0 starts at
- * 0x7000), and that is exactly where pmad=0x61 falls.
- *   no write   -> a ROM segment is missing
- *   late write -> an ordering problem
- * Every write in BOTH spaces is stamped with insn and PC, with a periodic
- * summary so that "nothing written" cannot be read as "probe silent". */
-
-void scratchwr_note(C54xState *s, uint16_t a, uint16_t v, const char *espace)
-{
-    return;
-}
-
-/* origin of the last TOA written by the ROM (see the probe on 0x08fa) */
+/* origin of the last TOA written by the ROM (read by pont.c for its [sb] line) */
 int g_toa_grille = -1, g_toa_valeur = 0;
-unsigned g_toa_seq = 0;
 
-/* a_pm (R pages, 0834h-0836h / 0848h-084Ah): the core writes what the ROM writes. The one
- * exception is the zero the PM task stores there (PROM0 0xb446, page zero-fill): on silicon an
- * integrator then posts the measured power from a register of the RF side that is not
- * modelled, so that zero becomes the power model. Any other value (the checksum task writes
- * its version and sum here, PROM0 0xafb2 / 0xafed) and the zeros of the checksum task are
- * stored as is. */
+/* a_pm / D_PM from the measured downlink magnitude (CALYPSO_PM_RSSI, default 1), ONLY ONCE THE L1
+ * OF THE ROM RUNS (an IDLE executed since the reset): a boot loader such as the osmocom-bb DSP
+ * dumper (bl_stage3.S, never idle) uses the whole API RAM as its transfer buffer, and the model
+ * would replace six words of every block. */
 static bool apm_modele(const C54xState *s, uint16_t addr, uint16_t val, bool rom_ecrit)
 {
     if (!rom_ecrit || val != 0) return false;
     if (!((addr >= 0x0834 && addr <= 0x0836) || (addr >= 0x0848 && addr <= 0x084A))) return false;
-    /* d_task_md of the two W pages (API 0x04 / 0x18): 33 = CHECKSUM_DSP_TASK */
+    /* CHECKSUM task (33): a_pm carries the code version and sum, not a power */
     if ((s->data[0x0804] & 0x7FFF) == 33 || (s->data[0x0818] & 0x7FFF) == 33) return false;
     return true;
 }
 
 void data_write(C54xState *s, uint16_t addr, uint16_t val)
 {
-    {                     /* see calypso_c54x.h */
-        /* the one functional substitution of the slow path: a_pm from the
-         * measured downlink magnitude (CALYPSO_PM_RSSI, default 1) */
-        /* [2026-12-03] ONLY ONCE THE L1 OF THE ROM RUNS (an IDLE executed since the reset). The
-         * power model stands in for the measurement that L1 stores in a_pm / D_PM. A boot loader
-         * is not that L1: the osmocom-bb DSP dumper (bl_stage3.S, never idle) uses the whole API
-         * RAM as its transfer buffer, through gadgets of the ROM, and six words of every block
-         * came out as the model (0x0980) instead of the memory read. */
-        const bool rom_ecrit = s->idle_vu;
-        if (apm_modele(s, addr, val, rom_ecrit))
-            val = calypso_bsp_rssi_apm_suivante(NULL);   /* next window, in order (calypso_bsp.c) */
-        if (rom_ecrit && (addr == 0x0831 || addr == 0x0845)) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
-        /* mailbox monitor also on the fast path (see data_read) */
-        calypso_mbx(MBX_DSP_WR, addr, val, s->data[addr], s->pc, 0, s->insn_count);
-        data_write_locked(s, addr, val);
-        return;
-    }
-    scratchwr_note(s, addr, val, "data");
-    /* HANDLER-WATCH - CALYPSO_DISPATCH_PROBE=1, read-only.
-     *
-     * data[0x43d8] is the CURRENT handler slot; the dispatcher does
-     *     0xb01c  ld   *(0x43d8), A
-     *     0xb01e  cala A
-     * and [2026-08-03] it always calls 0xab38, the shared RET of empty slots.
-     * The whole RX chain therefore reduces to who writes this cell, and why
-     * never 0xa5cd.
-     *
-     * Watching the WRITE rather than a PC is deliberate: a PC watch is easy
-     * to aim at the operand instead of the instruction, and watching the cell
-     * also catches writers that have not been identified yet. */
-    /* Mailbox monitor (calypso_mailbox.h). Must stay FIRST: s->data[addr] still
-     * holds the old value here. Costs one inline int test when off, and
-     * data_write is a hot path. */
+    const bool rom_ecrit = s->idle_vu;
+    if (apm_modele(s, addr, val, rom_ecrit))
+        val = calypso_bsp_rssi_apm_suivante(NULL);   /* next window, in order (calypso_bsp.c) */
+    if (rom_ecrit && (addr == 0x0831 || addr == 0x0845)) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
     calypso_mbx(MBX_DSP_WR, addr, val, s->data[addr], s->pc, 0, s->insn_count);
-
-    /* WATCH-ACD (gate CALYPSO_WATCH_ACD): does the DSP write a_cd by opcode?
-     * A_CD-WR (watch_write_zone_check, 0x09d2..0x09e0) already covers the zone
-     * ungated and logs the first 500 writes; it is the reference, WATCH-ACD only
-     * a targeted duplicate. */
-    /* WATCH-2A00 (gate CALYPSO_WATCH_2A00): traces every OPCODE write to the IQ
-     * buffer 0x2a00..0x2a07. feed_iq writes s->data[] directly, bypassing
-     * data_write, so anything seen here is a DSP opcode writer; s=%p lets the
-     * pointer be compared with feed_iq's. */
-    /* WATCH-9200 (gate CALYPSO_WATCH_9200): the demod (0x9fab-0x9fb5) reads
-     * 0x9210-0x9218 / 0x9260-0x9261 as its IQ source, but they stay constant
-     * (0xff06/0x04a3), leaving workzone 0x2a00 flat. Traces every opcode write
-     * to the region to find whether anything feeds it per frame, and from where. */
-    /* WATCH-RESULT (gate CALYPSO_WATCH_RESULT): traces OPCODE writes to the
-     * native FB result cells, confirmed against the osmocom NDB layout -
-     * d_fb_det 0x08F8, a_sync_demod TOA/PM/ANGLE/SNR 0x08FA..0x08FD. Shows what
-     * the native correlator produces even while d_fb_det stays 0. */
-    /* WATCH-0810 (gate CALYPSO_WATCH_0810): traces every DSP-side write to
-     * data[0x0810] (d_ctrl_system, B_TASK_ABORT is bit15) with the writing PC.
-     * Companion of ARM-WRITE-0810 on the trx side: together they say who re-sets
-     * bit15 after the ARM clears it. The CTRLSYS wire writes s->data[] directly,
-     * bypassing data_write, so its absence here identifies it as the re-setter.
-     * Cap 200. */
-    /* WRITE-WATCH (read-only, cap 80): who writes 0x434f (FIFO write pointer),
-     * 0x434e (FIFO read pointer) and 0x3f6d (go-live soft vector), and from which
-     * PC. Separates an active write from a leftover reset value: whether the FIFO
-     * is really initialized, and whether the soft vector is actively pointed at
-     * 0xa4df. */
-    /* F70-SETBIT1 (read-only, cap 40): bit1 of data[0x3f70] is the flag that
-     * leaves the wait loop (tested at 0xa4d4, RET if TC). Logs only when bit1
-     * (0x0002) is written; never firing means the DSP never raises "frame ready".
-     * Known writers of 0x0002: 0x710c, 0xa5bd, 0xb3ef, 0xde9c. */
-    /* VEC-INSTALL (read-only, cap 200): the runtime vector table lives in DARAM
-     * at 0x0080 (IPTR=1, OVLY). Measured cold: vec19 (FRAME) at 0xcc and vec21
-     * (BRINT0) at 0xd4 are RETE (0xf4eb) / NOP stubs, while vec17/20/22/24..
-     * carry real handlers (FB 0xf8xx). Watches the 8 words of those two slots
-     * plus any word 0 of the table [0x80..0xFC] receiving an FB branch (0xf8xx),
-     * to say whether the firmware ever installs a real branch there, and when. */
-    /* TASKTAB-WR (read-only): who seeds data[0x4c5b/0x4c5c], the task table read
-     * by LD *(0x4c5c),A followed by CALA, expected to come from the FRAME handler
-     * at 0xA04C. No write means never seeded: CALA with A=0 lands in the boot
-     * stub. */
-    /* ARM<->DSP coherence sentinel (CALYPSO_FBDET_SENTINEL=1): forces every DSP
-     * write of d_fb_det (0x08f8) to 0xDEAD. The ARM reads that word through
-     * arm=0x01f0 -> s->dsp->data[0x08f8] (calypso_trx.c), so the "ARM RD
-     * d_fb_det" probe (TRX token) then shows:
-     *   ARM reads 0xDEAD -> same cell, memory is coherent; look at PM/threshold.
-     *   ARM reads 0x0000 -> ARM<->DSP desync. */
-    {
-        {
-            /* Force a_pm (rxlev) on the array the ARM actually reads:
-             * calypso_trx.c reads s->dsp->data[off/2+0x800], not api_ram. The
-             * DSP writes 0 there (no real measurement), so the calibrated
-             * trf6151 value is substituted to keep rxlev stable. */
-            {
-                /* Hardware RSSI integrator model - the native pm_meas. On
-                 * real Calypso the PM task (md=1) does NOT compute a_pm from
-                 * the samples: the DSP zero-fills the result page (PROM0
-                 * 0xb446, `stl *AR1+,A` in rptb 80), then an integrator reads a
-                 * power register on the ABB/RF side and posts a_pm. That
-                 * register is not in the modelled ADC, so it is derived from
-                 * the real downlink magnitude the BSP measures. The
-                 * MAV_REF -> RF_REF anchor is frontend calibration, like the
-                 * trf6151 gain, not a decreed value: two different signals give
-                 * two different a_pm. */
-                /* db_r layout: d_task_ra(7), a_serv_demod[4](8..11),
-                 * a_pm[3](12..14), a_sch[5](15..19). a_pm read page 0 = word 12
-                 * = data[0x28+12+0x800] = data[0x834..0x836]; page 1 =
-                 * data[0x3C+12+0x800] = data[0x848..0x84A]. 0x830/0x844 are
-                 * a_serv_demod, not a_pm. */
-                const bool rom_ecrit = s->idle_vu;   /* see the fast path above */
-                if (apm_modele(s, addr, val, rom_ecrit))
-                    val = calypso_bsp_rssi_apm_suivante(NULL);   /* next window, in order (calypso_bsp.c) */
-                if (rom_ecrit && (addr == 0x0831 || addr == 0x0845)) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
-            }
-        }
-    }
-    /* ORPHAN: tracks direct stores in [0x1100..0x1140] (legitimate vector vs
-     * untouched). Slots above SP_base are never reached by a push. */
-    if (addr >= STKSLOT_LO && addr <= STKSLOT_HI) {
-        int _si = addr - STKSLOT_LO;
-        g_stkslot_wpc[_si] = s->pc;
-        g_stkslot_wop[_si] = prog_fetch(s, s->pc);
-        g_stkslot_written[_si] = 1;
-    }
-    /* MVPD overlay occupancy : count writes to [0x0080..0x27FF] during
-     * boot phase. Env-gated CALYPSO_MVPD_TRACE=1. */
-    /* FBMODE-WR: who writes d_fb_mode (0x08f9) and with which value (wide vs
-     * narrow search)? Switching to narrow after the boot reject means no more
-     * cold acquisition. */
-    /* ANGLE-WR: who writes a_sync_demod ANGLE (0x08fc), TOA (0x08fa) and SNR
-     * (0x08fd), the output of the real FCCH frequency detector. Captures A/B
-     * (complex correlation) and the reference pointers AR3/4/5 at the store, to
-     * name the actual frequency-correlation site. Cap 40. */
-    /* [2026-09-19] A_SCH-WR: which R page does the ROM write its SB result to,
-     * and what does d_dsp_page say at that instant? a_sch[0,1,3,4] sit at
-     * 0x0837..0x083b (R page 0) and 0x084b..0x084f (R page 1) per calypso_api.h
-     * (API_R_PAGE + RP_A_SCH). If the ROM writes the page the firmware is not
-     * reading, the firmware decodes a stale cell -- which is what an SB result
-     * that is wrong yet repeatable looks like. */
-    if (addr >= 0x08fa && addr <= 0x08fd) {
-        static unsigned aw = 0, awz = 0;
-        /* [2026-09-19] Only the NON-ZERO stores are of interest, and the cap of
-         * 40 never reached them: measured, the first 40 writes are all 0x0000
-         * from a single clearing site (PC 0xb2cf/b2d2/b2d5/b2d8, the four cells
-         * in four consecutive instructions), so the probe filled up on the
-         * memset and never showed the detector. Zeros are counted and reported
-         * once every 2000 instead. */
-        if (val == 0) {
-            if (++awz % 2000 == 1)
-                ;
-        } else if (aw < 200) {
-            aw++;
-        }
-    }
-    /* MTTCG lock: see data_read above. */
-    qemu_mutex_lock(&calypso_pcb_daram_lock);
     data_write_locked(s, addr, val);
-    qemu_mutex_unlock(&calypso_pcb_daram_lock);
 }
-
-/* FLOWTRACE: chronological R/W log of [0x2800,0x3000) into
- * /tmp/calypso_flow.txt, with a line budget in CALYPSO_FLOWTRACE. */
-
-
-/* WMAP: aggregated map of the writers of a data[] range. An aggregate, not a
- * stream: no line cap, so no window can be missed by truncation. Periodic output
- * gives PC, count, distinct values, min/max. */
-struct c54x_g_wmap_s g_wmap[WMAP_PCS];
-int      g_wmap_n;
-uint16_t g_wmap_lo, g_wmap_hi, g_wmap_lo2, g_wmap_hi2;
-
-static void wmap_dump(void)
-{
-    for (int i = 0; i < g_wmap_n; i++) {
-        for (int k = 0; k < g_wmap[i].nv && k < 8; k++)
-            ;
-    }
-}
-
-/* Heartbeat: proves the probe is alive even at zero writes. Called on every
- * write outside the range; prints once per 5e6 global writes, repeating the
- * total INSIDE the range (0 there is a real zero). */
-
-
-/* DEMODIO: per-access trace of the demod loop (PC range + insn threshold). */
-uint16_t g_dio_pclo, g_dio_pchi;
 
 static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
 {
-    /* [2026-09-19] A_SCH-WR2: the twin probe in data_write() never fired on
-     * a_sch while its ANGLE-WR neighbour did, so these writes take the OTHER
-     * path. Here the ADDRESS is the function's own argument, so the attribution
-     * is exact -- unlike a before/after snapshot per instruction, which the ARM
-     * writing the same shared mapping from another process can fool. */
-    /* [2026-09-19] TOA-LAW: the firmware wants a ToA of 23 and never sees it;
-     * the measured values form a ladder of 48 (48, 96, 144, 192...). The ROM
-     * stores a_sync[TOA] at 0x795a and the stored word equals B, with T holding
-     * the constant 48 loaded at 0x7953. Capture B, T and the pointers on every
-     * such store to get the law instead of guessing it. */
-    /* ANGLE-LAW: same treatment as the TOA, which has TWO producers separated
-     * by AR2 (0x0cce = a grid, anything else = a real measurement). The angle is
-     * written by the ROM at 0x798b; if it also has two populations, one of them
-     * may measure correctly while the wrong one is consumed. */
-    /* BUF-0cce: the TOA (grid of 48) and the angle (uncorrelated noise) are
-     * BOTH degraded when AR2=0x0cce, i.e. what the correlator reads there does
-     * not carry the signal. Direct test -- the FCCH is a pure tone, so at
-     * 1 sample/symbol it rotates by +pi/2 per sample with a coherence ~1.
-     * Coherence and dphi are measured ON THE BUFFER CONTENT at the moment the
-     * FB task returns its result. */
-    /* Pure write probes BUF-0cce, ANGLE-LAW: behind the C54X_SONDES switch. */
-       /* C54X_SONDES: BUF-0cce, ANGLE-LAW */
-    if (addr == 0x08fa) {
-        /* Two TOA producers come out of the SAME instruction 0x795a, separated
-         * by AR2: 0x0cce gives 100% multiples of 48 (a grid, not a measurement),
-         * any other pointer gives fine values. The origin is flagged to know
-         * which one the SB task consumes. */
-        if (s->pc == 0x795a) {
-            g_toa_grille = (s->ar[2] == 0x0cce);
-            g_toa_valeur = (int)(int16_t)val;
-            g_toa_seq++;
-        }
-        /* The seam. A TOA falling 100% on a multiple of 48 samples = 96 words
-         * = one DMA page means the buffer carries a discontinuity at every page
-         * boundary. The words on both sides of the boundaries (96 and 192) of
-         * buffer 0x0cce are printed: on a continuous GMSK burst, |IQ| is almost
-         * constant and nothing should jump there. */
-        /* g_toa_* above feeds the bridge (pont.c): stays active. COUTURE and
-         * TOA-LAW are pure probes. */
-           /* C54X_SONDES: COUTURE, TOA-LAW */
+    /* Two TOA producers come out of the same instruction 0x795a, separated by AR2: 0x0cce gives
+     * multiples of 48 (a grid), any other pointer fine values. */
+    if (addr == 0x08fa && s->pc == 0x795a) {
+        g_toa_grille = (s->ar[2] == 0x0cce);
+        g_toa_valeur = (int)(int16_t)val;
     }
-    /* A_SERV-WR: read_sb_result (prim_fbsb.c:148) reads
-     * dsp_api.db_r->a_serv_demod[], i.e. the R PAGE at words 8..11 =
-     * 0x0830..0x0833 (page 0) and 0x0844..0x0847 (page 1) -- NOT the NDB
-     * a_sync_demod 0x08fa..0x08fd that read_fb_result reads. If nobody writes
-     * those cells, the SB reads dead data: st->snr stays zero, the test
-     * `snr > AFC_SNR_THRESHOLD` always fails and ALL the AFC measurements are
-     * flagged invalid -- the sliding average then never emits. */
-    /* SRC-3fa4: the four SB results come out of four work cells, read by the
-     * ROM at 0xb1e7..0xb1f5:
-     *   0x3fa4 -> TOA    0x3fa5 -> PM    0x3fa7 -> ANGLE    0x3fa6 -> SNR
-     * The AFC needs the SNR to exceed AFC_SNR_THRESHOLD=2560 for 8 valid
-     * measurements per window of 40. The probe traces who writes 0x3fa6, and
-     * with what. */
-    /* SNR-BINAIRE: the published SNR is either 16384 (0x4000, the "good
-     * signal" constant the ROM also sets at 0x798d) or a one- or two-digit
-     * value -- nothing in between. To tell a good burst from a bad one, the
-     * coherence of buffer 0x0cce is measured AT WRITE TIME, together with the
-     * multiframe phase: an FCCH (fn%51 in {0,10,20,30,40}) is a pure tone,
-     * coherence ~1 and dphi=+pi/2 at 1 sample/symbol. */
-    /* DECALAGE: the SNR verdict is NOT correlated with the buffer content;
-     * when a real FCCH is there the DSP sees it perfectly (coherence 0.999,
-     * dphi +1.565 for +1.571 theoretical), so the signal and the estimator are
-     * fine and it is the INSTANT of the evaluation that is shifted relative to
-     * the deposit. Each evaluation is paired with the last DMA deposit and the
-     * frames separating them are counted. */
-    /* CRC-CELL: the SB status is formed at 0x98b3/0x98b4 -- A takes 0x8000
-     * (B_BLUD alone) then 0x8100, instruction 0x98b4 having 0x2bf8 and 0x0c08
-     * as operands. If data[0x0c08] carries 0x0100, it is the CRC verdict cell,
-     * and its writer is the decoder itself. */
-    /* Pure probes CRC-CELL .. DISPTAB-WR (including dio_note, wmap_note,
-     * flow_log): behind the switch. */
-       /* C54X_SONDES : CRC-CELL .. DISPTAB-WR */
-    /* @BEQUILLE - DEMOD_NOCLOBBER  (CALYPSO_DEMOD_NOCLOBBER, default OFF)
-     *   masque  : the emulated demod stage (PC 0x9fb8 = I, 0x9fe2 = Q) fills
-     *             the correlator input buffer [0x2a00,0x2b28) with constant
-     *             pairs (0000,52ed) and overwrites the real FCCH laid down
-     *             by feed_iq; the real branch is a demod that consumes the
-     *             RX I/Q instead of producing constants. Here the write is
-     *             DROPPED (return) instead of the producer being fixed.
-     *   retirer : as soon as the demod stage 0x9f95-0x9fe2 reads a real I/Q
-     *             source, or FB_IQ_OWNS=1 makes feed_iq the sole owner of
-     *             0x2a00.
-     */
-    /* [2026-09-23] Sondes pures B4 .. WATCH-VEC : derriere l'interrupteur. */
-       /* C54X_SONDES : B4 .. WATCH-VEC */
-
-    /* The DROM LUT column is read-only (SPRU172C: with PMST.DROM=1 the DSP ROM
-     * in data space is read-only).
-     *
-     * The dispatcher reads a per-task LUT at data[(DP<<7)|0x07] = 0x9187, 0x9207,
-     * 0x9287... (always offset 0x07, DP = task number). A walking `STH B,*AR2+`
-     * in the RPTB body [0x815E..0x8176] corrupted 0x9207 (0xff72 -> 0xf6b7), so
-     * CALAD-A became 0x70c3 - the CALA-A opcode itself in PROM0 - instead of the
-     * MAC routine 0x8239. Each self-call pushed one word until SP reached MMR_SP
-     * (0x0018) and the push aliased SP itself.
-     *
-     * Only the offset-0x07 column is protected. A whole-DROM guard breaks the
-     * firmware scratch at other offsets (0x00/0x42/0x60...), which then reads
-     * back stale and wedges the DSP at 0xebf0.
-     *
-     * The guard is deliberately NOT conditioned on PMST.DROM: on a 459M-insn run
-     * PMST=0x70c4 appeared 149 times - PMST (MMR 0x1D) itself clobbered by the
-     * self-CALA at 0x70c3 - which cleared DROM (bit 0x08) and disabled the guard,
-     * re-corrupting the LUT: a self-sustaining loop (148838 self-CALAs). The
-     * firmware never legitimately runs with DROM=0 (legitimate PMST is
-     * 0xffa8/0xffb8, DROM=1 in both). Drops silently, like silicon. */
+    /* Word 7 of each 128-word page of 0x9000..0xDFFF: a self-CALA at 0x70c3 cleared DROM and
+     * re-corrupted the LUT in a loop. The firmware never legitimately runs with DROM=0: the
+     * write is dropped, like silicon. */
     if (addr >= 0x9000 && addr <= 0xDFFF && (addr & 0x7F) == 0x07) {
         return;
     }
-
-    /* Pure probes FBDB, COEFFS-WR: behind the switch. The INVARIANT that
-     * follows stays active (it can report/stop). */
-       /* C54X_SONDES : FBDB, COEFFS-WR */
-    /* INVARIANT (gate CALYPSO_INVARIANTS, default off): correlator pointers.
-     * AR4 (write pointer) must take more than 2 distinct values, otherwise it is
-     * a 2-word loop. AR5 (I/Q read pointer) must stay inside the buffer
-     * [0x2a00..0x2b27], otherwise the correlator reads outside it and the kernel
-     * at 0xa076 is never reached. */
-    if (addr >= 0x2bc0 && addr <= 0x2bff) {
-        static uint32_t pw;
-        static uint16_t ar4_seen[8];
-        static int ar4_n;
-        uint16_t a4 = s->ar[4], a5 = s->ar[5];
-        if (ar4_n < 8) {
-            int f = 0;
-            for (int i = 0; i < ar4_n; i++) { if (ar4_seen[i] == a4) { f = 1; break; } }
-            if (!f) ar4_seen[ar4_n++] = a4;
-        }
-        if (++pw == 2000) {
-            calypso_invariant("correlator_ar4_sweeps", ar4_n > 2,
-                              "AR4 (write ptr): %d distinct value(s) over %u writes",
-                              ar4_n, pw);
-        }
-        calypso_invariant("correlator_ar5_in_iq_buffer",
-                          a5 >= 0x2a00 && a5 <= 0x2b27,
-                          "AR5 (read ptr I/Q) = 0x%04x OUTSIDE buffer [0x2a00..0x2b27]", a5);
-    }
-    /* [2026-09-23] Sondes pures A_CD-WR .. DARAM[0x40..0x90] : derriere
-     * l'interrupteur. */
-       /* C54X_SONDES : A_CD-WR .. DARAM[0x40..0x90] */
-    /* Timer registers (0x0024-0x0026) - before MMR check */
+    /* Timer registers (0x0024-0x0026) - before the MMR check */
     if (addr == TCR_ADDR) {
         /* TRB: write 1 -> reload TIM from PRD, PSC from TDDR */
         if (val & TCR_TRB) {
@@ -491,71 +123,18 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
 
     /* MMR region */
     if (addr < 0x20) {
-        /* === BOOT-MMR-WR probe : reach+effect test for boot init STMs ===
-         * The DSP boot is supposed to STM #imm into SP, IMR, AR0..7, BK,
-         * BRC, PMST shortly after the jump from 0xb418->0x76f8. Observed
-         * runtime says SP/IMR/AR4/AR5 never receive their init values, so
-         * either (a) PC never reaches the STM, or (b) the STM handler writes
-         * to the wrong target. This probe answers BOTH : every write to
-         * MMR 0..0x1E during boot phase is logged with PC + opcode + delta,
-         * so we can see what got written, when, by what instruction. */
-        if (s->insn_count <= 300000) {
-            static unsigned bmw_log;
-            const unsigned LIMIT = 800;
-            if (bmw_log < LIMIT) {
-                static const char *names[0x20] = {
-                    "IMR","IFR","??02","??03","??04","??05","ST0","ST1",
-                    "AL","AH","AG","BL","BH","BG","T","TRN",
-                    "AR0","AR1","AR2","AR3","AR4","AR5","AR6","AR7",
-                    "SP","BK","BRC","RSA","REA","PMST","XPC","??1F",
-                };
-                bmw_log++;
-            }
-        }
         switch (addr) {
         case MMR_IMR:
-            /* IMR-ARM (read-only, cap 80): full history of IMR writes
-             * (old -> new) with bit12 = vec28 (scheduler), bit3 = vec19,
-             * bit5 = vec21. Measured IMR=0x52fd (bit12 set) cleared by 0xb37e,
-             * so this names who writes 0x52fd and whether a re-arm follows. */
-            /* The IMR bit9 toggle (0xddf9 ANDM / 0xde84 ORM) is driven by
-             * the TPU - dynamic masking per burst window - and must not be
-             * pinned statically: IMR stays whatever the firmware and TPU
-             * write. The only re-arm kept is the dynamic bit5/BRINT0 fix
-             * (KEEP-IMR in calypso_c54x.c), which restores bit5 only when it
-             * drops. */
-            /* [imr0] (stdout, 40 lines; the [c54x] traces of stderr are filtered by verbosite.c):
-             * an IMR=0000 followed by IDLE leaves the DSP asleep forever. Logged: who zeroes the
-             * IMR, from where, with which return stack. */
-            /* [imrW]: ALL the IMR writes after boot (60 lines), with DP and the words of the DP
-             * page that routine 1:e4d1 (IMR save / restore) reads and writes. */
-            /* IMR GUARD OF THE FR CODEC. Right after an uplink FACCH, the PDROM FR encoder (called
-             * at 0xe3fc, return 0xe3fe) can write A through "STL A,*AR3+%" (0xe7ad, op 0x81d3) with
-             * AR3 ~ 0: IMR 0x7012 -> 0, all DSP interrupts masked, voice port stopped (rint 0),
-             * 27 ms frames, then ">!PM 202" in a loop and the cell lost. The codec never writes
-             * the IMR: that is a corrupted pointer (AR3 traced below). The write is ignored if it
-             * comes from the codec PDROM (0xe000..0xefff, XPC 0). CALYPSO_C54X_GARDE_IMR=0 lets
-             * it through. */
-            if (/*FIGE*/s->xpc == 0 && s->pc >= 0xe000 && s->pc <= 0xefff && s->insn_count > 1000000) {
+            /* IMR GUARD OF THE FR CODEC. Right after an uplink FACCH, the PDROM FR encoder can
+             * write A through "STL A,*AR3+%" (0xe7ad) with AR3 ~ 0: IMR -> 0, all DSP interrupts
+             * masked, voice port stopped, cell lost. The codec never writes the IMR: the write is
+             * ignored when it comes from the codec PDROM (0xe000..0xefff, XPC 0). */
+            if (s->xpc == 0 && s->pc >= 0xe000 && s->pc <= 0xefff && s->insn_count > 1000000) {
                 return;
             }
             s->imr = val; return;
-        case MMR_IFR: {
-            /* IFR-CLEAR-W (unconditional, capped): does the go-live code write
-             * IFR directly (write-1-to-clear) on bit5 (BRINT0) / bit12 (frame)
-             * without ever dispatching - a software acknowledge that throws the
-             * pending interrupt away instead of servicing it? */
-            {   /* IFR-CLEAR-WHO: reports the pending interrupts this clear loses. */
-                s->ifr &= (uint16_t)~val;
-            }
-            return;
-        }
-        case MMR_ST0:  s->st0 = val;
-            /* Whole-ST0 restore (POPM ST0 / STLM): the non-LDP path that
-             * changes DP. This is where DP becomes 0x087. */
-            prog_fetch(s, s->pc); 
-             /* pop/write ST0 */
-            return;
+        case MMR_IFR:  s->ifr &= (uint16_t)~val; return;   /* write 1 to clear */
+        case MMR_ST0:  s->st0 = val; return;
         case MMR_ST1:  s->st1 = val; return;
         case MMR_AL:   s->a = (s->a & ~0xFFFF) | val; return;
         case MMR_AH:   s->a = (s->a & ~((int64_t)0xFFFF << 16)) | ((int64_t)val << 16); return;
@@ -572,76 +151,28 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             if (val >= 0x0800 && val < 0x0900) {
                 return;
             }
-            /* SP GUARD OF THE CODEC. PDROM 0xf15c `st #0x001f, *(0x18)` in DIRECT addressing with
-             * DP=0 gives SP=0x001f (and 0xf152 `st #0x20, *(0x16)` -> AR6): DSP gone to 0x00c0
-             * forever, 28 ms frames, sync lost. Those ST target a page of codec variables: DP is
-             * what is wrong (DP traced here). A stack below 0x0060 (MMR, scratch) makes no sense:
-             * the write is ignored when it comes from the PDROM (0xe000..0xffff, XPC 0).
-             * CALYPSO_C54X_GARDE_SP=0 disables. */
-            if (/*FIGE*/val < 0x0060 && s->xpc == 0 && s->pc >= 0xe000 && s->insn_count > 1000000) {
+            /* SP GUARD OF THE CODEC. PDROM 0xf15c `st #0x001f, *(0x18)` in direct addressing
+             * with DP=0 gives SP=0x001f: DSP gone to 0x00c0 forever. A stack below 0x0060 makes
+             * no sense: the write is ignored when it comes from the PDROM (XPC 0). */
+            if (val < 0x0060 && s->xpc == 0 && s->pc >= 0xe000 && s->insn_count > 1000000) {
                 return;
             }
-              /* site 0: MMR_SP via STL/STM/STLM */
             s->sp = val;
             return;
-        case MMR_BK:
-            /* Who writes BK? BK=0 breaks circular addressing and sends AR2
-             * running away (0xfa98/0xf17c); this names the writer and the value. */
-            {
-            }
-            s->bk = val; return;
+        case MMR_BK:   s->bk = val; return;
         case MMR_BRC:  s->brc = val; return;
         case MMR_RSA:  s->rsa = val; return;
         case MMR_REA:  s->rea = val; return;
-        case MMR_PMST:
-            {
-                /* PMST-WR (read-only, ungated): separates "relocated IPTR 0x140
-                 * lost" from "never emitted". First 300 writes, plus always when
-                 * IPTR is 0x140. */
-            }
-            if (val != s->pmst) {
-                uint16_t new_iptr = (val >> PMST_IPTR_SHIFT) & 0x1FF;
-
-                static uint16_t last_dumped_iptr = 0xFFFF;
-                static unsigned vecdump_count = 0;
-                /* Cap at 8 dumps total - firmware may oscillate between 2-3
-                 * IPTR values thousands of times during a session, and each
-                 * dump emits 32 fprintf lines. Without cap : 250k+ log lines
-                 * = saturates host I/O = bridge stops emitting CLK INDs =
-                 * BTS shutdown "No more clock from transceiver". */
-                if (new_iptr != last_dumped_iptr && vecdump_count < 8) {
-                    vecdump_count++;
-                    last_dumped_iptr = new_iptr;
-                    uint32_t base = (uint32_t)new_iptr << 7;
-                    uint16_t saved_pmst = s->pmst;
-                    s->pmst = val;
-                    for (int vec = 0; vec < 32; vec++) {
-                        uint32_t a = base + vec * 4;
-                        prog_read(s, a + 0);
-                        prog_read(s, a + 1);
-                        prog_read(s, a + 2);
-                        prog_read(s, a + 3);
-                    }
-                    s->pmst = saved_pmst;
-                }
-            }
-            s->pmst = val; return;
-        case MMR_XPC:
-            {
-            }
-            s->xpc = val & 3;
-            return;
+        case MMR_PMST: s->pmst = val; return;
+        case MMR_XPC:  s->xpc = val & 3; return;
         default: return;
         }
     }
 
-
     /* DMA sub-register bank (C54x DMA controller).
      * DMSA (0x0054): sets the sub-register address.
      * DMSDI (0x0055): writes sub-register data, auto-increments DMSA.
-     * DMSDN (0x0057): writes sub-register data, no auto-increment.
-     * DMA channel 0 sub-registers (BSP receive DMA):
-     *   sub 0x00=DMSRC0, 0x01=DMDST0, 0x02=DMCTR0, 0x03=DMMCR0 */
+     * DMSDN (0x0057): writes sub-register data, no auto-increment. */
     if (addr == 0x0054) {
         s->dma_subaddr = val;
         s->data[0x0054] = val;
@@ -649,21 +180,16 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
     }
     if (addr == 0x0055 || addr == 0x0057) {
         uint16_t sa = s->dma_subaddr;
-        if (sa < 24) {  /* 6 channels x 4 regs */
+        if (sa < 24)  /* 6 channels x 4 regs */
             s->dma_subregs[sa] = val;
-            static const char *rnames[] = {"SRC","DST","CTR","MCR"};
-        }
         s->data[addr] = val;
         if (addr == 0x0055) s->dma_subaddr++;  /* auto-increment */
         return;
     }
 
-    /* McBSP sub-register bank (serial port extended config).
-     * SPSA (0x0038): sub-address. SPSD (0x0039): sub-data. */
+    /* McBSP sub-register bank. SPSA (0x0038): sub-address. SPSD (0x0039): sub-data. */
     if (addr == 0x0038 || addr == 0x0039) {
         if (addr == 0x0038) s->spsa = val;
-        else {
-        }
         s->data[addr] = val;
         return;
     }
@@ -673,137 +199,11 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         uint16_t woff = addr - C54X_API_BASE;
         if (s->api_ram)
             s->api_ram[woff] = val;
-        /* FBDET-API, DSP side: api_ram writes to d_fb_det / a_sync_demod. */
-        /* === DSP->ARM STATUS / DEMOD probe (CCCH chain tracing) ===
-         * Track DSP writes to the four critical mailbox regions :
-         *   (1) a_pm[3]  + a_serv_demod[4]  on read page 0  : woff 0x30..0x36
-         *   (2) a_pm[3]  + a_serv_demod[4]  on read page 1  : woff 0x44..0x4A
-         *   (3) a_cd[15] CCCH demod result (CLAUDE.md DWARF) : woff 0x1C2..0x1D0
-         *   (4) a_cd[15] CCCH demod result (shunt DWARF v2)  : woff 0x1D2..0x1E0
-         * If a_serv_demod_WP* never appears -> DSP never advances past
-         * cell-search. If a_cd ranges stay silent -> CCCH demod never
-         * publishes (= bridge GMSK not converging, or task-md chain
-         * never reaches CCCH). */
-        {
-            bool in_serv = (woff >= 0x0030 && woff <= 0x0036)
-                        || (woff >= 0x0044 && woff <= 0x004A);
-            bool in_acd  = (woff >= 0x01C2 && woff <= 0x01E0);
-            if (in_serv || in_acd) {
-                static unsigned cd_log;
-                const unsigned LIMIT = 400;
-                if (cd_log < LIMIT) {
-                    const char *tag;
-                    if (woff >= 0x0030 && woff <= 0x0032) tag = "A_PM_WP0";
-                    else if (woff >= 0x0033 && woff <= 0x0036) tag = "A_SERV_DEMOD_WP0";
-                    else if (woff >= 0x0044 && woff <= 0x0046) tag = "A_PM_WP1";
-                    else if (woff >= 0x0047 && woff <= 0x004A) tag = "A_SERV_DEMOD_WP1";
-                    else tag = "A_CD";
-                    cd_log++;
-                }
-            }
-        }
-        /* Notify the ARM-side mailbox watcher (calypso_trx) so it can
-         * pulse IRQ_API, mirror to dsp_ram, and run the d_fb_det hook.
-         * Without this, DSP writes to NDB cells are invisible to ARM. */
+        /* Notify the ARM-side mailbox watcher (calypso_trx) so it can pulse IRQ_API, mirror to
+         * dsp_ram, and run the d_fb_det hook. */
         if (s->api_write_cb)
             s->api_write_cb(s->api_write_cb_opaque, woff, val);
-        /* Stack-corruption watch: stack push landing in the NDB
-         * mailbox region [0x0800..0x08FF]. Only fires when SP has
-         * already been corrupted into that range. */
-        /* Always log writes to d_dsp_page (0x08D4 ; 0x08E2 = d_dsp_state) */
-
-        /* d_spcx_rif (NDB word 2 = DSP data 0x08D6) - BSP serial port config */
-        /* Full a_sync_demod + d_fb_mode write watch: every cell, no PC filter,
-         * so real fb-det writes and stomp candidates are both caught. Writes from
-         * PC=0x06xx are tagged [STOMP?] for easy grepping.
-         * Three discriminating outcomes for d_fb_mode - the binary "FB matched"
-         * flag the ARM actually tests:
-         *   never written  -> the "FB confirmed" path is never reached
-         *   written as 0   -> the DSP scans but never crosses the threshold
-         *   written non-0 while the ARM reads 0 -> a coherence bug. */
-        if (addr == 0x08F9 || addr == 0x08FA ||
-            addr == 0x08FB || addr == 0x08FC || addr == 0x08FD) {
-            static unsigned ts_log[5] = {0};
-            int idx = (addr == 0x08F9) ? 0 :
-                      (addr == 0x08FA) ? 1 :
-                      (addr == 0x08FB) ? 2 :
-                      (addr == 0x08FC) ? 3 : 4;
-            ts_log[idx]++;
-        }
-        /* d_fb_det (NDB word 36 = DSP data 0x08F8). The firmware FB-det path
-         * treats the correlator output as Q15 signed. Logs every write (thinned
-         * past 200) and dumps the adjacent NDB cells [0x08F0..0x0900] so the
-         * correlator output, the flag and the a_sync_demod fields can be read
-         * together. */
-        if (addr == 0x08F8) {
-            /* Filter out stack-stomp at d_fb_det: only PCs known to be
-             * actual fb-det correlator stores (0x8d33, 0x8eb9, 0x8f51) get
-             * the full per-write log + NDB+DARAM dumps. Other PCs (e.g.
-             * 0xb906 push site, 0x7763/0x7764 SP-overflow) get a counted
-             * one-line tag so we don't lose visibility on them, but they
-             * stop polluting the watch stream. */
-            bool real_fbdet = (s->pc == 0x8d33 || s->pc == 0x8eb9 ||
-                               s->pc == 0x8f51);
-            /* FBDET-DIVERSITY: count distinct values per 1M-insn window.
-             * 1 = DSP pegged on stale data. >5 = real scan. Discriminates
-             * "BSP delivers fresh I/Q" from "DSP recorrelates same window". */
-            if (real_fbdet) {
-                static uint16_t recent_vals[8] = {0};
-                static unsigned next_window = 1000000;
-                static int n_distinct = 0;
-                int seen = 0;
-                for (int i = 0; i < 8; i++) {
-                    if (recent_vals[i] == val) { seen = 1; break; }
-                }
-                if (!seen) {
-                    recent_vals[n_distinct & 7] = val;
-                    n_distinct++;
-                }
-                if (s->insn_count >= next_window) {
-                    n_distinct = 0;
-                    for (int i = 0; i < 8; i++) recent_vals[i] = 0;
-                    next_window = (s->insn_count / 1000000 + 1) * 1000000;
-                }
-            }
-            /* d_fb_det zero-override trace. Measured race window: the DSP
-             * writes a high SNR (e.g. 0x7902, 0x7766) at the fb-det PCs, then
-             * something zeroes d_fb_det before the ARM reads it; the ARM sees 200
-             * times 0x0000, finds no FB and retries L1CTL_FBSB_REQ forever.
-             * Captures EVERY write of 0 to 0x08F8 with full context, to identify
-             * the zeroing PCs and reconstruct the condition (threshold check,
-             * post-correlation reset, error path). Cap 200. */
-            /* Transition trace : non-zero -> zero (the override moment).
-             * Logs whenever d_fb_det was non-zero just before this write
-             * but the new write makes it zero. Cap 100. */
-            /* Non-zero SET trace plus SET->CLEAR delta, the mirror of ZERO-WR.
-             * Captures every write of a non-zero value to 0x08F8 to identify who
-             * sets "FB found" and how many cycles it survives before a clear.
-             * A delta below 100 insn points at an opcode bug hitting immediately;
-             * a delta of thousands of insn is a legitimate timing race between
-             * the DSP set and the ARM read. */
-            if (val != 0) {
-                /* SET event */
-            } else ;
-        }
     }
-
-    /* Log DARAM writes to code target area and count total */
-
-    /* Frame-IT probe: who writes the flags the wedged DSP polls (data[0x006e],
-     * data[0x585f])? Separates an ISR relocation from a hardware write. No write
-     * at all, or a value never matching what is expected, means the flag is never
-     * set and the DSP deadlocks. */
-
-    /* SBSLOT-WR (read-only, cap 300): who writes the SB slots
-     * a_serv_demod[D_TOA] in db_r (p0 data[0x0830], p1 data[0x0844]) and a_sch[3]
-     * (p0 data[0x083a], p1 data[0x084e])? Separates a scatter write from another
-     * writer from never written. Logs PC, opcode, A low and value. */
-
-    /* Who writes d_fb_mode (0x08f9) with garbage (> 1)? The detector runs but
-     * d_fb_mode was measured at 0x435b instead of 0 or 1, so the window or the
-     * scaling is wrong; a runaway AR2 with BK=0 would corrupt it. Names the
-     * corrupter. */
-
 
     s->data[addr] = val;
 }
@@ -961,12 +361,5 @@ uint16_t c54x_revcarry(C54xState *s, uint16_t ar, uint16_t ar0, int sub)
     r = c54x_bitrev16(ar);
     r = (uint16_t)(sub ? (r - c54x_bitrev16(ar0)) : (r + c54x_bitrev16(ar0)));
     r = c54x_bitrev16(r);
-    {   /* Probe: proves the mode is actually exercised and shows the gap with
-         * the flat computation. Capped - never derive a rate from it. */
-        static unsigned n = 0;
-        if (n < 24) {
-            n++;
-        }
-    }
     return r;
 }

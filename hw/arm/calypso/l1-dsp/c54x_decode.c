@@ -206,7 +206,6 @@ uint16_t resolve_lmem(C54xState *s, uint16_t opcode)
  * IRQ entries with their word count. A net_words that drifts instead of
  * staying near 0 means an asymmetry, e.g. IRQ entry pushing one word while
  * FRET pops two, which walks SP until it wraps. */
-struct c54x_g_sp_ledger_s g_sp_ledger;
 
 /* Xmem operand decode, per the XMEM/XMOD/XARX macros of binutils tic54x.h:
  *   XMEM(OP) = opcode bits [7:4], the 4-bit Xmem nibble

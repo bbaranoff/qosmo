@@ -46,10 +46,6 @@ bool c54x_irq_level_check(C54xState *s)
     if (calypso_rhea_dma_irq_level()) {
         s->ifr |= (1u << C54X_IT_DMA_BIT);
     }
-    /* Pure probes LEVELCHK-DBG, LEVELCHK-EMPIRICAL, LEVELCHK-WINDOW (called
-     * at every instruction): behind the C54X_SONDES switch. The interrupt
-     * take that follows is unaffected. */
-       /* C54X_SONDES : LEVELCHK-* */
 
     if ((s->st1 & ST1_INTM) || s->delay_slots != 0) return false;
     /* Do not vector until the ROM has relocated IPTR: reset value 0x1ff puts the

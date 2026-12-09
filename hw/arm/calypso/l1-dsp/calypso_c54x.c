@@ -310,7 +310,7 @@ void c54x_reset(C54xState *s)
     s->data[TIM_ADDR] = 0xFFFF;   /* TIM = max at reset */
     s->data[PRD_ADDR] = 0xFFFF;   /* PRD = max at reset */
     s->rpt_active = false;
-    s->rptb_active = false; { static int _re=0; if (_re<50) {  _re++; } }
+    s->rptb_active = false;
     s->idle = false;
     s->running = true;
     s->cycles = 0;
@@ -436,16 +436,11 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
             c54x_ifr_clear(s, (uint16_t)(1 << imr_bit), "vector-ex");
             s->sp--;
             data_write(s, s->sp, (uint16_t)(s->pc + 1));
-            g_sp_ledger.irq_words_pushed++;
             s->sp--;
             data_write(s, s->sp, s->xpc);          /* XPC is always saved */
-            g_sp_ledger.irq_words_pushed++;
-            g_sp_ledger.irq_entries++;
-            g_sp_ledger.net_words += 2;  /* PC and XPC pushed here, outside the exec ring */
             s->st1 |= ST1_INTM;
             /* Capture the preempted context; the foreground DP is unchanged. */
              g_last_intr_vec = vec; 
-             dp(s);
             s->xpc = 0;                            /* fetch the vector from page 0 */
             uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
             s->pc = (iptr * 0x80) + vec * 4;
@@ -474,16 +469,11 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
         c54x_ifr_clear(s, (uint16_t)(1 << imr_bit), "vector-ex");
         s->sp--;
         data_write(s, s->sp, (uint16_t)s->pc);
-        g_sp_ledger.irq_words_pushed++;
         s->sp--;
         data_write(s, s->sp, s->xpc);              /* XPC is always saved */
-        g_sp_ledger.irq_words_pushed++;
-        g_sp_ledger.irq_entries++;
-        g_sp_ledger.net_words += 2;  /* PC and XPC pushed here, outside the exec ring */
         s->st1 |= ST1_INTM;
         /* Capture the preempted context; the foreground DP is unchanged. */
          g_last_intr_vec = vec; 
-         dp(s);
         s->xpc = 0;                                /* fetch the vector from page 0 */
         uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
         s->pc = (iptr * 0x80) + vec * 4;

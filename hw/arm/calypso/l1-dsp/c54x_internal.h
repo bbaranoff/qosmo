@@ -111,55 +111,11 @@ static inline int asm_shift(C54xState *s)
     return v;
 }
 
-typedef struct {
-    uint64_t per_pc[0x10000];
-    uint64_t total;
-    uint64_t last_log_insn;
-    uint64_t last_summary_insn;
-    uint16_t last_exec_pc;
-} WatchWriteState;
-#define AR_HIST_MAX 64
-typedef struct {
-    uint16_t pc;
-    uint16_t op_last;
-    uint16_t val_last;
-    uint32_t count;
-} ArEntry;
-struct sp_evt { uint16_t pc; uint16_t op; int16_t delta; uint16_t sp; };
-#define STKSLOT_LO 0x1100
-#define STKSLOT_HI 0x1140
-#define STKSLOT_N  (STKSLOT_HI - STKSLOT_LO + 1)
-enum { RR_MMRS, RR_LOW, RR_APIRAM, RR_TARGET, RR_WRAP, RR_OTHER, RR_NUM };
-#define WMAP_PCS 64
-
-/* ---- named structures for the core global state ---- */
-struct c54x_g_wmap_s { uint16_t pc; uint32_t n; uint16_t v[8]; uint8_t nv;
-                uint16_t mn, mx; uint16_t addr0; uint32_t n0; };
-struct c54x_g_sp_ledger_s {
-    uint64_t sp_pushes;        /* SP delta < 0 events */
-    uint64_t sp_pops;          /* SP delta > 0 events */
-    int64_t  net_words;        /* total words pushed - total words popped */
-    uint64_t irq_entries;      /* count of c54x_interrupt_ex actual dispatches */
-    uint64_t irq_words_pushed; /* words written by IRQ entry path (1 or 2 per APTS) */
-    uint64_t last_dump_insn;
-};
-
 /* ---- core global state, defined in one of the .c files ---- */
-extern ArEntry  g_ar_hist[8][AR_HIST_MAX];
 extern int      g_last_intr_vec;
 extern uint16_t g_prev_op;
 extern uint16_t g_prev2_op;
 extern int g_tc_fiable;      /* TC set by CMPM/BITF and untouched since (c54x_exec.c) */
-extern struct sp_evt g_spring[64];
-extern uint16_t g_stkslot_wpc[STKSLOT_N];
-extern uint16_t g_stkslot_wop[STKSLOT_N];
-extern uint8_t  g_stkslot_written[STKSLOT_N];
-extern uint16_t g_rmap_pclo, g_rmap_pchi;
-extern struct c54x_g_wmap_s g_wmap[WMAP_PCS];
-extern int      g_wmap_n;
-extern uint16_t g_wmap_lo, g_wmap_hi, g_wmap_lo2, g_wmap_hi2;
-extern uint16_t g_dio_pclo, g_dio_pchi;
-extern struct c54x_g_sp_ledger_s g_sp_ledger;
 extern bool g_c54x_early_booted;
 
 /* ---- functions shared between the core files ---- */
@@ -186,17 +142,9 @@ static inline uint16_t c54x_prog_fetch_vite(C54xState *s, uint16_t pc)
 }
 #define prog_fetch(s, pc) c54x_prog_fetch_vite((s), (pc))
 
-void a_track_init_lazy(void);
-void a_track_iter(C54xState *s, uint16_t prev_pc, uint16_t prev_op);
-void ar6_at_init_lazy(void);
-void ar6_at_iter(C54xState *s, uint16_t prev_pc, uint16_t prev_op);
-void awrite_log_push(uint16_t pc, uint8_t xpc, uint16_t op, int64_t old_a, int64_t new_a, uint64_t insn);
 void c54x_fire_tint(C54xState *s);
 void c54x_ifr_clear(C54xState *s, uint16_t mask, const char *site);
 bool calypso_fix_enabled(const char *name);
-const char *classify_xfer_op(uint16_t op);
-void corr_entry_track(uint16_t pc, void *s_void);
-void corr_read_dump(const char *trig);
 void corr_trace_init_lazy(void);
 uint16_t data_read(C54xState *s, uint16_t addr);
 void data_write(C54xState *s, uint16_t addr, uint16_t val);
@@ -234,40 +182,16 @@ static inline void c54x_data_write_vite(C54xState *s, uint16_t addr, uint16_t va
 #define data_read(s, a)     c54x_data_read_vite((s), (a))
 #define data_write(s, a, v) c54x_data_write_vite((s), (a), (v))
 #endif
-void fbdb_probe_check_pc(uint16_t pc, void *s_void);
-void force_intm_oneshot_check(C54xState *s);
-void int3_cycle_end_good(C54xState *s, uint16_t return_addr);
-void int3_cycle_start(C54xState *s, uint16_t target_pc);
-void int3_cycle_track_branch(C54xState *s, uint16_t exec_pc, uint16_t exec_op, int consumed);
-void mvpd_trace_dump_if_due(unsigned insn);
-void mvpd_trace_init_lazy(void);
-void nop_guard_dump(C54xState *s, uint16_t pc, uint8_t xpc);
-int pc_in_nop_region(const C54xState *s, uint16_t pc, uint8_t xpc);
-void stuck_probe_check(C54xState *s);
-void xfer_log_push(uint16_t src_pc, uint8_t src_xpc, uint16_t op, uint16_t tgt_pc, uint8_t tgt_xpc, int64_t a_val, uint64_t insn);
 
-void ar_write_track(C54xState *s, unsigned idx, uint16_t new_val);
 uint16_t c54x_circ_ref(uint16_t ar, int step, uint16_t bk);
 bool c54x_cond_true(C54xState *s, uint8_t cc);
 bool c54x_irq_level_check(C54xState *s);
 void c54x_par_postmod(C54xState *s, int ar, int mod);
 uint32_t c54x_prog_xlate(const C54xState *s, uint16_t addr16);
-void corr_read_record(uint16_t addr);
-void fbdb_probe_read_3dc0(uint16_t addr, uint16_t val, uint16_t pc, unsigned insn);
-void fbdb_probe_write_3dc0(uint16_t addr, uint16_t old_val, uint16_t new_val, uint16_t pc, unsigned insn);
-void mvpd_trace_record(uint16_t addr);
-void read_stats_record(uint16_t addr);
-void read_stats_trigger_check(C54xState *s);
 uint16_t resolve_lmem(C54xState *s, uint16_t opcode);
 uint16_t resolve_mmr(C54xState *s, uint16_t opcode);
 uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect);
 uint16_t resolve_xmem(C54xState *s, uint16_t op);
-void rsbx_intm_check(C54xState *s, uint16_t op);
-void scratchwr_note(C54xState *s, uint16_t a, uint16_t v, const char *espace);
-void sp_abs_track(C54xState *s, uint16_t new_val, uint8_t site);
-void st0_ring_rec(C54xState *s, uint16_t val, char kind);
-void throughput_tick(uint64_t insn_count);
-bool watch_write_zone_check(C54xState *s, uint16_t addr, uint16_t val, const char *name, uint16_t lo, uint16_t hi, WatchWriteState *st);
 
 void prog_write(C54xState *s, uint32_t addr, uint16_t val);
 

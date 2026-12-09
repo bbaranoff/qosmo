@@ -17,16 +17,6 @@
  * CALYPSO_NORM_TC=0: NORM does not touch TC (silicon). Default: NORM sets TC
  * on bit39 != bit38 (legacy model). */
 /* BC heuristic probe (CALYPSO_BCTC_SONDE=1): see the BC F82x/F83x. */
-static struct { uint16_t pc, prev; unsigned long n, divergent; } bctc_sites[256];
-static int bctc_nsites;
-static void bctc_sonde_note(uint16_t pc, uint16_t prev, bool diverge)
-{
-    int i;
-    for (i = 0; i < bctc_nsites && bctc_sites[i].pc != pc; i++) { }
-    if (i == bctc_nsites) { if (bctc_nsites == 256) return; bctc_sites[bctc_nsites].pc = pc; bctc_sites[bctc_nsites].prev = prev; bctc_nsites++; }
-    bctc_sites[i].n++;
-    if (diverge) bctc_sites[i].divergent++;
-}
 /* RELIABLE TC ACROSS A MEMORY WRITE. CMPM/BITF (0x60/0x61) set TC; ANDM/ORM/XORM/ADDM #lk
  * (0x68..0x6B) and ST/STM #k (0x76/0x77) do not touch it (SPRU172C). A bc/bcd tc|ntc right after
  * one of those writes, itself right after the CMPM/BITF, therefore tests the real TC. PROM0 0xb81e
@@ -40,11 +30,6 @@ static void bctc_sonde_note(uint16_t pc, uint16_t prev, bool diverge)
  * keep base 0xde57 at every fn%26 = 0: same table overrun. g_tc_fiable follows the chain
  * (calypso_c54x.c). */
 int g_tc_fiable;
-static void bctc_sonde_resume(void)
-{
-    for (int i = 0; i < bctc_nsites; i++)
-        ;
-}
 
 /* BANZ[D] test value (CALYPSO_BANZ_LKADDR, default 1): for MOD 12..15 the
  * address generator output (ARx+lk, pre-modified ARx, or lk) ; otherwise the
@@ -557,13 +542,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
     int consumed = 1;
     s->lk_used = false;  /* reset before each instruction */
 
-    /* DERAIL-EE00 probe: catches jumps into the empty PROM window 0xee00
-     * (op=0x0000). Logs the source PC, its opcode and XPC, which separates a
-     * runaway firmware branch from an XPC paging bug (a legitimate banked
-     * address fetched from page 0). Capped at 12 hits.
-     * [2026-09-23] Sondes pures DERAIL-EE00 .. AR0_DEBUG, derriere
-     * l'interrupteur. */
-       /* C54X_SONDES : DERAIL-EE00 .. AR0_DEBUG */
     uint8_t hi4 = (op >> 12) & 0xF;
     uint8_t hi8 = (op >> 8) & 0xFF;
 
@@ -711,24 +689,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         }
     }
 
-    /* DISP-ENTRY probe (CALYPSO_DEBUG=DISP-ENTRY): tells an interrupt preemption
-     * apart from a clobber. Logs the dispatcher entry at 0x8341 only, with
-     * DP/ST0/SP/AR2, the interrupt state (INTM/IFR/INT3-pending), the context of
-     * the last interrupt served (vector, insn delta, preempted foreground PC and
-     * DP) and the LUT slot that 0x834d will read, data[(DP<<7)|0x07]. A bad entry
-     * has DP != 0x124; if it always coincides with a recent interrupt, the cause
-     * is preemption rather than a stale DP. */
-    /* SBFN-PROBE (read-only, gate CALYPSO_SBFN) ===============================
-     * Answers: which frame does the DARAM buffer hold when the SB task (0x9841)
-     * reads it? calypso_bsp.c documents that by default EVERY frame writes into
-     * 0x2a00, so about 9 non-FCCH bursts land between two FCCH. If SB correlates
-     * an arbitrary burst, the SCH word comes out invalid and the DSP raises
-     * B_SCH_CRC rightly: a TIMING failure, not a processing one.
-     * Prints the fn of the last deposit, fn%51 (SCH frames are {1,11,21,31,41},
-     * GSM 45.002), how many bursts were deposited since the previous SB, and the
-     * buffer amplitude. Writes nothing, so it cannot change behaviour.
-     * [2026-09-23] Sondes pures SBFN, SUBC, MVDD derriere l'interrupteur. */
-       /* C54X_SONDES : SBFN, SUBC, MVDD */
 
     /* DISP-TRACE (CALYPSO_DEBUG=DISP-TRACE): traces the task dispatcher
      * 0x8341..0x8353, which computes the CALAD target (0x8353 = CALAD A). When it
@@ -740,13 +700,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
     /* Coarse default: any MMR write happening inside this opcode handler
      * gets attributed to the opcode family so we can read the trace. */
 
-    /* INTM-TRANS probe: logs every INTM 0->1 transition, with the PC that set it
-     * and the stack return address, to name the caller of an orphan SSBX INTM.
-     * Capped at 200 transitions, otherwise boot floods the log.
-     * [2026-09-23] Sondes pures INTM-TRANS .. NOP-SLIDE (dont COEFFS-DUMP,
-     * D_FB_DET-WR-SITE, READ-AMONT, CORR-PUBLISH-A, ENTER-7740/7700, ...),
-     * derriere l'interrupteur. */
-       /* C54X_SONDES : INTM-TRANS .. NOP-SLIDE */
 
     switch (hi4) {
     case 0xF:
@@ -858,23 +811,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
              * LUT slot read by the dispatcher at 0x834d (ea and value), and the
              * POPM ST0 and LDP that set that DP: the whole culprit chain in one
              * line, unlike DISP-TRACE. */
-            if (is_call && tgt == src_pc && tgt >= 0x7000 && tgt <= 0x70FF) {
-                static int bh_logged = 0;
-                if (!bh_logged++) {
-                    /* Stack around SP: shows the orphan word (0xf487) and its
-                     * neighbours. A plausible ST0 (0x0xxx/0x4xxx, sane DP) sitting
-                     * at SP+-1 means a one-word imbalance; stacked PC-shaped words
-                     * (0xf4xx/0x7xxx) mean a cumulative drain. */
-                    fprintf(stderr, "[c54x]     STACK around SP=0x%04x :", s->sp);
-                    for (int k = -2; k <= 9; k++) {
-                    }
-                    /* SP-event ring: the last 28 push/pop events (pc:op delta).
-                     * A push (delta<0) with no matching pop is the leak.
-                     * The ring is only fed under C54X_SONDES. */
-                       /* C54X_SONDES : SP-EVENTS */
-                    fflush(stderr);
-                }
-            }
             /* When OVLY=1 and src_pc in [0x80, 0x2800], the executed opcode
              * comes from data[] (DARAM), not prog[]. Reflect this in the
              * dump so we see the *actual* bytes that drove the CALA. */
@@ -2735,12 +2671,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
          * Per tic54x-opc.c the F7xx range contains SSBX ST1 (0xF7Bx) and
          * other instructions, NOT LD #k8 (which is at E800-E9FF).
          * Caps at 5 per distinct sub-opcode to avoid spam. */
-        if (hi8 == 0xF7) {
-            static int f7xx_seen[256] = {0};
-            int sub_idx = op & 0xFF;
-            if (++f7xx_seen[sub_idx] <= 100 || (f7xx_seen[sub_idx] % 1000) == 0) {
-            }
-        }
         /* F7Bx: SSBX bit, ST1 (incl. SSBX INTM at F7BB).
          * Per binutils tic54x-opc.c: opcode "ssbx" 0xF5B0 mask 0xFDF0,
          * where bit 9 selects ST0 (0xF5Bx) vs ST1 (0xF7Bx).
@@ -2892,22 +2822,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             if (take) {
                 s->sp--;
                 data_write(s, s->sp, (uint16_t)(s->pc + 2));
-                /* CC leak tracer */
-                {
-                    static uint32_t cc_targets[64];
-                    static uint32_t cc_counts[64];
-                    static int cc_n = 0;
-                    static uint32_t total_cc = 0;
-                    bool found = false;
-                    for (int i = 0; i < cc_n; i++) {
-                        if (cc_targets[i] == op2) { cc_counts[i]++; found = true; break; }
-                    }
-                    if (!found && cc_n < 64) { cc_targets[cc_n] = op2; cc_counts[cc_n++] = 1; }
-                    if ((++total_cc % 100) == 0) {
-                        for (int i = 0; i < cc_n && i < 10; i++)
-                            ;
-                    }
-                }
                 s->pc = op2;
                 return 0;
             }
@@ -3988,12 +3902,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
              * tc_after=1 rarely means the mask/mem_val pattern never yields TC=1,
              * so BC NTC always branches and `ST #1, d_task_d` at PROM 0x9ab1 is
              * never reached. First 200 hits, then one in 1000. */
-            {
-                static uint64_t bitf_tc_set;
-                static uint64_t bitf_tc_clear;
-                if (tc_after) bitf_tc_set++;
-                else          bitf_tc_clear++;
-            }
             return consumed + s->lk_used;
         }
         /* FIX_MPY_MAC_LK — mpy Smem,#lk,dst (0x6200/0xFE00, bit 8 = dst) and
@@ -4204,7 +4112,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 break;
             }
             default:
-                {   }
                 break;
             }
             return consumed + s->lk_used;
@@ -4871,9 +4778,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             addr = resolve_smem(s, op, &ind);
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
-            {   uint16_t _mv = data_read(s, addr);
-                scratchwr_note(s, (uint16_t)op2, _mv, "prog");
-                s->prog[op2] = _mv; }
+            s->prog[op2] = data_read(s, addr);
             return consumed + s->lk_used;
         }
 
@@ -5695,47 +5600,8 @@ int c54x_run(C54xState *s, int n_insns)
 
     /* Run counter, used by the BOOT trace further down. */
 
-    /* Head probes (one pass per call, but the bench and the replay call
-     * c54x_run in slices of 1 to 64 instructions): all pure, behind the
-     * switch. */
-       /* C54X_SONDES : sondes de tete */
 
     while (executed < n_insns && s->running && !s->idle) {
-        /* Cold-reset redirect to the firmware entry point, off by default.
-         * The PROM dump does not contain the Calypso silicon mask-ROM, which
-         * on real hardware runs at reset, sets SP=0x5AC8 plus the MMRs and
-         * jumps to the firmware entry PROM0[0x7120] (prog[0x7120]=0x7718
-         * STM #lk,SP, prog[0x7121]=0x5ac8). The SP==0x1100 gate restricts this
-         * to the cold reset (the silicon reset value): once 0x7120 has set
-         * SP=0x5AC8 the condition no longer holds, so the later sequential
-         * firmware walks through 0xff80 are not hijacked (see SOFT-RESET-TRIG
-         * below, insn > 100k).
-         *
-         * @BEQUILLE - REDIR_LEGACY  (CALYPSO_REDIR_LEGACY, EXISTS, default OFF)
-         *   masks   : the real reset vector 0xff80 -> 0xb410, diverted to stand in
-         *             for the TI mask-ROM missing from the dump.
-         *   remove  : as soon as the real reset handler 0xb410 sets SP=0x5AC8 itself
-         *             (STM #0x5AC8,SP decoded correctly) and the boot runs through
-         *             without over-pop - that is the bug to trace, not to bypass.
-         *   note    : owns INITTAB and REDIR7000; mutually exclusive with
-         *             MASKROM_INIT.
-         */
-        /* Mask-ROM table init, mutually exclusive with redir_legacy (which
-         * already handles 0xff80). */
-        /* @BEQUILLE - MASKROM_INIT  (CALYPSO_MASKROM_INIT, EXISTS, default OFF)
-         *   masks   : same as INITTAB - the missing TI mask-ROM that sets SP=0x5AC8
-         *             and populates the task handler table (0x4c04-0x4c5d) at cold
-         *             reset. Without it the table is zero after the RPTB clear at
-         *             0x8869, entry 0x7120 does BACC d[0x4c5b] = null, and
-         *             0x7025/0xd247/0xc8e9/corr never run. Pushes 0xb410 as return
-         *             address and jumps to 0xc704 (absolute addressing, so it works
-         *             with AR/DP still uninitialised).
-         *   remove  : same condition as INITTAB (table populated by a firmware path).
-         */
-           /* opt-in: forcing the boot op derails from a cold state; kept for A/B */
-        /* Pure probes D247-TRACE .. PROM3-VISIT, behind the switch (none of
-         * them writes the DSP state). */
-           /* C54X_SONDES : D247-TRACE .. PROM3-VISIT */
         /* Top-of-loop SP chokepoint. The end-of-loop SP hook is bypassed by
          * every instruction that exits early (goto unimpl, return, continue, a
          * handler that leaves the dispatch chain): the SP write happens but is
@@ -5787,7 +5653,6 @@ int c54x_run(C54xState *s, int n_insns)
                  * probes miss replayed interrupts. fg_pc is captured BEFORE
                  * s->pc is overwritten by the vector. */
                  g_last_intr_vec = vec; 
-                 dp(s);
                 s->xpc = 0;
                 uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
                 s->pc = (iptr * 0x80) + vec * 4;
@@ -5796,9 +5661,6 @@ int c54x_run(C54xState *s, int n_insns)
 
         /* Record PC in ring buffer */
 
-        /* [2026-09-23] Sondes pures HIT-b906 .. HOT-OPS (INTM-TRANS, SP-WATCH,
-         * SP-DRAIN, CALLSITE, XPC-WR, AR2-WR, histogrammes de PC, ...). */
-           /* C54X_SONDES : HIT-b906 .. HOT-OPS */
 
         /* Track SP changes inside RPTB loops */
         /* Snapshot for the transfer ring, the A-write ring and the NOP-region
@@ -5808,14 +5670,10 @@ int c54x_run(C54xState *s, int n_insns)
          * c54x_ovly_bas) comes out at the same place. */
         (/*FIGE*/(c54x_rapide != 0)) ? 0 : prog_fetch(s, s->pc);
 
-        /* [2026-09-23] Sondes pures EB04 .. BOOT trace, derriere l'interrupteur. */
-           /* C54X_SONDES : EB04 .. BOOT trace */
 
         /* Execute the instruction. */
         int consumed;
         uint16_t exec_pc = s->pc;
-        /* [2026-09-23] Sondes pures FIRS-BANK, CORR-SLIDE, TERMINAL-DISP. */
-           /* C54X_SONDES : FIRS-BANK .. TERMINAL-DISP */
         /* OVLY-TRACE: the frame handler 0x013b..0x0160 (DARAM overlay) derails
          * at the RET in 0x0157 with an empty stack. Traces pc/op/sp of the
          * first pass and dumps the overlay contents, to locate the imbalance
@@ -5841,9 +5699,6 @@ int c54x_run(C54xState *s, int n_insns)
                 s->data[0x435b] = /*FIGE*/0x52ed;   /* default 0x52ed: without bit 4 (TINT), which avoids the firmware clobber at 0xa509 that strips bit 12 (frame). 0x52fd sets bit 4 and breaks the frame, which shows the firmware does not use TINT0 */
             }
         }
-        /* Pure probes SM-TRACE .. A4CD-BC (including CALA-WIDE, which does a
-         * prog_fetch on every PROM0 instruction). */
-           /* C54X_SONDES : SM-TRACE .. A4CD-BC */
         uint16_t exec_op = prog_fetch(s, s->pc);
         /* ANNEAU-EXEC: state BEFORE the instruction (see sp_corrupt_vidage).
          * Evaluated on every pass, hence on every RPT iteration, like AR5-BAS
@@ -5854,8 +5709,6 @@ int c54x_run(C54xState *s, int n_insns)
          * active" from "the instruction just executed IS the RPT that armed
          * it". Consumed by the RPT block at the end of the loop. */
         bool rpt_was_active = s->rpt_active;
-        /* [2026-09-23] Sondes pures FBWATCH-*, derriere l'interrupteur. */
-           /* C54X_SONDES : FBWATCH-* */
         /* CORR-ENTRY tracker (CALYPSO_CORRELATOR_TRACE=1): captures the
          * out -> in transition of the FB-det range [0x8d00..0x9000). */
 
@@ -5873,8 +5726,6 @@ int c54x_run(C54xState *s, int n_insns)
          *   3. the last writer of A (the PC that put 0x0001_70c3 there).
          * On by default, about 3 branches per instruction. */
 
-        /* [2026-09-23] Sondes pures CALA-70C3, derriere l'interrupteur. */
-           /* C54X_SONDES : CALA-70C3 */
 
         {
             /* DISP-ENTRY: predecessor = the PC executed on the previous
@@ -5893,28 +5744,7 @@ int c54x_run(C54xState *s, int n_insns)
             s_last_run_op = exec_op;
         }
 
-        /* [2026-09-23] Sondes pures AR3-TRIP .. LOOPTRACE. */
-           /* C54X_SONDES : AR3-TRIP .. LOOPTRACE */
 
-        /* @BEQUILLE - SEED_5AC8 (+ SEED5AC8_VAL)  (CALYPSO_SEED5AC8, atoi>0, default
-         *              OFF; _VAL defaults to 0x71f4, calypso_wire.env sets 0xa4c7)
-         *   masks   : the population of mem[0x5ac8], the word the terminal RET (0xab38)
-         *             pops to choose the go-live entry. Nothing writes it in this model,
-         *             so the RET lands on PC=0 and storms.
-         *   remove  : when it is known WHO writes mem[0x5ac8] on silicon. This is not a
-         *             fix: in the ROM (PROM0.bin, little-endian) the boot at 0xb405 does
-         *             ST #0xa4df,data[0x3f6d], so the go-live soft-vector is 0xa4df,
-         *             which SKIPS both the IMR arming (0xa4c7 ORM #0x3000,IMR) and the
-         *             enable (0xa4d0 RSBX INTM). Even a "correct" mem[0x5ac8] = 0x71f4
-         *             therefore never arms the IMR; the real cause of the storm and of
-         *             the missing enable is still open.
-         */
-        /* Wired to the DSP's own STM #0x5ac8,SP (PC=0xb382, op=0x7718),
-         * so the seed follows the real stack init rather than an arbitrary
-         * poke at the terminal BACC. Timing is safe: nothing writes
-         * 0x5ac8 between 0xb382 and the RET at 0xab38. */
-        /* [2026-09-23] Sondes pures GOLIVE-WATCH .. IMR-DYN. */
-           /* C54X_SONDES : GOLIVE-WATCH .. IMR-DYN */
         /* @BEQUILLE - KEEP_IMR (+ KEEP_IMR_VAL)  (CALYPSO_KEEP_IMR, EXISTS, default 1
          *              in hack/native/native_helped/wire; fallback value 0x52fd)
          *   masks   : the IMR clobber by 0xb37e (STM #0,IMR), which fires ~47 insns
@@ -5942,33 +5772,7 @@ int c54x_run(C54xState *s, int n_insns)
          * self-referential loop as data[0x4387] -> 0xab38. */
 
 
-        /* @BEQUILLE - FORCE_098  (CALYPSO_FORCE_098=<hexval>, default empty/OFF;
-         *              hack.env)
-         *   masks   : the ARM never sets the d_background handshake cells
-         *             0x098a/0x098c that the phase state machine (0xddeb, 0xde86)
-         *             reads back. They are written non-zero on the DSP side just BEFORE
-         *             the LD *(0x098c) / *(0x098a) of the setters (0xde86 on the GO
-         *             path, 0xde94, 0xb3e4), which tests whether the DSP then takes the
-         *             GO branch at 0xddf5, sets bit 1 and goes live.
-         *   remove  : as soon as CALYPSO_ARM2DSP_BGEN sets those cells through the ARM
-         *             bridge, with the right causality; calypso_hack.env already
-         *             declares the replacement.
-         */
-        /* [2026-09-23] Sondes pures SM-TRACE .. PBRET. */
-           /* C54X_SONDES : SM-TRACE .. PBRET */
 
-        /* @BEQUILLE - GOLIVE_REDIRECT  (CALYPSO_DSP_GOLIVE_BOOT, EXISTS, default OFF)
-         *   masks   : writes s->pc = 0xb3ec when the DSP reaches 0xb3ff, i.e. the
-         *             go-live soft-vector choice the boot ROM does not make in this
-         *             model. The DSP then runs the go-live path in the FOREGROUND,
-         *             setting up its own context - this is a redirect, not a
-         *             vectorisation onto an unset context. Side effect: inhibits
-         *             VEC28-FORCE in c54x_interrupt_ex.
-         *   remove  : when data[0x3f6d] is populated by the ROM path and points at
-         *             0xa4c7.
-         */
-        /* [2026-09-23] Sondes pures DERAIL-ZERO, DERAIL-ORIGIN. */
-           /* C54X_SONDES : DERAIL-ZERO, DERAIL-ORIGIN */
         /* Silent capture of the LUT slot read at 0x834d
          * (LD (DP<<7|0x07)<<1,A). One compare per instruction and no log, so
          * no timing impact. Feeds the BLACKHOLE-CALA probe (self-CALA at
@@ -6037,33 +5841,7 @@ int c54x_run(C54xState *s, int n_insns)
                 }
             }
         }
-        /* PISTE-T: logs EVERY change of the T register inside an instruction
-         * window (CALYPSO_T_LO / CALYPSO_T_HI, in insns). Motivation: every
-         * mpy of the SB chain computes T*Smem with T == 0 while the memory
-         * operands are sane, so who loads T and when has to be measured, not
-         * guessed.
-         * [2026-09-23] Sondes pures PISTE-T .. DECODE-AUDIT derriere
-         * l'interrupteur. */
-           /* C54X_SONDES : PISTE-T .. DECODE-AUDIT */
 
-        /* [2026-09-23] Sondes pures SP event ring (g_spring, g_sp_ledger,
-         * SP-DANGER, ORPHAN) .. XPCWATCH, derriere l'interrupteur. */
-        /* Pure probes TRACEFROM .. TASKGO (SCANREF/SCANFB/SCAN43D8 switch
-         * s->xpc for the duration of the scan and restore it). */
-        /* Pure probes DISPCALL .. B2SEQ-IN. DARAM-DUMP (/dev/shm file read by
-         * tools/corr_iq.py) stays outside the switch. */
-           /* C54X_SONDES : DISPCALL .. B2SEQ-IN */
-        /* DARAM-DUMP (CALYPSO_DARAM_DUMP): writes the correlator input
-         * buffer as binary IQ16, so tools/corr_iq.py --src bursts can
-         * measure coherence and dphi instead of judging by eye. */
-           /* recorded base, see CALYPSO_DARAM_DUMP_ADDR */
-        /* Record only the passes that are searching for FCCH. Without
-         * this guard the _ddmax budget is spent during boot, while
-         * d_fb_mode (0x08f9) is 0, so the dump never shows the FB phase and
-         * reads as "the buffer never contains FCCH".
-         * CALYPSO_DARAM_DUMP_ANYMODE=1 records everything. */
-        /* [2026-09-23] Sondes pures DETECTOR-RUN .. BOOT-BRANCH. */
-           /* C54X_SONDES : DETECTOR-RUN .. BOOT-BRANCH */
 
         /* INT3-CYCLE-TRACE (CALYPSO_INT3_CYCLE_TRACE=1): records the branch
          * decisions taken during the INT3 ISR cycle. */
@@ -6080,16 +5858,6 @@ int c54x_run(C54xState *s, int n_insns)
         #define SP_FLOOR 0x0080
         #undef SP_FLOOR
 
-        /* SP observability:
-         *   (a) sp_trail[256]  : |delta| > 32 events (scheduler reloads, large
-         *                        allocations)
-         *   (b) sp_low watermark: every new low, coalesced per PC on powers of
-         *                        ten
-         * Gated to insn > 33754, i.e. after the normal init stack move
-         * 0x9022 -> 0x5ac8.
-         * [2026-09-23] Sondes pures (trail/sp_low, SP-CATASTROPHE) derriere
-         * l'interrupteur. */
-           /* C54X_SONDES : trail/sp_low, SP-CATASTROPHE */
 
         /* DUAL-OP-INTERPRET diagnostic. Compares the decoder's AR field
          * interpretation (3-bit fields) with the SPRU172C dual-operand
@@ -6300,11 +6068,6 @@ int c54x_run(C54xState *s, int n_insns)
                 s->pc = s->rsa;
             } else {
                 s->rptb_active = false;
-                { static int _re=0;
-                  if (_re<50) {
-                    _re++;
-                  }
-                }
                 s->st1 &= ~ST1_BRAF;
             }
         }
