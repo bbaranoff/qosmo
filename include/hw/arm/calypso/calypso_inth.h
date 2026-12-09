@@ -31,9 +31,6 @@ struct CalypsoINTHState {
     uint64_t frame_eoi;         /* IRQ_CTRL end-of-service writes for the TPU frame IRQ */
 };
 
-/* Acknowledge emitted by the emulated DSP (calypso_c54x.c). Without a C54x
- * layer 1, nobody calls it. */
-void calypso_inth_arm_ack(void);
 
 /* [2026-09-21] End-of-service count of the TPU frame interrupt (IRQ 4): the
  * firmware's irq() reads IRQ_NUM, runs l1_sync(), then writes IRQ_CTRL bit 0

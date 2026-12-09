@@ -506,8 +506,6 @@ int c54x_exec_one(C54xState *s)
         static unsigned n_e, n_m;
         unsigned *n = (s->pc == 0xf0d0) ? &n_e : &n_m;
         if ((*n)++ < 3) {
-            extern void c54x_anneau_vider_stdout(const char *etiquette, unsigned n_max);
-            if (s->pc == 0xf0d0 || *n == 1) c54x_anneau_vider_stdout("fft-dp", 512);
         }
     }
     /* B1 probe (CALYPSO_B1): at the MAC kernel 0xa076, dump the correlator
@@ -844,9 +842,7 @@ int c54x_exec_one(C54xState *s)
                     /* first call outside the ROM: base 0xde57 + state 4 -> list = 0xbc5a; where the base comes from */
                     static unsigned n_hr;
                     if (hors_rom && n_hr++ == 0) {
-                        extern void c54x_anneau_vider_stdout(const char *etiquette, unsigned n_max);
-                        c54x_anneau_vider_stdout("liste-hors", 512);
-                    }
+                        }
                 }
                 /* GUARD: END OF LIST ON AN ENTRY OUTSIDE THE ROM. At every end of TCH, 0xb456 resets the
                  * TCH state data[0x3fba] to -1 and the dispatcher runs once more on base + (-1)*12:
@@ -866,9 +862,7 @@ int c54x_exec_one(C54xState *s)
             if (!is_call && tgt == src_pc) {
                 static unsigned n_soi;
                 if (n_soi++ == 0) {
-                    extern void c54x_anneau_vider_stdout(const char *etiquette, unsigned n_max);
-                    c54x_anneau_vider_stdout("bacc-soi", 512);
-                }
+                    }
             }
             /* FB-ENERGY reroute: the live FB dispatch (CALA at 0xb01e) resolves to
              * the SYMBOL correlator 0x8d00 / stub 0xab38, which never touches the
@@ -1000,7 +994,7 @@ int c54x_exec_one(C54xState *s)
             }
             uint16_t ra = data_read(s, s->sp); s->sp++;   /* pop PC */
             s->st1 &= ~ST1_INTM;
-            { extern int g_piege_pile_on; g_piege_pile_on = 0; }   /* [2026-10-22 22:30] piege pile (c54x_mem.c) */
+            
 
             /* RETE-AUDIT (CALYPSO_RETE_AUDIT=1, default 0).
              *
@@ -1052,9 +1046,6 @@ int c54x_exec_one(C54xState *s)
                         g_vec28_tracing = false;
                     }
                 }
-            if (nx > 3)   /* PROM0..3 = 4 pages; page 3 is legitimate (masked & 3) */
-                C54_DBG("XPC-OOR", "FRET xpc=0x%04x PC=0x%04x SP=0x%04x insn=%u",
-                        nx, s->pc, s->sp, s->insn_count);
             s->xpc = nx & 3;
             {
                 static uint64_t fret_count;
@@ -1774,7 +1765,6 @@ int c54x_exec_one(C54xState *s)
                 return consumed + s->lk_used;
             }
             /* Remaining F4xx: unhandled — treat as 1-word NOP */
-            C54_LOG("F4xx unhandled: 0x%04x PC=0x%04x", op, s->pc);
             return consumed + s->lk_used;
         }
         if (hi8 == 0xF0 || hi8 == 0xF1) {

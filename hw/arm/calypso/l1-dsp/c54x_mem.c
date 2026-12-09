@@ -31,10 +31,6 @@ uint16_t data_read(C54xState *s, uint16_t addr)
 
 /* RMAP: aggregated map of the addresses READ by the PCs of a range. Mirror of
  * WMAP. */
-struct c54x_g_rmap_s g_rmap[RMAP_PCS];
-int      g_rmap_n;
-uint32_t g_rmap_tot;
-int      g_rmap_on = -1;
 uint16_t g_rmap_pclo, g_rmap_pchi;
 
 static uint16_t data_read_locked(C54xState *s, uint16_t addr)
@@ -63,7 +59,6 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
             static int ifr_log = 0;
             if ((s->ifr & 0x0020) && ifr_log < 10) {
                 /* bit 5 = BRINT0 per C54X header (vec 21). */
-                C54_LOG("IFR READ=0x%04x (BRINT0 pending) PC=0x%04x", s->ifr, s->pc);
                 ifr_log++;
             }
             return s->ifr;
@@ -132,9 +127,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val);
  * (clobber below SP, circular / dual-operand family). No writer at dump time
  * means nobody wrote the slot in this frame: the slot is stale and SP is
  * misaligned (a POP with no matching PUSH). */
-StkwEv   g_stkw_ring[STKW_RING_N];
-unsigned g_stkw_idx  = 0;
-int      g_orphan_on = -1;
 
 /* SCRATCH-WR (CALYPSO_SCRATCH_WR, default OFF, read-only) - is the FIRS
  * coefficient table ever written?
@@ -155,24 +147,8 @@ void scratchwr_note(C54xState *s, uint16_t a, uint16_t v, const char *espace)
 int g_toa_grille = -1, g_toa_valeur = 0;
 unsigned g_toa_seq = 0;
 
-uint16_t g_piege_pile_sp; int g_piege_pile_on;   /* see data_write */
 void data_write(C54xState *s, uint16_t addr, uint16_t val)
 {
-    /* STACK TRAP: a `ret` reading 0 at its return address (e.g. PROM1 0x1e9bd, SP=0x5abb) right
-     * after an interrupt sends PC -> 0x0000 and loses the DSP. Between the entry of an interrupt
-     * and its RETE, every write into the 4 words above the SP of the interrupted code (where it
-     * keeps its return addresses) is traced, with the ring. g_piege_pile_on: calypso_c54x.c
-     * (interrupt entry), c54x_exec.c (RETE). CALYPSO_C54X_PIEGE_PILE=0 disables. */
-    {
-        extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on;
-        if (/*FIGE*/(g_piege_pile_on != 0) && (uint16_t)(addr - g_piege_pile_sp) < 4u && s->insn_count > 3000000) {
-            static unsigned n;
-            if (n++ < 12) {
-                if (n <= 2) { extern void c54x_anneau_vider_stdout(const char *etiquette, unsigned n_max);
-                              c54x_anneau_vider_stdout("piege-pile", 200); }
-            }
-        }
-    }
     /* GUARD 0x3d89: write pointer of the 232-word circular buffer at 0x4d00
      * (init 0x90c0, advanced at 0x9173, copies 28 words of the DMA buffer
      * 0x0cce on every TCH frame). If it lands in 0x08xx the buffer overlaps the
@@ -401,9 +377,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
 
 /* FLOWTRACE: chronological R/W log of [0x2800,0x3000) into
  * /tmp/calypso_flow.txt, with a line budget in CALYPSO_FLOWTRACE. */
-FILE *g_flow_f = NULL;
-long  g_flow_budget = -2;
-int   g_flow_armed = 0;
 
 
 /* WMAP: aggregated map of the writers of a data[] range. An aggregate, not a
@@ -411,8 +384,6 @@ int   g_flow_armed = 0;
  * gives PC, count, distinct values, min/max. */
 struct c54x_g_wmap_s g_wmap[WMAP_PCS];
 int      g_wmap_n;
-uint32_t g_wmap_tot;
-int      g_wmap_on = -1;
 uint16_t g_wmap_lo, g_wmap_hi, g_wmap_lo2, g_wmap_hi2;
 
 static void wmap_dump(void)
@@ -429,9 +400,6 @@ static void wmap_dump(void)
 
 
 /* DEMODIO: per-access trace of the demod loop (PC range + insn threshold). */
-int      g_dio_on = -1;
-uint64_t g_dio_after;
-unsigned g_dio_n;
 uint16_t g_dio_pclo, g_dio_pchi;
 
 static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
@@ -674,10 +642,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                 static unsigned n0;
                 if (n0++ < 40)
                     ;
-                if (n0 <= 6 && s->insn_count > 1000000) {   /* hors boot : le chemin qui y mene */
-                    extern void c54x_anneau_vider_stdout(const char *etiquette, unsigned n_max);
-                    c54x_anneau_vider_stdout("imr0-chemin", 512);
-                }
             }
             s->imr = val; return;
         case MMR_IFR: {

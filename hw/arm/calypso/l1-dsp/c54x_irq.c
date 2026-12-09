@@ -8,7 +8,6 @@
 #include "c54x_internal.h"
 #include "hw/arm/calypso/calypso_debug.h"
 
-void calypso_inth_arm_ack(void);
 /* @BEQUILLE - FRAME_IT_LEVEL  (CALYPSO_FRAME_IT_LEVEL, EQ1, default OFF)
  *   masque  : the firmware's INTM=0 window, too rare to catch the frame IT.
  *             Re-asserts IFR bit 12 on EVERY instruction until vector 28 is
@@ -66,7 +65,6 @@ bool c54x_irq_level_check(C54xState *s)
     /* Bit 3 is the DSP timer: the frame IT is raised on bit 12 / vector 28 at
      * the source, so vec = b + 16 holds with no exception. */
     c54x_ifr_clear(s, (uint16_t)(1u << b), "vector-level");
-    if (b == 12) g_frame_it_level = false;   /* frame IT vectored: release the level hold */
     s->sp--; data_write(s, s->sp, (uint16_t)s->pc);
     /* [2026-07-22] Push XPC ONLY in extended mode (xpc != 0), as a standard c54x
      * does. The firmware leaves the ISR through POPM ST1 + RCD (pops 1 word =
@@ -79,7 +77,6 @@ bool c54x_irq_level_check(C54xState *s)
     s->xpc = 0;
     uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
     s->pc = (uint16_t)((iptr * 0x80) + vec * 4);
-    g_c54x_it_prises++;   /* ANNEAU-EXEC diagnostic */
     static unsigned lvln = 0;
     if (lvln++ < 60)
         ;

@@ -27,8 +27,6 @@
 #include <stdarg.h>
 
 #include "hw/arm/calypso/calypso_debug.h"
-#define PCB_LOG(fmt, ...) \
-    do {  } while (0)
 
 /* === Shared locks (extern in .h) ========================================= */
 QemuMutex calypso_pcb_daram_lock;

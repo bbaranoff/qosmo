@@ -199,26 +199,7 @@ static const MemoryRegionOps calypso_inth_ops = {
     .impl  = { .min_access_size = 1, .max_access_size = 2 },
 };
 
-/* Single instance, for calypso_inth_arm_ack(): the emulated DSP needs this
- * acknowledgement. */
 static CalypsoINTHState *g_inth;
-
-/* Interrupt acknowledgement issued by the DSP, not by the ARM: end of service
- * of the current source, the queue moves on to the next one. No nesting, no
- * irq_in_service blocking. */
-void calypso_inth_arm_ack(void)
-{
-    CalypsoINTHState *s = g_inth;
-    if (!s) {
-        return;
-    }
-
-    uint16_t svc = s->ith_v;
-    if (svc > 0 || (s->levels & 1)) {
-        s->levels &= ~(1u << svc);      /* end of service: the source drops */
-        s->rr_start = (svc + 1) % CALYPSO_INTH_NUM_IRQS;
-    }
-}
 
 uint64_t calypso_inth_frame_eoi(void)
 {

@@ -19,100 +19,15 @@ uint16_t g_prev_op, g_prev2_op;  /* the two previous opcodes: TC of BC after CMP
 /* Provided by QEMU (calypso_trx.c, calypso_inth.c) or by the c54x_exe shims
  * (src/main.c). */
 extern uint32_t calypso_trx_get_fn(void);
-extern void calypso_inth_arm_ack(void);
 
 int c54x_rapide = 0;
 
-/* Switch of the pure probes, see c54x_internal.h. Resolved once; a caller
- * (main.c of c54x_exe, -vvvv) may have set it beforehand. */
-
-/* ANNEAU-EXEC + dump on SP-CORRUPT (e.g. "SP-CORRUPT pc=0xeac9 op=0xe58b sp
- * 0x5ac0 -> 0x0004", PDROM 0xeac6 STM #0x2ba3,AR2 ; 0xeac8 RPT #16 ; 0xeac9
- * MVDD *AR2+,*AR5+). ALWAYS active, outside the probe switch: the ring costs
- * about ten writes per instruction, the dump only costs on SP-CORRUPT (first 3,
- * excluding the reset artefact at insn=0). One entry per PASS through the loop,
- * hence one per RPT iteration (the RPT redoes the whole loop head without
- * advancing the PC). State BEFORE the instruction, plus SP AFTER and "interrupt
- * taken". The lines contain "SP-CORRUPT": level 0 of verbosite.c, visible
- * without -v. Only writes the ring and stderr: changes nothing in the DSP. */
-unsigned g_c54x_it_prises = 0;
-typedef struct {
-    uint32_t insn;
-    uint16_t pc, op, sp, sp_apres, ar2, ar5, rpt_count, st0, ar3, ar4, brc;   /* st0: DP along the path */
-    uint8_t  xpc, rpt, intm, it;
-    uint16_t it_n;
-} C54xAnneauExec;
-#define C54X_ANNEAU_N 512   /* deep enough to trace back a whole routine ([imr0] probe) */
-static C54xAnneauExec g_anneau_exec[C54X_ANNEAU_N];
-static unsigned g_anneau_exec_idx = 0;
-
-/* [imr0] probe (c54x_mem.c): the execution path leading to the IMR write, on stdout, one line
- * per distinct instruction (RPT/loop iterations folded). */
-void c54x_anneau_vider_stdout(const char *etiquette, unsigned n_max)
-{
-    unsigned n = g_anneau_exec_idx < C54X_ANNEAU_N ? g_anneau_exec_idx : C54X_ANNEAU_N;
-    if (n > n_max) n = n_max;
-    uint16_t pc_prec = 0xffff; unsigned rep = 0;
-    for (unsigned k = n; k >= 1; k--) {
-        const C54xAnneauExec *e = &g_anneau_exec[(g_anneau_exec_idx - k) % C54X_ANNEAU_N];
-        if (e->pc == pc_prec) { rep++; continue; }
-        rep = 0; pc_prec = e->pc;
-    }
-}
-
-static void __attribute__((noinline, cold))
-sp_corrupt_vidage(C54xState *s, uint16_t exec_pc, uint16_t sp_avant, int it_courante)
-{
-    unsigned n = g_anneau_exec_idx < 64 ? g_anneau_exec_idx : 64;   /* the SP-CORRUPT dump keeps its 64 */
-    for (unsigned k = n; k >= 1; k--) {
-    }
-}
-
-/* Fast-forward state kept outside the function: the resolution (getenv,
- * arming message) is in dsp_idle_ff_init(), called once, and
- * dsp_idle_fast_forward() is short enough to be inlined in the loop. */
-static int     ff_enabled = -1;
-static int     ff_n_ranges = 0;
-static uint16_t ff_lo[DSP_IDLE_FF_MAX_RANGES];
-static uint16_t ff_hi[DSP_IDLE_FF_MAX_RANGES];
-static uint64_t ff_hits = 0;
-
-static void __attribute__((noinline, cold)) dsp_idle_ff_init(void)
-{
-    {
-        ff_enabled = /*FIGE*/1;
-        /* Defaults: two empirically observed dispatcher loops in the
-         * stock layer1.highram.elf firmware:
-         *   1) 0xe9ac..0xe9b7 — PROM1 mirror, init/SP-aware path
-         *   2) 0xcc62..0xcc6f — PROM0 page 0, runtime mailbox poll loop
-         * Override via CALYPSO_DSP_IDLE_RANGE="lo1:hi1,lo2:hi2,..."
-         * (max 4 ranges). Each range is hex. Empty = use defaults. */
-        if (ff_n_ranges == 0) {
-            ff_lo[0] = 0xe9ac; ff_hi[0] = 0xe9b7;
-            ff_lo[1] = 0xcc62; ff_hi[1] = 0xcc6f;
-            ff_n_ranges = 2;
-        }
-        char buf[160] = ""; int blen = 0;
-        for (int i = 0; i < ff_n_ranges; i++) {
-            blen += snprintf(buf + blen, sizeof(buf) - blen,
-                             "%s0x%04x..0x%04x",
-                             i ? "," : "", ff_lo[i], ff_hi[i]);
-        }
-    }
-}
-
+/* Fast-forward of the firmware's idle dispatcher loops (layer1.highram.elf):
+ * 0xe9ac..0xe9b7 in the PROM1 mirror and 0xcc62..0xcc6f, the mailbox poll in PROM0. */
 static inline bool dsp_idle_fast_forward(C54xState *s, int *consumed_out)
 {
-    if (__builtin_expect(ff_enabled < 0, 0)) dsp_idle_ff_init();
-    if (!ff_enabled) return false;
-    bool in_range = false;
-    for (int i = 0; i < ff_n_ranges; i++) {
-        if (s->pc >= ff_lo[i] && s->pc <= ff_hi[i]) {
-            in_range = true;
-            break;
-        }
-    }
-    if (!in_range) return false;
+    if (!((s->pc >= 0xe9ac && s->pc <= 0xe9b7) || (s->pc >= 0xcc62 && s->pc <= 0xcc6f)))
+        return false;
 
     /* Task slots in both write pages - DSP word addresses:
      *   page 0 : 0x0800 (d_task_d), 0x0802 (d_task_u),
@@ -139,316 +54,11 @@ static inline bool dsp_idle_fast_forward(C54xState *s, int *consumed_out)
      * Wall-clock alignment (CLK IND cadence) belongs to the TDMA timer in
      * calypso_trx.c, not to this function. */
     *consumed_out = 8;
-    ff_hits++;
     return true;
 }
 
-/* SP observability state for the CALYPSO_TRAP_OOR probe. Pure observation,
- * no PC whitelist: the SP clobber lives in legitimate code.
- *   - g_sp_trail[256] : SP changes with |delta| > 32 (scheduler reloads, large
- *     allocations); push/pop +-1 noise is skipped.
- *   - sp_low watermark : every new low, coalesced per PC on powers of ten.
- *     Catches both absolute reloads and push-drain runaway.
- *   - Each event records A_low, the candidate STL A,Smem source.
- *   - Halt at a fixed checkpoint (CALYPSO_TRAP_CHECKPOINT, default 4200000). */
-
-struct c54x_g_sp_trail_s g_sp_trail[256];
-unsigned g_sp_trail_idx = 0;
-
 /* sp_low watermark, coalesced per PC */
-uint16_t g_sp_low = 0xFFFF;
-uint16_t g_sp_low_pc = 0xFFFF;
-unsigned g_sp_low_hits_at_pc = 0;
-unsigned g_sp_low_distinct_pcs = 0;
 
-/* Per-PC SP-decrement histogram.
- *
- * Gated on the SP VALUE, not on insn_count. insn_count is inflated by the
- * idle fast-forward (which credits cycles without executing opcodes) and
- * jittered by external I/O (bridge/osmocon/BTS over UDP+PTY move the guest
- * instant at which a burst arrives), so an insn window is not reproducible
- * run to run.
- *
- * The histogram arms when SP falls below the plateau (default < 0x2000) and
- * stays armed until SP < 0x0100 (near underflow); inside that window every
- * SP decrement is counted per PC. The window auto-aligns on the descent
- * whatever the fast-forward and the external jitter do, and it excludes the
- * balanced PSHM/POP churn of the plateau, so a real leaker dominates
- * mechanically.
- *
- * Env overrides:
- *   CALYPSO_SP_HIST_ARM   (default 0x2000) - arm threshold
- *   CALYPSO_SP_HIST_DUMP  (default 0x0100) - dump threshold
- *
- * Covers every SP-write path (direct s->sp--, MMR_SP through the data_write
- * callback, IRQ push): they all go through the s->sp variable. */
-SpDecEntry g_sp_dec_hist[SP_HIST_MAX];
-unsigned   g_sp_dec_used = 0;
-unsigned   g_sp_dec_total_events = 0;
-uint16_t   g_sp_dec_arm_threshold = 0;
-uint16_t   g_sp_dec_dump_threshold = 0;
-int        g_sp_dec_enabled = -1;
-int        g_sp_dec_armed = 0;
-int        g_sp_dec_dumped = 0;
-unsigned   g_sp_dec_arm_insn = 0;   /* insn at which we armed */;
-uint16_t   g_sp_dec_arm_sp = 0;     /* SP value at arm */;
-
-/* Raw SP ring buffer: per-iteration (insn, PC, SP, op) recorded at the top of
- * the run loop, unfiltered and unclassified. Two trigger modes.
- *
- * "bootstub" fires on the edge prev_pc outside [0x00,0x7F] -> s->pc inside it,
- * which captures the offending RET together with its SP and the popped word
- * mem[topgate_last_sp]. That discriminates two unrelated bugs:
- *   - valid SP (~0x3fbb) with mem[SP] == 0 : the return slot was overwritten
- *     by a stray write; fd28-fd2a is not involved.
- *   - SP outside the stack (~0x2bc0) : the 0xfd2a A=AR4 family, fixed in
- *     fd28-fd2a.
- * "floor" fires on the SP floor crossing, 600k insns later, already inside the
- * boot-stub spiral where pops wrap SP forward - too late to name the culprit.
- *
- * Env gates:
- *   CALYPSO_SP_RING=1          enable (default OFF, zero cost otherwise)
- *   CALYPSO_SP_RING_MAX=N      dumps per run (default 4)
- *   CALYPSO_SP_RING_TRIG=mode  floor|bootstub|both (default bootstub)
- *   CALYPSO_SP_RING_INSN_MIN=N skip the first N insns (default 1000000: the
- *                              firmware makes legitimate CALLs into the boot
- *                              stub 0x0000/0x0001 during init, and the first
- *                              one would burn the one-shot on a false
- *                              positive) */
-SpRingEntry g_sp_ring[SP_RING_SZ];
-unsigned    g_sp_ring_head = 0;
-uint64_t    g_sp_ring_total = 0;
-int         g_sp_ring_enabled = -1;
-unsigned    g_sp_ring_dump_count = 0;
-unsigned    g_sp_ring_dump_max = 0;
-/* Trigger mode: 1 = floor-cross, 2 = bootstub-entry, 3 = both */
-int         g_sp_ring_trig_mode = 0;
-unsigned    g_sp_ring_insn_min  = 0;  /* skip first N insns (boot phase) */;
-
-static void sp_ring_record(unsigned insn, uint16_t pc, uint16_t sp, uint16_t op)
-{
-    if (g_sp_ring_enabled <= 0) return;
-    SpRingEntry *e = &g_sp_ring[g_sp_ring_head];
-    e->insn = insn; e->pc = pc; e->sp = sp; e->op = op;
-    g_sp_ring_head = (g_sp_ring_head + 1) & (SP_RING_SZ - 1);
-    g_sp_ring_total++;
-}
-
-static void sp_ring_dump(const char *trig, unsigned insn_now, uint16_t sp_now)
-{
-    if (g_sp_ring_enabled <= 0) return;
-    if (g_sp_ring_dump_max && g_sp_ring_dump_count >= g_sp_ring_dump_max) return;
-    g_sp_ring_dump_count++;
-    unsigned n = (g_sp_ring_total < SP_RING_SZ)
-                 ? (unsigned)g_sp_ring_total : SP_RING_SZ;
-    for (unsigned k = 0; k < n; k++) {
-    }
-}
-
-static void sp_ring_init_lazy(void)
-{
-    if (g_sp_ring_enabled >= 0) return;
-    const char *e = cdbg_env("SP-RING");
-    g_sp_ring_enabled = (e && *e == '1') ? 1 : 0;
-    g_sp_ring_dump_max = /*FIGE*/4u;
-    /* Default trigger is bootstub; floor-cross fires inside the spiral, too
-     * late to name the offending RET. */
-    g_sp_ring_trig_mode = 2;
-    g_sp_ring_insn_min = /*FIGE*/1000000u;
-}
-
-/* Detect the edge where PC enters the boot-stub area [0x0000, 0x007F].
- * topgate_last_pc = PC of the insn just executed (the RET that branched)
- * cur_pc          = destination = popped return address
- * topgate_last_sp = SP before the RET pop
- * cur_sp          = SP after it (= topgate_last_sp + 1 for a 1-word return)
- * Dumps the verbose state plus the ring, to identify the corrupting RET.
- * Capped at one detailed dump per run: the first one holds the caller, later
- * fires are re-entries of the same spiral. */
-int g_bootstub_dumped = 0;
-static void sp_ring_check_bootstub_entry(C54xState *s,
-                                         uint16_t prev_pc, uint16_t prev_op,
-                                         uint16_t prev_sp, uint16_t cur_pc,
-                                         uint16_t cur_sp, unsigned insn)
-{
-    if (g_sp_ring_enabled <= 0) return;
-    if (!(g_sp_ring_trig_mode & 2)) return;
-    if (g_bootstub_dumped) return;
-    /* Skip the boot phase: the firmware makes legitimate CALLs into the boot
-     * stub 0x0000-0x0001 during init (LDMM SP,B is documented). Without this
-     * gate the first trigger fires at insn=145 and burns the one-shot. */
-    if (insn < g_sp_ring_insn_min) return;
-    int was_inside = (prev_pc <= 0x007F);
-    int now_inside = (cur_pc  <= 0x007F);
-    if (was_inside || !now_inside) return;
-
-    g_bootstub_dumped = 1;
-    uint16_t popped = s->data[prev_sp & 0xFFFF];
-    uint16_t neighborhood[8];
-    for (int k = 0; k < 8; k++) {
-        neighborhood[k] = s->data[(uint16_t)(prev_sp + k) & 0xFFFF];
-    }
-    fprintf(stderr,
-        "[c54x] BOOTSTUB-ENTRY caught @insn=%u\n"
-        "[c54x]   prev_pc=0x%04x prev_op=0x%04x  (the RET site = corrupter)\n"
-        "[c54x]   cur_pc=0x%04x  (destination, in bootstub)\n"
-        "[c54x]   prev_sp=0x%04x  cur_sp=0x%04x  (delta=%+d)\n"
-        "[c54x]   mem[prev_sp]=0x%04x  (= popped return addr, must equal cur_pc)\n"
-        "[c54x]   AR0..7: %04x %04x %04x %04x %04x %04x %04x %04x  ARP=%d DP=%d\n"
-        "[c54x]   ST0=0x%04x ST1=0x%04x INTM=%d XPC=%d\n"
-        "[c54x]   stack neighborhood mem[prev_sp..+7]: %04x %04x %04x %04x %04x %04x %04x %04x\n",
-        insn, prev_pc, prev_op, cur_pc,
-        prev_sp, cur_sp, (int)cur_sp - (int)prev_sp,
-        popped,
-        s->ar[0], s->ar[1], s->ar[2], s->ar[3],
-        s->ar[4], s->ar[5], s->ar[6], s->ar[7],
-        arp(s), dp(s),
-        s->st0, s->st1, !!(s->st1 & ST1_INTM), s->xpc,
-        neighborhood[0], neighborhood[1], neighborhood[2], neighborhood[3],
-        neighborhood[4], neighborhood[5], neighborhood[6], neighborhood[7]);
-
-    /* Discriminator:
-     *   valid SP (~0x3fbb observed) with popped == 0 -> the return slot was
-     *     overwritten by a stray write; 0xfd2a is innocent.
-     *   SP in a non-stack buffer (~0x2bc0 or similar) -> the 0xfd2a A=AR4
-     *     family; fd28-fd2a is the fix. */
-
-    sp_ring_dump("bootstub-entry", insn, cur_sp);
-}
-
-static void sp_hist_dump(const char *trig, unsigned insn_now, uint16_t sp_now)
-{
-
-    /* Top-K by dec_count (trickle leak). */
-    for (unsigned k = 0; k < 20 && k < g_sp_dec_used; k++) {
-        unsigned best = k;
-        for (unsigned i = k + 1; i < g_sp_dec_used; i++) {
-            if (g_sp_dec_hist[i].dec_count > g_sp_dec_hist[best].dec_count)
-                best = i;
-        }
-        if (best != k) {
-            SpDecEntry tmp = g_sp_dec_hist[k];
-            g_sp_dec_hist[k] = g_sp_dec_hist[best];
-            g_sp_dec_hist[best] = tmp;
-        }
-    }
-
-    /* Top-K by |delta_sum| (single-event corrupter: one huge event). */
-    for (unsigned k = 0; k < 10 && k < g_sp_dec_used; k++) {
-        unsigned best = k;
-        int32_t best_abs = g_sp_dec_hist[k].delta_sum < 0
-                           ? -g_sp_dec_hist[k].delta_sum
-                           :  g_sp_dec_hist[k].delta_sum;
-        for (unsigned i = k + 1; i < g_sp_dec_used; i++) {
-            int32_t a = g_sp_dec_hist[i].delta_sum < 0
-                        ? -g_sp_dec_hist[i].delta_sum
-                        :  g_sp_dec_hist[i].delta_sum;
-            if (a > best_abs) { best = i; best_abs = a; }
-        }
-        if (best != k) {
-            SpDecEntry tmp = g_sp_dec_hist[k];
-            g_sp_dec_hist[k] = g_sp_dec_hist[best];
-            g_sp_dec_hist[best] = tmp;
-        }
-    }
-    g_sp_dec_dumped = 1;
-}
-
-static void sp_hist_account(uint16_t exec_pc, uint16_t exec_op,
-                            uint16_t sp_before, uint16_t sp_now,
-                            unsigned insn)
-{
-    if (g_sp_dec_enabled < 0) {
-        unsigned arm  = /*FIGE*/0x2000u;
-        unsigned dump = /*FIGE*/0x0100u;
-        if (arm > 0xFFFF) arm = 0xFFFF;
-        if (dump > 0xFFFF) dump = 0xFFFF;
-        if (dump >= arm) dump = (arm > 0x100) ? (arm - 0x100) : 0;
-        g_sp_dec_arm_threshold  = (uint16_t)arm;
-        g_sp_dec_dump_threshold = (uint16_t)dump;
-        g_sp_dec_enabled = calypso_debug_enabled("SP-HIST") ? 1 : 0;
-    }
-    if (!g_sp_dec_enabled) return;
-    /* No one-shot freeze here: returning early once dumped would drop every
-     * event after the first dump. Repeat dumps while SP stays under the
-     * threshold are bounded by sp_ring_dump_max and by the top-of-loop edge
-     * detection. */
-
-    /* No (int16_t) cast on the delta: the signed wrap misclassified high->low
-     * falls as pops. Plain int32 subtraction instead:
-     *   0x9006 -> 0x0000 : delta = -36870 (descent captured)
-     *   0xC000 -> 0x0000 : delta = -49152 (descent captured)
-     * This does break the underflow wrap (0x2bc0 -> 0xfff8 = +52280, seen as
-     * a pop), but the ring buffer, not this histogram, decides the kill; the
-     * histogram only tracks trickle drift. */
-    if (!g_sp_dec_armed) {
-        int32_t first_check = (int32_t)sp_now - (int32_t)sp_before;
-        if (first_check < 0) {
-            g_sp_dec_armed = 1;
-            g_sp_dec_arm_insn = insn;
-            g_sp_dec_arm_sp = sp_now;
-        } else {
-            return;  /* no negative delta yet — wait */
-        }
-    }
-
-    /* Record the event BEFORE the dump check, otherwise a single-event jump
-     * that crosses the dump threshold in one instruction is lost. */
-    int32_t delta = (int32_t)sp_now - (int32_t)sp_before;
-    if (delta < 0) {
-        g_sp_dec_total_events++;
-        unsigned i;
-        for (i = 0; i < g_sp_dec_used; i++) {
-            if (g_sp_dec_hist[i].pc == exec_pc) break;
-        }
-        if (i == g_sp_dec_used) {
-            if (g_sp_dec_used >= SP_HIST_MAX) {
-                static int sat_log = 0;
-                if (!sat_log) {
-                    sat_log = 1;
-                }
-            } else {
-                g_sp_dec_hist[i].pc = exec_pc;
-                g_sp_dec_hist[i].op_last = exec_op;
-                g_sp_dec_hist[i].dec_count = 0;
-                g_sp_dec_hist[i].delta_sum = 0;
-                g_sp_dec_used++;
-            }
-        }
-        if (i < g_sp_dec_used) {
-            g_sp_dec_hist[i].op_last = exec_op;
-            g_sp_dec_hist[i].dec_count++;
-            g_sp_dec_hist[i].delta_sum += delta;
-        }
-        /* Log the first 10 events verbatim: for a single-event jump the
-         * corrupter is among them (often the only entry in the histogram). */
-    }
-
-    /* Dump AFTER the accounting. Edge-triggered only: fire when SP crosses
-     * below the floor (sp_before >= threshold && sp_now < threshold). Gated by
-     * bit 0 of g_sp_ring_trig_mode; bootstub is the default because
-     * floor-cross fires inside the spiral, too late. */
-    if ((g_sp_ring_trig_mode & 1) &&
-        sp_before >= g_sp_dec_dump_threshold &&
-        sp_now    <  g_sp_dec_dump_threshold) {
-        sp_ring_dump("sp-floor-cross", insn, sp_now);
-        sp_hist_dump("sp-floor-cross", insn, sp_now);
-    }
-}
-
-static void dsp_trap_dump(C54xState *s, uint16_t exec_pc, uint16_t exec_op,
-                          uint16_t sp_before, const char *trig)
-{
-    for (int i = 16; i >= 1; i--)
-        ;
-    /* SP-HIST dump (SP-windowed, independent of insn_count). */
-    if (g_sp_dec_used > 0 && !g_sp_dec_dumped)
-        sp_hist_dump("trap", s->insn_count, s->sp);
-    for (int i = 256; i >= 1; i--) {
-        unsigned k = (g_sp_trail_idx - i) & 255;
-        if (g_sp_trail[k].insn == 0 && g_sp_trail[k].exec_pc == 0) continue;
-    }
-}
 
 int c54x_run(C54xState *s, int n_insns)
 {
@@ -464,7 +74,6 @@ int c54x_run(C54xState *s, int n_insns)
        /* C54X_SONDES : sondes de tete */
 
     while (executed < n_insns && s->running && !s->idle) {
-        unsigned it_avant = g_c54x_it_prises;   /* ANNEAU-EXEC */
         /* Cold-reset redirect to the firmware entry point, off by default.
          * The PROM dump does not contain the Calypso silicon mask-ROM, which
          * on real hardware runs at reset, sets SP=0x5AC8 plus the MMRs and
@@ -550,9 +159,8 @@ int c54x_run(C54xState *s, int n_insns)
                 /* Set g_last_intr_* here too, otherwise the HIGHVEC and DISP
                  * probes miss replayed interrupts. fg_pc is captured BEFORE
                  * s->pc is overwritten by the vector. */
-                 g_last_intr_vec = vec; { extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on; if (!g_piege_pile_on) { g_piege_pile_sp = (uint16_t)(s->sp + 2); g_piege_pile_on = 1; } }
+                 g_last_intr_vec = vec; 
                  dp(s);
-                g_c54x_it_prises++;   /* [2026-09-23] diagnostic ANNEAU-EXEC */
                 s->xpc = 0;
                 uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
                 s->pc = (iptr * 0x80) + vec * 4;
@@ -564,15 +172,12 @@ int c54x_run(C54xState *s, int n_insns)
         }
 
         /* Record PC in ring buffer */
-        pc_ring[pc_ring_idx & 255] = s->pc;
-        pc_ring_idx++;
 
         /* [2026-09-23] Sondes pures HIT-b906 .. HOT-OPS (INTM-TRANS, SP-WATCH,
          * SP-DRAIN, CALLSITE, XPC-WR, AR2-WR, histogrammes de PC, ...). */
            /* C54X_SONDES : HIT-b906 .. HOT-OPS */
 
         /* Track SP changes inside RPTB loops */
-        uint16_t sp_before = s->sp;
         /* Snapshot for the transfer ring, the A-write ring and the NOP-region
          * guard. pre_op only serves the !c54x_rapide block at the end of the
          * loop: no prog_fetch when that block is off. Under C54X_SONDES it is
@@ -620,47 +225,11 @@ int c54x_run(C54xState *s, int n_insns)
          * prog_fetch on every PROM0 instruction). */
            /* C54X_SONDES : SM-TRACE .. A4CD-BC */
         uint16_t exec_op = prog_fetch(s, s->pc);
-        /* AR5-BAS: in a call, 0xeac9 `MVDD *AR2+,*AR5+` (under RPT #16) can
-         * overwrite SP (SP-CORRUPT sp 0x5ac0 -> 0x0004) when AR5 points at the
-         * MMRs. AR5 comes from the caller (PDROM 0xe88d..0xe8a9: MVDM 0x2d0d,AR5
-         * then CALLD 0xea0c, MAR *+AR5(lk) in the delay slot). The state is
-         * captured BEFORE execution, when AR5 is aberrant. */
-        if (exec_pc == 0xeac9 && s->ar[5] < 0x0100) {
-            static unsigned ar5b_n = 0;
-            if (ar5b_n++ < 8) {
-            }
-        }
         /* ANNEAU-EXEC: state BEFORE the instruction (see sp_corrupt_vidage).
          * Evaluated on every pass, hence on every RPT iteration, like AR5-BAS
          * just above. */
-        C54xAnneauExec *ev_anneau = &g_anneau_exec[g_anneau_exec_idx++ % C54X_ANNEAU_N];
-        ev_anneau->insn = s->insn_count; ev_anneau->pc = exec_pc; ev_anneau->op = exec_op;
-        ev_anneau->xpc = (uint8_t)s->xpc; ev_anneau->sp = s->sp; ev_anneau->sp_apres = s->sp;
-        ev_anneau->ar2 = s->ar[2]; ev_anneau->ar5 = s->ar[5]; ev_anneau->st0 = s->st0; ev_anneau->ar3 = s->ar[3]; ev_anneau->ar4 = s->ar[4]; ev_anneau->brc = s->brc;
-        ev_anneau->rpt = s->rpt_active; ev_anneau->rpt_count = s->rpt_count;
-        ev_anneau->intm = !!(s->st1 & ST1_INTM);
-        ev_anneau->it = 0; ev_anneau->it_n = (uint16_t)g_c54x_it_prises;
         /* [trou-prog] a PC sliding through the empty program memory 0x2800..0x6fff (NOP) up to the
          * reset at 0x7000 -> DSP init, TCH state -1, DSP lost. Logged: the jump leading there. */
-        /* [b81e] bitf *ar2(9),#0x8000 -> b829 orm #256,*(0x3fab): base 0xde57 of the TCH table.
-         * Logged: which page AR2 designates when the bit is set. */
-        if (exec_pc == 0xb81e && s->insn_count > 3000000) {
-            static unsigned n_b81e;
-            uint16_t a2 = s->ar[2];
-            if (n_b81e++ < 60 || (s->data[(uint16_t)(a2 + 9)] & 0x8000))
-                ;
-        }
-        /* + the register zone (pc < 0x60): jump to 0x0000 xpc=1 then ret in a loop, SP-CORRUPT. */
-        if (((exec_pc >= 0x2800 && exec_pc < 0x7000) || exec_pc < 0x0060) && s->insn_count > 3000000) {
-            static unsigned n_trou; static uint16_t pc_prec_trou;
-            uint16_t pp = g_anneau_exec[(g_anneau_exec_idx - 2) % C54X_ANNEAU_N].pc;
-            bool pp_trou = (pp >= 0x2800 && pp < 0x7000) || pp < 0x0060;
-            if (!pp_trou && n_trou < 4) {
-                n_trou++;
-                c54x_anneau_vider_stdout("trou-prog", 512);   /* [2026-10-22 22:20] 120 -> 512 : remonter jusqu a l IT */
-            }
-            (void)pc_prec_trou;
-        }
         /* Repeat state BEFORE execution: tells "the repeat was already
          * active" from "the instruction just executed IS the RPT that armed
          * it". Consumed by the RPT block at the end of the loop. */
@@ -745,35 +314,6 @@ int c54x_run(C54xState *s, int n_insns)
          */
 
 
-        if (exec_pc == 0x8d00) {
-            /* @BEQUILLE - CORR_SETUP (+ CORR_AR1/_AR4/_AR5)  (CALYPSO_CORR_SETUP, EXISTS,
-             *              default OFF)
-             *   masks   : the pointer setup the native LUT at 0x8341 performs before entering
-             *             0x8d00 (STM #0x2f22,AR1 / #0x2be4,AR4 / #0x0060,AR5, disassembled at
-             *             PROM0 0x8347/0x8349/0x834b). Without those pointers the MAC loops at
-             *             0x8e8b/0x8e8c without concluding, because 0x8d00 is reached through
-             *             BSP_DISPATCH_FB instead. The constants are injected at the
-             *             correlator entry.
-             *   remove  : when the native path goes through 0x8341 before 0x8d00.
-             *   note    : EXISTS idiom - an empty ":=" would TURN IT ON, hence the explicit
-             *             unset in calypso_wire.env. Measured ineffective: the ARs are
-             *             rewritten before 0x8e8b.
-             */
-            static int cs = -1; static uint16_t a1 = 0, a4 = 0, a5 = 0;
-            if (cs < 0) {
-                cs = /*FIGE*/0;
-                const char *e;
-                a1 = (e = /*FIGE*/NULL) && *e ? (uint16_t)strtoul(e,0,0) : 0x2f22;
-                a4 = (e = /*FIGE*/NULL) && *e ? (uint16_t)strtoul(e,0,0) : 0x2be4;
-                a5 = (e = /*FIGE*/NULL) && *e ? (uint16_t)strtoul(e,0,0) : 0x0060;
-            }
-            if (cs) {
-                s->ar[1] = a1; s->ar[4] = a4; s->ar[5] = a5;
-                static unsigned csn = 0;
-                if (csn++ < 8)
-                    ;
-            }
-        }
 
 
         /* CALA-71DA (CALYPSO_CALA_71DA, read-only): the generic
@@ -783,41 +323,6 @@ int c54x_run(C54xState *s, int n_insns)
          * ever calls anything other than a no-op stub - the same closed
          * self-referential loop as data[0x4387] -> 0xab38. */
 
-        {
-            /* @BEQUILLE - C54X_FORCE_IMR  (CALYPSO_C54X_FORCE_IMR=<hex>, default OFF)
-             *   masks   : the IMR re-arming after the ROM's STM #0,IMR at 0xb37e (insn
-             *             ~1047), which is never undone before the scheduler at 0xb41c, so
-             *             the frame interrupt stays masked and the DSP spins; and the
-             *             RSBX INTM the ROM only plays after go-live. The requested bits are
-             *             ORed into the IMR on every step outside an ISR, and INTM is cleared
-             *             inside [0xb380..0xb440]. A typical value is 0x52fd (bit 3 INT3,
-             *             bit 5 BRINT0, ...). Falsifiable test of the chain
-             *             IMR -> interrupt -> 0x0fff -> go-live.
-             *   remove  : when the go-live state machine reaches 0xa582 and sets the IMR
-             *             itself.
-             */
-            static int fimr = -1; static uint16_t fimrv = 0;
-            if (fimr < 0) {                fimrv = /*FIGE*/0; fimr = /*FIGE*/0; }
-            if (fimr && (s->imr & fimrv) != fimrv) {
-                static unsigned fic = 0;
-                if (fic++ < 8)
-                    ;
-                s->imr |= fimrv;
-            }
-            /* The idle scheduler loop b380-b440 must run with INTM=0 (waiting
-             * for an interrupt), but the ROM only clears INTM (RSBX at 0xa51b)
-             * after go-live - a chicken and egg. INTM is therefore cleared
-             * outside ISRs only, inside the idle loop, so IRQ-LEVEL can serve
-             * the latched frame interrupt. ISRs (low PCs, 0x7234) are left
-             * alone. */
-            if (fimr && exec_pc >= 0xb380 && exec_pc <= 0xb440 && (s->st1 & ST1_INTM) &&
-                ((s->pmst >> PMST_IPTR_SHIFT) & 0x1FF) != 0x1FF) {
-                static unsigned ftc = 0;
-                if (ftc++ < 8)
-                    ;
-                s->st1 &= ~ST1_INTM;
-            }
-        }
 
         /* @BEQUILLE - FORCE_098  (CALYPSO_FORCE_098=<hexval>, default empty/OFF;
          *              hack.env)
@@ -867,9 +372,6 @@ int c54x_run(C54xState *s, int n_insns)
          * BEFORE the advance, so it is the instruction's real PC. */
         int64_t a_avant_piste = s->a, b_avant_piste = s->b;
         consumed = c54x_exec_one(s);
-        ev_anneau->sp_apres = s->sp;                              /* ANNEAU-EXEC */
-        ev_anneau->it = (g_c54x_it_prises != it_avant);
-        ev_anneau->it_n = (uint16_t)g_c54x_it_prises;
         /* [2026-09-21] OVERFLOW AND OVM. The core computed 40-bit results and
          * never set OVA/OVB nor honoured OVM (grep: OVM appeared in comments
          * only). On silicon every ALU/MAC/shift result that leaves the 32-bit
@@ -916,251 +418,11 @@ int c54x_run(C54xState *s, int n_insns)
          * [2026-09-23] Sondes pures PISTE-T .. DECODE-AUDIT derriere
          * l'interrupteur. */
            /* C54X_SONDES : PISTE-T .. DECODE-AUDIT */
-        /* INTM-TRANS: every toggle of the INTM bit (ST1 bit 11) with the PC
-         * and opcode that caused it. Answers "does INTM ever reach 0, and if
-         * so who re-arms it". Silent unless CALYPSO_INTM_TRANS is set. */
-        {
-            static int g_intm_prev_tr = -1, g_intm_tr_en = -1;
-            if (g_intm_tr_en < 0) {                                    g_intm_tr_en = /*FIGE*/0; }
-            int intm_now_tr = !!(s->st1 & ST1_INTM);
-
-            /* @BEQUILLE - INTM_ACK  (CALYPSO_INTM_ACK, default 0)
-             *   masks   : three gestures that belong to the other side and never
-             *             arrive. (a) The ARM firmware's "new IRQ agreement" epilogue
-             *             does not reach our INTH on the native path - real hardware
-             *             writes IRQ_CTRL bit 0 there. (b) The ARM write of
-             *             d_dsp_page is swallowed by the 2-byte overlay registered at
-             *             priority 10 on 0xFFD001A8, so the cell keeps its boot value
-             *             and B_GSM_TASK never reaches the DSP - real firmware sets
-             *             d_dsp_page = B_GSM_TASK|w_page in dsp_end_scenario().
-             *             (c) No time base drives TINT0, because
-             *             calypso_tint0_start() is never called. All three are
-             *             triggered from the DSP here instead.
-             *   remove  : once the d_dsp_page overlay is replaced by a real
-             *             pass-through (the ARM writes, the DSP reads) and the ROM's
-             *             TIMER0 is actually programmed (TCR TSS=0). Each gesture then
-             *             goes back to its owner.
-             *
-             * Transition direction:
-             *   0->1 (interrupt taken) -> ACK ARM: the DSP accepts the request raised
-             *                       by the ARM/TPU; close the agreement on the INTH
-             *                       side and set d_dsp_page = B_GSM_TASK|w_page.
-             *   1->0 (RETE)       -> ACK DSP: the DSP has finished its ISR; release
-             *                       the frame interrupt LEVEL hold and flip the read
-             *                       page (mirror of r_page ^= 1).
-             *   either            -> TINT0 tick (vec 20 / IMR bit 4).
-             *
-             * CALYPSO_INTM_ACK_SWAP=1 swaps the two directions.
-             * CALYPSO_INTM_ACK_NO_TINT0=1 keeps the acks without the tick.
-             */
-            if (intm_now_tr != g_intm_prev_tr && g_intm_prev_tr >= 0) {
-                static int _ia = -1, _iswap = -1, _int0 = -1;
-                static int _iarm = -1, _idsp = -1, _idpage = -1;
-                static unsigned _idpage_every = 0;
-                static int _busy = 0;
-                if (_ia < 0) {
-                    _ia    = /*FIGE*/0;
-                    _iswap = /*FIGE*/0;
-                    _int0  = /*FIGE*/1;
-                    /* Each gesture is separately switchable, for A/B. Default
-                     * follows INTM_ACK, except the d_dsp_page write, which is
-                     * explicitly opt-in.
-                     *   CALYPSO_INTM_ACK_NO_ARM=1    disable the ARM ack (INTH)
-                     *   CALYPSO_INTM_ACK_NO_DSP=1    disable the DSP ack (level hold)
-                     *   CALYPSO_INTM_ACK_DPAGE=1     enable the d_dsp_page write
-                     *   CALYPSO_INTM_ACK_DPAGE_EVERY default 65536 insns (= the
-                     *                                measured TIMER0 period = frame
-                     *                                cadence)
-                     *
-                     * The period matters: writing d_dsp_page on every interrupt taken
-                     * fires ~1000 times, whereas dsp_end_scenario() writes it ONCE PER
-                     * FRAME (osmocom-bb layer1/sync.c -> calypso/dsp.c:471). That
-                     * hammered the DSP synchronisation cell at ~50x the frame
-                     * cadence. */
-                    _iarm   = /*FIGE*/1;
-                    _idsp   = /*FIGE*/1;
-                    _idpage = /*FIGE*/0;
-                      _idpage_every = /*FIGE*/65536u;
-                }
-                if (_ia && !_busy) {
-                    _busy = 1;
-                    int _entree = _iswap ? (intm_now_tr == 0) : (intm_now_tr == 1);
-
-                    if (_entree) {
-                        /* --- ACK ARM ------------------------------------- */
-                        if (_iarm) calypso_inth_arm_ack();
-                        /* d_dsp_page = B_GSM_TASK | w_page (dsp.c:471), at most
-                         * once per frame - see the note above. */
-                        if (_idpage) {
-                            static unsigned _last = 0;
-                            if (_last == 0 || (s->insn_count - _last) >= _idpage_every) {
-                                static uint16_t _wpage = 0;
-                                uint16_t _v = (uint16_t)(0x0002 | _wpage);
-                                s->data[0x08D4] = _v;
-                                if (s->api_ram) s->api_ram[0x08D4 - C54X_API_BASE] = _v;
-                                _wpage ^= 1;                  /* w_page ^= 1 */
-                                _last = s->insn_count;
-                                static unsigned _n = 0;
-                                if (_n++ < 40)
-                                    ;
-                            }
-                        }
-                    } else if (_idsp) {
-                        /* --- ACK DSP ------------------------------------- */
-                        g_frame_it_level = false;   /* release the LEVEL hold */
-                        if (g_last_intr_vec >= 0) {
-                            /* end of service: the source that was served drops */
-                            if (g_last_intr_vec == 28)
-                                c54x_ifr_clear(s, (uint16_t)(1u << 12), "intm-ack-dsp");
-                            g_last_intr_vec = -1;
-                        }
-                        /* mirror of sync.c: r_page ^= 1 after consumption */
-                        {
-                            static uint16_t _rpage = 0;
-                            _rpage ^= 1;
-                            static unsigned _n = 0;
-                            if (_n++ < 40)
-                                ;
-                        }
-                    }
-
-                    /* --- TINT0 tick (vec 20 / IMR bit 4) ------------------ */
-                    if (_int0) {
-                        static unsigned _n = 0;
-                        if (_n++ < 40)
-                            ;
-                        c54x_fire_tint(s);   /* honours the IMR; SPRU131 5.1: bit 3 / vec 19 */
-                    }
-                    _busy = 0;
-                }
-            }
-
-            g_intm_prev_tr = intm_now_tr;
-        }
 
         /* [2026-09-23] Sondes pures SP event ring (g_spring, g_sp_ledger,
          * SP-DANGER, ORPHAN) .. XPCWATCH, derriere l'interrupteur. */
-           /* C54X_SONDES : SP event ring .. XPCWATCH */
-        {   /* @BEQUILLE - FORCE_VEC  (CALYPSO_FORCE_VEC=<n>, VALUE, inert by default)
-             *   masks   : the HARDWARE SOURCE of a DSP interrupt this model does not
-             *             implement. Measured: the FB task arms
-             *             data[0x0158..0159] = "call 0x728a" (13 times), that trampoline
-             *             is only reachable through interrupt slot 30
-             *             (data 0x00F8-0x00FB = "fb 0x0158", copied from PDROM 0xe399 by
-             *             the reada at 0xb4c9), IMR bit 14 (= vec - 16) is permanently
-             *             unmasked in every IMR measured, and the IFR NEVER takes
-             *             anything but 0x0020/0x0008: nothing ever raises that bit. Four
-             *             leads were eliminated by measurement (task/loop race, masked
-             *             IMR, end-of-DMA interrupt, program bank never switched - XPC
-             *             does see pages 0 AND 1).
-             *   remove  : as soon as it is known WHICH hardware line carries this vector
-             *             on the Calypso. This is a DOCUMENTATION gap (the DSP interrupt
-             *             table is nowhere in the repository), not a bug to grep for.
-             *   note    : this gate is not a fix, it is a decisive test - it says whether
-             *             everything downstream of the vector is healthy. If it is, the
-             *             problem reduces to identifying and wiring the source.
-             *   WARNING : together with SEED5AC8 and DISPATCH_INSTALL that makes THREE
-             *             simultaneous crutches: what is measured is no longer the native
-             *             behaviour but what it would do with three holes plugged.
-             *             Acceptable for a test, not as a configuration.
-             *
-             * Trigger: injection happens only while the FB handler is actually armed
-             * (data[0x0159] == 0x728a), never in the window where the main loop has put
-             * back its light handler 0x7242 - otherwise the test would measure the other
-             * path. Cadence CALYPSO_FORCE_VEC_PERIOD insns (default 65536 = one per
-             * frame), hard limit of 200 injections, 20 log lines. */
-            static int _fv = -2, _fvbit = -1; static unsigned _fvn = 0, _fvper = 65536;
-            static uint32_t _fvlast = 0;
-            if (_fv == -2) {
-                _fv = /*FIGE*/(-1);
-            }
-            if (_fv >= 16 && _fvbit >= 0 && _fvn < 200 &&
-                (s->insn_count - _fvlast) >= _fvper &&
-                s->data[0x0159] == 0x728a) {
-                _fvlast = s->insn_count;
-                if (++_fvn <= 20)
-                    ;
-                c54x_interrupt_ex(s, _fv, _fvbit);
-            }
-        }
         /* Pure probes TRACEFROM .. TASKGO (SCANREF/SCANFB/SCAN43D8 switch
          * s->xpc for the duration of the scan and restore it). */
-           /* C54X_SONDES : TRACEFROM .. TASKGO */
-        {   /* @BEQUILLE - DISPATCH_INSTALL  (CALYPSO_DISPATCH_INSTALL=0xNNNN,
-             *              VALUE, unset by default = inert)
-             *   masks   : the routine that ought to install a task handler in
-             *             data[0x43d8]. Measured: that cell only ever receives the
-             *             0xab38 plug (a RET), written once by 0xbb00, and nothing
-             *             writes it again - confirmed statically (2 references across
-             *             the 5 ROMs) and at runtime. 0xb01c re-reads it on EVERY
-             *             frame and 0xb01e calls it, so the DSP acknowledges each task
-             *             and does nothing.
-             *   remove  : as soon as it is known WHICH routine should populate
-             *             0x43d8. This gate is not a fix, it is a decisive test: it
-             *             says whether the rest of the chain lights up once the
-             *             handler is right. If it does, the question reduces to the
-             *             installer.
-             *
-             * Measured candidates: 0xab77 = table[5], which reads d_task_md
-             * (*AR1(0x0004)) and tests its bit 15 - the most plausible for the FB
-             * task; 0xb284 = fcall 0x770a, the entry of the publisher's bank, never
-             * reached otherwise.
-             *
-             * Only the plug is overwritten: if a real handler is ever installed, this
-             * gate will not mask it, it will fall silent. */
-            static int _di2 = -2, _ditask = -1; static unsigned _din2 = 0;
-            if (_di2 == -2) {
-                _di2 = /*FIGE*/(-1);
-                _ditask = /*FIGE*/(-1);   /* -1 = any task */
-            }
-            /* @BEQUILLE - FORCE_TASK  (CALYPSO_FORCE_TASK=<n>, default OFF)
-             *   masks   : the L1's inability to SUSTAIN its CCCH command. It orders a
-             *             task to the DSP in the ARM's place. Measured: task 24 is
-             *             indeed commanded (7 to 34 times depending on the run) and
-             *             burst reports are accepted since the burst-id fix, but the
-             *             mobile does not camp, so it reselects about every 10 s, and
-             *             each reselection does L1-RESET: d_dsp_page = 0 (17 times in
-             *             a 65 s run), which wipes the engagement. The DSP never gets
-             *             a long window.
-             *             What it does NOT fabricate is the result: it sets the
-             *             COMMAND, not a_cd, so WATCH-ACD remains an honest judge - if
-             *             the DSP writes a_cd under this crutch, the DSP wrote it.
-             *   remove  : when the mobile camps and commands the CCCH by itself.
-             *
-             * It does not fight the ARM: it only fills passes where both write pages
-             * are empty (no command in flight), so a real ARM command always wins.
-             * 20 log lines.
-             */
-
-            /* Mutual exclusion: in "init" mode the graft in
-             * data_write_locked() does the work and this block must stay
-             * quiet, otherwise the two fight each other. */
-            if (/*FIGE*/_di2 >= 0 && exec_pc == 0xb01c) {
-                uint16_t _md = s->data[0x0804] ? s->data[0x0804] : s->data[0x0818];
-                /* Reinstall on EVERY dispatch of the targeted task, and only
-                 * while the slot still holds the plug or our own value: if a
-                 * real routine ever installs something else, fall silent
-                 * instead of overwriting it. Installing once only would freeze
-                 * the handler after the first pass, and firing on any task
-                 * would measure the wrong one - task 1 (PM) arrives before task
-                 * 5 (FB) - hence _TASK. */
-                int _cible = (_ditask < 0) ? (_md != 0) : (_md == (uint16_t)_ditask);
-                uint16_t _cur = s->data[0x43d8];
-                if (_cible && (_cur == 0xab38 || _cur == (uint16_t)_di2)) {
-                    if (_cur != (uint16_t)_di2) {
-                        s->data[0x43d8] = (uint16_t)_di2;
-                        if (_din2++ < 20)
-                            ;
-                    } else {
-                        s->data[0x43d8] = (uint16_t)_di2;
-                    }
-                } else if (_cur != 0xab38 && _cur != (uint16_t)_di2) {
-                    static int _dit = 0;
-                    if (!_dit++)
-                        ;
-                }
-            }
-        }
         /* Pure probes DISPCALL .. B2SEQ-IN. DARAM-DUMP (/dev/shm file read by
          * tools/corr_iq.py) stays outside the switch. */
            /* C54X_SONDES : DISPCALL .. B2SEQ-IN */
@@ -1201,30 +463,6 @@ int c54x_run(C54xState *s, int n_insns)
          * [2026-09-23] Sondes pures (trail/sp_low, SP-CATASTROPHE) derriere
          * l'interrupteur. */
            /* C54X_SONDES : trail/sp_low, SP-CATASTROPHE */
-        /* TRAP-OOR firing point: halt at a fixed insn checkpoint and dump the
-         * trail plus sp_low, for offline analysis of the whole descent. No PC
-         * whitelist and no SP edge can catch the clobber, because it lives in
-         * legitimate code. Checkpoint set by CALYPSO_TRAP_CHECKPOINT (default
-         * 4200000, just after the SP recovery 0x0008 -> 0x2900 at insn
-         * 4.09M). */
-        {
-            static int trap_armed = -1;
-            static int tripped = 0;
-            static unsigned checkpoint = 0;
-            if (trap_armed < 0) {
-                const char *e = cdbg_env("TRAP-OOR"); (void)e;
-                /* Forced off: setting s->running = 0 at the checkpoint halted
-                 * the DSP under CALYPSO_DEBUG=ALL, and the analysis it served
-                 * is resolved. */
-                trap_armed = 0;
-                checkpoint = /*FIGE*/4200000u;
-            }
-            if (trap_armed && !tripped && s->insn_count >= checkpoint) {
-                tripped = 1;
-                dsp_trap_dump(s, exec_pc, exec_op, sp_before, "CHECKPOINT");
-                s->running = 0;
-            }
-        }
 
         /* DUAL-OP-INTERPRET diagnostic. Compares the decoder's AR field
          * interpretation (3-bit fields) with the SPRU172C dual-operand
@@ -1296,29 +534,6 @@ int c54x_run(C54xState *s, int n_insns)
         s->pc &= 0xFFFF;  /* the C54x PC is 16 bits (23 with XPC, but it wraps at 16) */
         /* consumed == 0 means PC was set by branch */
 
-        /* SP-CORRUPT watchpoint: which instruction takes SP out of the valid
-         * stack range [0x5900, 0x5c00]? One observed derail is 0xa58d leaving
-         * SP = 0xc905 after a POPD. Logs the first inside -> outside
-         * transition, whose pc/op is the culprit. */
-        {
-            static uint16_t g_wp_prev_sp = 0x5ac8;
-            if ((s->sp < 0x5900 || s->sp > 0x5c00) &&
-                (g_wp_prev_sp >= 0x5900 && g_wp_prev_sp <= 0x5c00)) {
-                static unsigned wpn = 0;
-                if (wpn++ < 20)
-                    ;
-                /* ANNEAU-EXEC + registers dump, first 3 SP-CORRUPT.
-                 * insn_count == 0 is the reset artefact (g_wp_prev_sp starts at
-                 * 0x5ac8, the reset sets SP=0x1100): excluded. */
-                static unsigned wpd = 0;
-                if (s->insn_count > 0 && wpd < 3) {
-                    wpd++;
-                    sp_corrupt_vidage(s, exec_pc, g_wp_prev_sp,
-                                      g_c54x_it_prises != it_avant);
-                }
-            }
-            g_wp_prev_sp = s->sp;
-        }
 
         /* On-chip TIMER0 tick: the missing clock. Go-live arms IMR bit 4
          * (TINT, vec 20) and waits for the timer, but the TIM/PRD/TCR
@@ -1777,15 +992,7 @@ void c54x_reset(C54xState *s)
      * hard-coded values. Read once; reset is called twice (boot and
      * DSP_DL_STATUS_READY). */
     {
-        static int reg_mode = -1;  /* 0=c54x 1=bin 2=hybrid */
-        if (reg_mode < 0) {
-            reg_mode = 1; /* "bin"/default */
-            C54_LOG("reset: CALYPSO_DSP_REG_MODE=%s → mode=%s",
-                    /*FIGE*/NULL ? /*FIGE*/NULL : "(unset)",
-                    reg_mode == 0 ? "c54x(hardcode)" :
-                    reg_mode == 2 ? "hybrid" : "bin");
-        }
-        if (s->reg_init_valid && reg_mode != 0) {
+        if (s->reg_init_valid) {
             const uint16_t *r = s->reg_init;
             /* Operational registers, common to bin and hybrid */
             s->imr  = r[0x00];
@@ -1802,36 +1009,19 @@ void c54x_reset(C54xState *s)
             s->sp   = r[0x18];
             s->bk   = r[0x19];
             s->pmst = r[0x1d];
-            if (reg_mode == 1) {
-                /* Pure bin: the .bin verbatim, nothing forced. The snapshot
-                 * IS the silicon state, so it is taken whole - forcing
-                 * IFR/BRC/RSA/REA to 0 here would throw away real silicon
-                 * state, INT3 pending in particular. rptb_active is false (set
-                 * below), so BRC/RSA/REA are not consulted until an RPTB
-                 * reloads them. */
-                s->ifr   = r[0x01];
-                s->ar[0] = r[0x10];
-                s->brc   = r[0x1a];
-                s->rsa   = r[0x1b];
-                s->rea   = r[0x1c];
-            } else { /* hybrid: operational registers from the .bin, critical
-                      * fields forced to the clean datasheet values. */
-                s->ifr   = 0x0000;   /* no interrupt pending at reset */
-                s->ar[0] = r[0x10];  /* AR0 from the silicon snapshot, not a
-                                      * hard-coded value: it is read before
-                                      * being written at insn=1. */
-                s->brc   = 0x0000;
-                s->rsa   = 0x0000;
-                s->rea   = 0x0000;
-            }
+            /* Pure bin: the .bin verbatim, nothing forced. The snapshot
+             * IS the silicon state, so it is taken whole - forcing
+             * IFR/BRC/RSA/REA to 0 here would throw away real silicon
+             * state, INT3 pending in particular. rptb_active is false (set
+             * below), so BRC/RSA/REA are not consulted until an RPTB
+             * reloads them. */
+            s->ifr   = r[0x01];
+            s->ar[0] = r[0x10];
+            s->brc   = r[0x1a];
+            s->rsa   = r[0x1b];
+            s->rea   = r[0x1c];
             /* XPC is never overridden: it is a runtime page register, and the
              * reset vector fetch at IPTR*0x80 must come from page 0. */
-            C54_LOG("reset: dsp-registers %s applied (SP=0x%04x PMST=0x%04x "
-                    "ST0=0x%04x ST1=0x%04x IMR=0x%04x IFR=0x%04x AR0=0x%04x "
-                    "BRC=0x%04x RSA=0x%04x REA=0x%04x)",
-                    reg_mode == 2 ? "HYBRID" : "BIN",
-                    s->sp, s->pmst, s->st0, s->st1, s->imr, s->ifr, s->ar[0],
-                    s->brc, s->rsa, s->rea);
         } else {
         }
     }
@@ -1907,28 +1097,15 @@ void c54x_reset(C54xState *s)
     uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
     s->pc = iptr * 0x80;  /* 0xFF80 for default PMST */
 
-    C54_LOG("Reset: PC=0x%04x PMST=0x%04x SP=0x%04x prog[PC]=0x%04x",
-            s->pc, s->pmst, s->sp, s->prog[s->pc]);
 
     /* Build identity dump: the silicon-aligned reset values this binary
      * actually uses. If they change, firmware behaviour changes, so a report
      * can be attributed to a code state by reading qemu.log. */
-    C54_LOG("BUILD-IDENT silicon-reset: SP=0x%04x BK=0x%04x IMR=0x%04x "
-            "ST0=0x%04x ST1=0x%04x PMST=0x%04x",
-            s->sp, s->bk, s->imr, s->st0, s->st1, s->pmst);
     /* Decoder fix flags: removing these fixes from the source changes or
      * removes this line, which identifies the binary that produced a run. */
-    C54_LOG("BUILD-IDENT decoder-fixes: F1xx-FIRS-catch=REMOVED "
-            "L3609-src-dst=FIXED F-AUDIT-v5=max-min-cmpl-rnd-roltc-fixed "
-            "F2xx-ALU-block=ADDED-2026-05-25-night "
-            "F3xx-INTR-mis-REMOVED-ADD-SUB-LD-ADDED "
-            "PROBE-HIGHVEC-REGIME=2026-06-23 "
-            "SQURA-0x38-FIX=2026-06-23 "
-            "2026-05-25");
 
 }
 
-int g_c54x_int3_src = 0;   /* 1=trx 2=bsp 3=shunt: INT3 source, diagnostics only */
 
 
 void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
@@ -2005,16 +1182,11 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
             g_sp_ledger.net_words += 2;  /* PC and XPC pushed here, outside the exec ring */
             s->st1 |= ST1_INTM;
             /* Capture the preempted context; the foreground DP is unchanged. */
-             g_last_intr_vec = vec; { extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on; if (!g_piege_pile_on) { g_piege_pile_sp = (uint16_t)(s->sp + 2); g_piege_pile_on = 1; } }
+             g_last_intr_vec = vec; 
              dp(s);
             s->xpc = 0;                            /* fetch the vector from page 0 */
             uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
             s->pc = (iptr * 0x80) + vec * 4;
-            g_c54x_it_prises++;   /* [2026-09-23] diagnostic ANNEAU-EXEC */
-            if (vec == 28) {
-                if (g_vec28_trace_en < 0)
-                    g_vec28_trace_en = /*FIGE*/0;
-            }
         }
         /* If masked: just wake, advance PC past IDLE */
         if (!unmasked) {
@@ -2048,16 +1220,11 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
         g_sp_ledger.net_words += 2;  /* PC and XPC pushed here, outside the exec ring */
         s->st1 |= ST1_INTM;
         /* Capture the preempted context; the foreground DP is unchanged. */
-         g_last_intr_vec = vec; { extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on; if (!g_piege_pile_on) { g_piege_pile_sp = (uint16_t)(s->sp + 2); g_piege_pile_on = 1; } }
+         g_last_intr_vec = vec; 
          dp(s);
         s->xpc = 0;                                /* fetch the vector from page 0 */
         uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
         s->pc = (iptr * 0x80) + vec * 4;
-        g_c54x_it_prises++;   /* [2026-09-23] diagnostic ANNEAU-EXEC */
-        if (vec == 28) {
-            if (g_vec28_trace_en < 0)
-                g_vec28_trace_en = /*FIGE*/0;
-        }
         /* Start the cycle trace on the frame interrupt (vec 28). */
     }
 
@@ -2140,53 +1307,6 @@ void c54x_bsp_load(C54xState *s, const uint16_t *samples, int n)
      * early). */
     calypso_twl3025_apply_phase((int16_t *)s->bsp_buf, n / 2,
                                 calypso_trx_get_fn(), 0);
-    /* NOISE INJECTOR (AWGN) on ALL downlink bursts, at the point where the feeds converge
-     * (BSP synthesis, passthrough, replay). Synthetic bursts are perfect: the ROM scales its soft
-     * values by a noise estimate (SB: PROM0 0x7e40 `squrs @0x22,a` = E - c^2; NB: 0x8168 ->
-     * 0x82d0) and a zero noise breaks it.
-     *   CALYPSO_BSP_BRUIT=<sigma>   standard deviation per I and Q component, in int16 sample units
-     *   CALYPSO_BSP_SNR_DB=<dB>     or sigma computed per burst: P_signal / (2 sigma^2) = 10^(dB/10)
-     * Deterministic draw (seed = fn, rank of the burst in the frame, CALYPSO_BSP_BRUIT_GRAINE): the
-     * replay stays reproducible. Default: no noise. */
-    {
-        static double sigma_fixe = -2, snr_db = -999;
-        static uint32_t graine0;
-        if (sigma_fixe == -2) {
-            const char *e = /*FIGE*/NULL, *r = /*FIGE*/NULL, *g = /*FIGE*/NULL;
-            sigma_fixe = (e && *e) ? atof(e) : 0.0;
-            if (r && *r) snr_db = atof(r);
-            graine0 = (g && *g) ? (uint32_t)strtoul(g, NULL, 0) : 0x9e3779b9u;
-        }
-        if ((sigma_fixe > 0 || snr_db > -999) && n >= 2) {
-            static uint32_t fn_prec = 0xffffffffu, rang;
-            uint32_t fn = calypso_trx_get_fn();
-            rang = (fn == fn_prec) ? rang + 1 : 0;
-            fn_prec = fn;
-            double sigma = sigma_fixe;
-            if (sigma <= 0) {
-                double p = 0;
-                for (int k = 0; k < n; k++) { double v = (int16_t)s->bsp_buf[k]; p += v * v; }
-                p /= (n / 2);                                  /* puissance complexe moyenne */
-                sigma = sqrt(p / (2.0 * pow(10.0, snr_db / 10.0)));
-            }
-            uint32_t x = graine0 ^ (fn * 2654435761u) ^ (rang * 40503u + 1u);
-            if (!x) x = 1;
-            for (int k = 0; k + 1 < n; k += 2) {
-                double u1, u2;
-                x ^= x << 13; x ^= x >> 17; x ^= x << 5; u1 = ((x >> 8) + 1.0) / 16777217.0;
-                x ^= x << 13; x ^= x >> 17; x ^= x << 5; u2 = (x >> 8) / 16777216.0;
-                double r = sigma * sqrt(-2.0 * log(u1));
-                double vi = (int16_t)s->bsp_buf[k]     + r * cos(2 * M_PI * u2);
-                double vq = (int16_t)s->bsp_buf[k + 1] + r * sin(2 * M_PI * u2);
-                if (vi > 32767) vi = 32767;
-                if (vi < -32768) vi = -32768;
-                if (vq > 32767) vq = 32767;
-                if (vq < -32768) vq = -32768;
-                s->bsp_buf[k] = (uint16_t)(int16_t)lrint(vi);
-                s->bsp_buf[k + 1] = (uint16_t)(int16_t)lrint(vq);
-            }
-        }
-    }
 
     /* The same burst feeds the RIF receive FIFO, which is the route the DSP
      * firmware actually reads it through (PORTR DRR after seeing SPCR).

@@ -19,8 +19,6 @@
 #include <stdlib.h>  /* getenv */
 #include "hw/arm/calypso/calypso_debug.h"
 
-#define TINT0_LOG(fmt, ...) \
-    fprintf(stderr, "[tint0] " fmt "\n", ##__VA_ARGS__)
 
 /* calypso_trx.c implements the actual frame work (DSP run, IRQs, UART) */
 extern void calypso_tint0_do_tick(uint32_t fn);
@@ -86,8 +84,6 @@ void calypso_tint0_start(void)
      * owns the master clock seeds fn through calypso_tint0_set_fn() from a
      * network-derived source before calling start; otherwise fn keeps whatever
      * the static struct holds (0 on first boot only). */
-    TINT0_LOG("started (period=%.3f ms, IFR bit %d, vec %d) fn=%u",
-              TINT0_PERIOD_NS / 1e6, TINT0_IFR_BIT, TINT0_VEC, tint0.fn);
     timer_mod_ns(tint0.timer,
                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TINT0_PERIOD_NS);
 }

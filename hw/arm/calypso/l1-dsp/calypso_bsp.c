@@ -42,7 +42,6 @@
 #include "calypso_full_pcb.h"  /* DARAM lock helpers */
 #include "hw/arm/calypso/calypso_trf6151.h"   /* RF calibration behind the a_pm model (calypso_bsp_rssi_apm) */
 
-int calypso_rxfb_fired = 0;   /* set to 1 once RX-FBFLAGS sets data[0x3fad] bit15 */
 
 /* Forward decls for env-gated helpers pre-warmed in calypso_bsp_init(). */
 static uint32_t d_rach_word_offset(void);
@@ -59,9 +58,6 @@ unsigned calypso_daram_last_fn;
 /* fn of the last burst actually handed to the BSP, to measure the gap between
  * the DEPOSIT and the EVALUATION by the DSP task (DECALAGE probe). */
 unsigned g_depot_fn, g_depot_seq;
-unsigned calypso_daram_wr_count;
-#define BSP_LOG(fmt, ...) \
-    do {  } while (0)
 
 #define BSP_TRXD_PORT  6702   /* bridge forwards DL bursts here (5702 is bridge's own) */
 
@@ -174,7 +170,6 @@ static int g_pm_mav_n, g_pm_mav_der_n;
 static uint32_t g_pm_mav_tick;
 #define BSP_PM_FIFO_N 16
 static uint16_t g_pm_mav_cellule = 14000;
-static unsigned g_pm_dette;
 /* The PM the DSP writes. c54x_mem.c replaces every DSP write into a_pm (page R,
  * 0x834-836 / 0x848-84A) with calypso_bsp_rssi_apm(). bsp_last_mav is only fed by the UDP
  * path (bsp_iq_publish); with pont.c it would stay on noise, so the value comes from the
@@ -255,7 +250,6 @@ static double air_pm_k(uint32_t fn, unsigned tn)
     return (e->fn == fn && e->k > 0) ? e->k : 1.0;
 }
 static double g_air_k_der = 1.0;   /* factor of the last burst delivered to the DSP (calypso_bsp_rx_burst) */
-static int g_air_dpm = -1;          /* model D_PM for this burst (same scale as a_pm), -1 unknown */
 static int faux_air_gain(uint32_t tick, int limite);
 /* D_PM (a_serv_demod[1], 1/64 dB at baseband, layer1/prim_rx_nb.c:
  * agc_inp_dbm8_by_pm(D_PM >> 3)): the DSP computes it on full-scale I/Q; the rssi app
@@ -1233,13 +1227,11 @@ int calypso_bsp_trx_calage(uint32_t fn_sb, uint32_t tick)
     return 1;
 }
 static uint32_t g_ts0_fn_max;   /* most recent BTS frame stored */
-static unsigned long g_ts0_recales;      /* number of offset re-alignments (see bsp_ts0_service) */
 static unsigned long g_ts0_silences;     /* erasures deposited (see bsp_ts0_service) */
 static long long     g_ts0_recul_total;  /* sum of the step-backs, in frames */
 static const uint8_t bsp_train_sb[64] = { 1,0,1,1,1,0,0,1,0,1,1,0,0,0,1,0,0,0,0,0,0,1,0,0,0,0,0,0,1,1,1,1, 0,0,1,0,1,1,0,1,0,1,0,0,0,1,0,1,0,1,1,1,0,1,1,0,0,0,0,1,1,0,1,1, };
 static int bsp_ts0_est_sb(const uint8_t *b) { for (int k = 0; k < 64; k++) if ((b[42 + k] & 1) != bsp_train_sb[k]) return 0; return 1; }
 static int bsp_ts0_est_fcch(const uint8_t *b) { for (int k = 0; k < 148; k++) if (b[k] & 1) return 0; return 1; }
-static int g_toa_bias = 0;   /* placement bias, in samples; see calypso_bsp_toa_feedback() */
 static uint32_t g_tick_courant;        /* (forward definition: the current tick, set by bsp_ts0_service) */
 static void bsp_ts0_stocker(uint32_t fn, const uint8_t *bits)
 {
@@ -2558,23 +2550,12 @@ static void bsp_trxd_readable(void *opaque)
      * CALYPSO_IQ_TEE_HOST:CALYPSO_IQ_TEE_PORT, read by the osmo-operator live
      * FFT. Opt-in: nothing is sent unless one of the two variables is set. */
 
-    /* Diag: log the first 10 receive sizes to check that the bridge really
-     * sends 600 bytes (I/Q mode) and that the BSP buffer does not truncate. */
-    {
-        static int rxsz_log = 0;
-        if (rxsz_log++ < 10) {
-            BSP_LOG("RXSZ #%d recv=%zd from %s:%d", rxsz_log,
-                    n, inet_ntoa(addr.sin_addr), ntohs(addr.sin_port));
-        }
-    }
 
     /* Refine UL peer to actual DL sender (init-time default is bridge
      * 127.0.0.1:5702 — DL source confirms it or replaces it). */
     if (addr.sin_addr.s_addr != bsp.trxd_peer.sin_addr.s_addr ||
         addr.sin_port != bsp.trxd_peer.sin_port) {
         bsp.trxd_peer = addr;
-        BSP_LOG("TRXD peer learned: %s:%d",
-                inet_ntoa(addr.sin_addr), ntohs(addr.sin_port));
     }
 
     /* TRXDv0 DL: tn(1) fn(4) rssi(1) toa(2) bits(148) = 156 bytes. The RX
@@ -2651,7 +2632,6 @@ static void bsp_trxd_readable(void *opaque)
  * firmware shifts its RX window (synchronize_tdma) the burst must follow so
  * the measured ToA converges to 23, i.e. native acquisition without a canned
  * ToA. Units: 4 qbits = 1 bit = 1 sample at 1 SPS. */
-static int  g_bsp_tpu_ref = 0x7fffffff;   /* premier offset observe = origine */
 void calypso_bsp_set_tpu_offset(int qbits)
 {
     g_bsp_tpu_offset = qbits;
@@ -2908,7 +2888,7 @@ static size_t bsp_replay_load(const char *path)
 {
     FILE *f = fopen(path, "rb");
     if (!f) {
-        BSP_LOG("REPLAY open '%s' failed: %s", path, strerror(errno));
+        fprintf(stderr, "bsp: replay %s: %s\n", path, strerror(errno));
         return 0;
     }
     size_t loaded = 0;
@@ -3044,7 +3024,7 @@ void calypso_bsp_init(C54xState *dsp)
             qemu_set_fd_handler(fd, bsp_trxd_readable, NULL, NULL);
             bsp.trxd_fd = fd;
         } else {
-            BSP_LOG("TRXD bind %s:%d failed: %s",
+            fprintf(stderr, "bsp: TRXD bind %s:%d: %s\n",
                     bind_addr, bsp_port, strerror(errno));
             close(fd);
         }

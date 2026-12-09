@@ -21,7 +21,6 @@ extern void calypso_twl3025_set_afc_dac(int16_t dac_value) __attribute__((weak))
 #include "hw/arm/calypso/calypso_timer.h"
 #include "hw/arm/calypso/calypso_sim.h"
 #include "hw/arm/calypso/calypso_dsp_pont.h"
-#include "hw/arm/calypso/l1-dsp/calypso_mailbox.h"
 #include <pthread.h>
 #include <time.h>
 #include <poll.h>
@@ -665,17 +664,6 @@ static uint64_t api_read(void *opaque, hwaddr off, unsigned size)
             }
         }
     }
-    /* Mailbox monitor, ARM side (CALYPSO_MAILBOX=1, file mailbox-arm.log; the
-     * DSP side is in c54x_exe). DSP word = 0x0800 + off/2, ctx = ARM PC,
-     * fn = current bridge frame. */
-    if (calypso_mbx_actif && (size == 2 || size == 4)) {
-        calypso_mbx_suffixe = "arm";
-        uint32_t pc = (first_cpu && first_cpu->cc && first_cpu->cc->get_pc) ? (uint32_t)first_cpu->cc->get_pc(first_cpu) : 0;
-        calypso_mbx(MBX_ARM_RD, (uint16_t)(0x0800 + off / 2), (uint16_t)val, 0, pc, s->fn, 0);
-        if (size == 4) {
-            calypso_mbx(MBX_ARM_RD, (uint16_t)(0x0801 + off / 2), (uint16_t)(val >> 16), 0, pc, s->fn, 0);
-        }
-    }
     if (size != 2) {
         return val;
     }
@@ -747,14 +735,6 @@ static void api_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
     CalypsoTRX *s = opaque;
     if (off >= CALYPSO_API_SIZE) {
         return;
-    }
-    if (calypso_mbx_actif && (size == 2 || size == 4)) {        /* see api_read */
-        calypso_mbx_suffixe = "arm";
-        uint32_t pc = (first_cpu && first_cpu->cc && first_cpu->cc->get_pc) ? (uint32_t)first_cpu->cc->get_pc(first_cpu) : 0;
-        calypso_mbx(MBX_ARM_WR, (uint16_t)(0x0800 + off / 2), (uint16_t)value, s->api_ram[off / 2], pc, s->fn, 0);
-        if (size == 4) {
-            calypso_mbx(MBX_ARM_WR, (uint16_t)(0x0801 + off / 2), (uint16_t)(value >> 16), s->api_ram[off / 2 + 1], pc, s->fn, 0);
-        }
     }
     if (size == 2) {
         s->api_ram[off / 2] = (uint16_t)value;

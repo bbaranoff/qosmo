@@ -284,8 +284,6 @@ uint16_t resolve_xmem(C54xState *s, uint16_t op)
 }
 
 /* PC ring buffer for the pre-IDLE trace. */
-uint16_t pc_ring[256];
-int pc_ring_idx = 0;
 
 /* Evaluate a C54x condition from the LOW byte of the opcode, per the
  * condition_codes[] table of binutils opcodes/tic54x-opc.c:
@@ -345,7 +343,6 @@ bool c54x_cond_true(C54xState *s, uint8_t cc)
  *  - PRIO: when bit12 and a lower-priority bit (e.g. bit5/BRINT0) are pending
  *    in the same window, take bit12 first instead of the raw ctz, otherwise
  *    BRINT0 steals the rare window and re-masks with INTM=1. */
-bool g_frame_it_level = false;
 
 /* IFR-CLEAR-WHO: name every site that clears an IFR bit.
  *
