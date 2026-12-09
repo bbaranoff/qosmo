@@ -168,7 +168,6 @@ void calypso_dma_tick(C54xState *s)
             if (touche) {
                 static unsigned na;
                 if (na < 40) {
-                    unsigned off = (d0 <= 0x0837) ? (0x0837 - d0) : 0;
                     na++;
                 }
             }

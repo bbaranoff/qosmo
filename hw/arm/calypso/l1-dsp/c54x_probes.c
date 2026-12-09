@@ -45,7 +45,7 @@ bool watch_write_zone_check(C54xState *s, uint16_t addr, uint16_t val,
             "RET", "IRQ_ACK", "ARM_MMIO", "RES_AR", "OTHER"
         };
         uint8_t wk = s->writer_kind;
-        const char *wkn = (wk < sizeof(wk_name)/sizeof(wk_name[0]))
+        (wk < sizeof(wk_name)/sizeof(wk_name[0]))
                           ? wk_name[wk] : "??";
         st->last_exec_pc = exec_pc;
         st->last_log_insn = s->insn_count;
@@ -110,7 +110,7 @@ void ar_write_track(C54xState *s, unsigned idx, uint16_t new_val)
     if (idx == 3 && new_val >= 0x2a00 && new_val < 0x2c00) {
         static unsigned ar3p_n = 0;
         if (ar3p_n < 120) {
-            uint16_t op = prog_fetch(s, s->pc);
+            prog_fetch(s, s->pc);
             ar3p_n++;
         }
     }
@@ -204,7 +204,6 @@ void a_track_iter(C54xState *s, uint16_t prev_pc, uint16_t prev_op)
     /* Trigger : PC about to execute matches target */
     if (s->pc == g_a_trace_pc) {
         g_a_trace_hits++;
-        int a_zero = ((s->a & 0xFFFF) == 0);
         /* Log the first N hits for context, plus every A_low=0 hit whatever
          * the count: a silent cap hides late critical events, as it did for
          * the IMR clobber at insn=253328. */
@@ -404,11 +403,6 @@ void sp_abs_track(C54xState *s, uint16_t new_val, uint8_t site)
         g_sp_abs_used++;
     }
     /* Verbatim log first N */
-    if (g_sp_abs_total <= g_sp_abs_log_cap) {
-        const char *site_name = site == 0 ? "MMR_SP-W" :
-                                site == 1 ? "LD-#k8-SP" : "MVMM-SP";
-        int32_t delta = (int32_t)new_val - (int32_t)s->sp;
-    }
     /* Flag an SP landing in a suspect zone: 0x3fb0..0x3fbf is the BSP read
      * region, 0x2b80..0x2c00 the I/Q buffer tail. */
 }
@@ -451,8 +445,6 @@ void mvpd_trace_dump_if_due(unsigned insn)
     g_mvpd_dumped = 1;
     for (unsigned b = 0; b < MVPD_BUCKETS_N; b++) {
         if (g_mvpd_buckets[b] == 0) continue;
-        uint16_t lo = MVPD_RANGE_LO + b * MVPD_BUCKET_SZ;
-        uint16_t hi = lo + MVPD_BUCKET_SZ - 1;
     }
     /* Buffer placement verdict: few or no writes in [0x0080..0x03A3]
      * (correlator read region, buckets 0..6) means the range is safe for BSP
@@ -509,7 +501,7 @@ void corr_entry_track(uint16_t pc, void *s_void)
         g_corr_entry_count++;
         if (g_corr_entry_count <= g_corr_entry_log_cap
             || (g_corr_entry_count % 100) == 0) {
-            C54xState *s = (C54xState *)s_void;
+            (C54xState *)s_void;
         }
     }
 }
@@ -547,19 +539,16 @@ void fbdb_probe_check_pc(uint16_t pc, void *s_void)
 {
     if (g_fbdb_probe_enabled < 0) fbdb_probe_init_lazy();
     if (g_fbdb_probe_enabled <= 0) return;
-    C54xState *s = (C54xState *)s_void;
+    (C54xState *)s_void;
     if (pc == 0xfbd9 && g_fbdb_probe_count_b < g_fbdb_probe_log_cap) {
         g_fbdb_probe_count_b++;
-        int64_t b = s->b & 0xFFFFFFFFFFLL;
     }
     else if (pc == 0xfbdb && g_fbdb_probe_count_a < g_fbdb_probe_log_cap) {
         g_fbdb_probe_count_a++;
-        int64_t a = s->a & 0xFFFFFFFFFFLL;
           /* TC = ST0 bit 13 per SPRU131G */
     }
     else if (pc == 0xfbf3 && g_fbdb_probe_count_fbf3 < g_fbdb_probe_log_cap) {
         g_fbdb_probe_count_fbf3++;
-        int64_t a = s->a & 0xFFFFFFFFFFLL;
     }
 }
 
@@ -768,13 +757,8 @@ void int3_cycle_start(C54xState *s, uint16_t target_pc)
     /* If previous cycle still active = orphan (= didn't RETE before re-entry) */
     if (g_int3_cycle_active) {
         for (unsigned i = 0; i < g_int3_trace_count; i++) {
-            Int3BranchEvent *e = &g_int3_trace[i];
             /* 2-word branches (no lk_used here for simplicity) : BC/CC/BCD/CCD
              * (0xF8-0xFB) and BANZ/BANZD (0x6C/0x6E). 1-word : RET/RC/RCD. */
-            uint16_t hi = e->op & 0xFF00;
-            bool two_word = (hi >= 0xF800 && hi <= 0xFB00)
-                            || hi == 0x6C00 || hi == 0x6E00;
-            uint16_t fallthrough = e->pc + (two_word ? 2 : 1);
         }
     }
     g_int3_cycle_id++;
@@ -840,13 +824,7 @@ void int3_cycle_end_good(C54xState *s, uint16_t return_addr)
 {
     if (g_int3_trace_enabled <= 0) return;
     if (!g_int3_cycle_active) return;
-    uint64_t duration = s->insn_count - g_int3_cycle_entry_insn;
     for (unsigned i = 0; i < g_int3_trace_count; i++) {
-        Int3BranchEvent *e = &g_int3_trace[i];
-        uint16_t hi = e->op & 0xFF00;
-        bool two_word = (hi >= 0xF800 && hi <= 0xFB00)
-                        || hi == 0x6C00 || hi == 0x6E00;
-        uint16_t fallthrough = e->pc + (two_word ? 2 : 1);
     }
     g_int3_cycle_active = 0;
 }
@@ -968,12 +946,6 @@ inline void throughput_tick(uint64_t insn_count)
         g_throughput.last_logged_insn = insn_count;
         return;
     }
-    int64_t delta_ns =
-        (int64_t)(now.tv_sec - g_throughput.last_logged_ts.tv_sec) * 1000000000LL +
-        (int64_t)(now.tv_nsec - g_throughput.last_logged_ts.tv_nsec);
-    uint64_t delta_insn = insn_count - g_throughput.last_logged_insn;
-    uint64_t rate = (delta_ns > 0)
-        ? (delta_insn * 1000000000ULL / (uint64_t)delta_ns) : 0;
     g_throughput.last_logged_ts = now;
     g_throughput.last_logged_insn = insn_count;
 }

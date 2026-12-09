@@ -1107,7 +1107,6 @@ static const uint8_t *air_choisir(uint32_t tick, int limite, uint32_t fn, unsign
         pm->k = (float)(r / *amp);
         if (ul) n_ul++; else n_dl++;
     } else n_bruit++;
-    unsigned long t = n_dl + n_ul + n_bruit;
     return b;
 }
 /* Background noise (CALYPSO_BSP_BRUIT_FOND=1, Magnetite). Slots without a burst are filled
@@ -1117,7 +1116,6 @@ static const uint8_t *air_choisir(uint32_t tick, int limite, uint32_t fn, unsign
 extern uint16_t g_remplissage_ts0[];
 static const int16_t *bsp_remplissage(void)
 {
-    static int16_t bruit[2 * 148];
     return (const int16_t *)g_remplissage_ts0;
 }
 static int g_bcch_verrou;        /* offset confirmed by the BCCH read: SCHs no longer re-align it */
@@ -1750,7 +1748,6 @@ int calypso_bsp_sb_retenter(void)
     /* Not after a RA_C: the mobile does not realign its fn on those SBs (RA_C offset 752, SB 758 at
      * the same moment); the SDCCHs would be delivered six frames off (a_cd FIRE KO). */
     if (!g_off_rac_vu) g_off_mobile = (int64_t)g_dernier_sch.fn - (int64_t)g_tick_courant;   /* what the mobile just learnt */
-    int recale = (off != g_ts0_offset);
     if (!g_trx_cale && !g_bcch_verrou) g_ts0_offset = off;
     return 1;
 }
@@ -2201,7 +2198,7 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
     const bool one_shot = calypso_rhea_dma_one_shot();
     const bool armee = calypso_rhea_dma_rx_armed();
     const int page_prog = calypso_rhea_dma_get_len_words() / 2;   /* ALGTH/2 words = samples per page, ONE_SHOT or not */
-    const int rif_avant = calypso_rif_level();
+    calypso_rif_level();
     int nwin = one_shot ? page_prog : 0;
     /* CALYPSO_BSP_NB_MARGE: the TI L1 aims at an NB TOA of 3 (l1ctl_toa_update: ISH =
      * estimated_TOA - 16 qbits); with margin 3 the DSP measures 5, hence +8 qbits of tpu_offset
@@ -2650,7 +2647,6 @@ static void bsp_ts0_service(uint32_t tick_fn)
             bsp_dedie_etat(NULL);
         }
         if (manques_log++ < 10 || manques % 200 == 0) {
-            int32_t devant = (int32_t)((uint32_t)w - g_ts0_fn_max);
         }
         /* A MISSING FRAME MUST BE AN ERASURE, NOT THE PREVIOUS FRAME REPLAYED.
          *
@@ -3270,8 +3266,6 @@ static void bsp_livrer_trame(uint32_t fn)
  * c54x_exe/run.sh sets 40 in MODE=dsp. */
 static void bsp_attendre_trame(uint32_t tick_fn)
 {
-    static unsigned long attentes, servies, echues;
-    static double total_ms;
     /* TRX mode (g_trx_cale): the uplink bursts are RARE (RACH, then 4 bursts per SDCCH block);
      * waiting 40 ms on every frame without burst would choke the lock-step DSP/ARM pace from the
      * first received burst (the trx firmware would program nothing more: 121 insn/frame, clock lost).
@@ -3569,7 +3563,6 @@ void calypso_bsp_init(C54xState *dsp)
         }
     }
 
-skip_udp_listener:
     /* Pre-init env-gated state so the first RACH burst does not pay for
      * getenv/strtoul mid-run. */
     (void)d_rach_word_offset();
@@ -3856,7 +3849,6 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
     if (bsp.dsp && bsp.dsp->api_ram) {
         static uint32_t obs_n = 0;
         /* 0x08E2 is d_dsp_state; d_dsp_page is 0x08D4 (calypso_fbsb.h). */
-        uint16_t cur = bsp.dsp->api_ram[0x08D4 - 0x0800];
         obs_n++;
     }
     /* This wire announces an RX BURST: end of RIF-RX DMA transfer, hence
@@ -4141,7 +4133,6 @@ void calypso_bsp_deliver_buffered(uint32_t current_fn)
         if (bsp.dsp && bsp.dsp->api_ram) {
             static uint32_t obs_n = 0;
             /* 0x08E2 is d_dsp_state; d_dsp_page is 0x08D4 (calypso_fbsb.h). */
-        uint16_t cur = bsp.dsp->api_ram[0x08D4 - 0x0800];
             obs_n++;
         }
         /* Anti-stacking gate: skip while the IFR bit is still set, i.e. the DSP

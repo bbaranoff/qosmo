@@ -295,7 +295,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     if (addr == 0x3fba && val != s->data[0x3fba] && s->insn_count > 3000000) {
         static unsigned n;
         if (n++ < 80) {
-            const uint16_t *w0 = &s->data[0x0800], *w1 = &s->data[0x0814];
         }
     }
     /* [base-tch] base of the TCH state table (b928: 0xde57 if data[0x3fab] bit8, otherwise 0xde27
@@ -304,13 +303,11 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     if (addr == 0x4366 && val == 0xde57 && s->insn_count > 3000000) {
         static unsigned n;
         if (n++ < 40) {
-            uint16_t pg = s->data[0x3fc1];
         }
     }
     if (addr == 0x3fab && (val & 0x100) && !(s->data[0x3fab] & 0x100) && s->insn_count > 3000000) {
         static unsigned n;
         if (n++ < 40) {
-            uint16_t pg = s->data[0x3fc1];
         }
     }
     {                     /* see calypso_c54x.h */
@@ -352,34 +349,24 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
      * A_CD-WR (watch_write_zone_check, 0x09d2..0x09e0) already covers the zone
      * ungated and logs the first 500 writes; it is the reference, WATCH-ACD only
      * a targeted duplicate. */
-    if (addr >= 0x09D0 && addr <= 0x09DE) {
-    }
     /* WATCH-2A00 (gate CALYPSO_WATCH_2A00): traces every OPCODE write to the IQ
      * buffer 0x2a00..0x2a07. feed_iq writes s->data[] directly, bypassing
      * data_write, so anything seen here is a DSP opcode writer; s=%p lets the
      * pointer be compared with feed_iq's. */
-    if (addr >= 0x2a00 && addr <= 0x2a07) {
-    }
     /* WATCH-9200 (gate CALYPSO_WATCH_9200): the demod (0x9fab-0x9fb5) reads
      * 0x9210-0x9218 / 0x9260-0x9261 as its IQ source, but they stay constant
      * (0xff06/0x04a3), leaving workzone 0x2a00 flat. Traces every opcode write
      * to the region to find whether anything feeds it per frame, and from where. */
-    if ((addr >= 0x9210 && addr <= 0x9220) || (addr >= 0x9260 && addr <= 0x9262)) {
-    }
     /* WATCH-RESULT (gate CALYPSO_WATCH_RESULT): traces OPCODE writes to the
      * native FB result cells, confirmed against the osmocom NDB layout -
      * d_fb_det 0x08F8, a_sync_demod TOA/PM/ANGLE/SNR 0x08FA..0x08FD. Shows what
      * the native correlator produces even while d_fb_det stays 0. */
-    if (addr >= 0x08F8 && addr <= 0x08FD) {
-    }
     /* WATCH-0810 (gate CALYPSO_WATCH_0810): traces every DSP-side write to
      * data[0x0810] (d_ctrl_system, B_TASK_ABORT is bit15) with the writing PC.
      * Companion of ARM-WRITE-0810 on the trx side: together they say who re-sets
      * bit15 after the ARM clears it. The CTRLSYS wire writes s->data[] directly,
      * bypassing data_write, so its absence here identifies it as the re-setter.
      * Cap 200. */
-    if (addr == 0x0810) {
-    }
     /* WRITE-WATCH (read-only, cap 80): who writes 0x434f (FIFO write pointer),
      * 0x434e (FIFO read pointer) and 0x3f6d (go-live soft vector), and from which
      * PC. Separates an active write from a leftover reset value: whether the FIFO
@@ -410,8 +397,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
          (val & 0xFF80) == 0xF880)) {
         static unsigned vi = 0;
         if (vi++ < 200) {
-            int vec = (addr - 0x0080) / 4;
-            int word = (int)((addr - 0x0080) & 3);
         }
     }
     /* TASKTAB-WR (read-only): who seeds data[0x4c5b/0x4c5c], the task table read
@@ -462,7 +447,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
             }
         }
         if (sent && addr == 0x08f8) {
-            uint16_t orig = val;
             if (sent == 1) val = 0xDEAD;   /* FORCE mode (coherence test) */
             static unsigned sn = 0;
             if (sn++ < 40 || (sn % 2000) == 0)
@@ -536,7 +520,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     if ((addr >= 0x0837 && addr <= 0x083b) || (addr >= 0x084b && addr <= 0x084f)) {
         static unsigned sw = 0;
         if (val != 0 && sw < 120) {
-            int pg = (addr >= 0x084b);
             sw++;
         }
     }
@@ -552,9 +535,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
             if (++awz % 2000 == 1)
                 ;
         } else if (aw < 200) {
-            int64_t a = (s->a & 0x8000000000LL) ? (int64_t)(s->a | ~0xFFFFFFFFFFLL) : (int64_t)s->a;
-            int64_t b = (s->b & 0x8000000000LL) ? (int64_t)(s->b | ~0xFFFFFFFFFFLL) : (int64_t)s->b;
-            const char *nm = addr==0x08fa?"TOA":addr==0x08fb?"PM":addr==0x08fc?"ANGLE":"SNR";
             aw++;
         }
     }
@@ -670,8 +650,6 @@ static void dio_note(C54xState *s, const char *rw, uint16_t addr, uint16_t val)
     if (s->pc < g_dio_pclo || s->pc > g_dio_pchi) return;
     if (s->insn_count < g_dio_after) return;
     if (g_dio_n >= 160) return;
-    int64_t a = (s->a & 0x8000000000LL) ? (int64_t)(s->a | ~0xFFFFFFFFFFLL) : (int64_t)s->a;
-    int64_t b = (s->b & 0x8000000000LL) ? (int64_t)(s->b | ~0xFFFFFFFFFFLL) : (int64_t)s->b;
     /* ASM and raw ST1 are printed because the loop at 0x9fab-0x9fb8 builds the
      * correlator reference into 0x2a00+ with
      *     0x9fb5  ld  *AR6-0%, TS, A     (A = table(+-1) << T, T in [16,31])
@@ -714,7 +692,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
     /* Pure write probes BUF-0cce, ANGLE-LAW: behind the C54X_SONDES switch. */
        /* C54X_SONDES: BUF-0cce, ANGLE-LAW */
     if (addr == 0x08fa) {
-        static unsigned nt;
         /* Two TOA producers come out of the SAME instruction 0x795a, separated
          * by AR2: 0x0cce gives 100% multiples of 48 (a grid, not a measurement),
          * any other pointer gives fine values. The origin is flagged to know
@@ -870,11 +847,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                     "AR0","AR1","AR2","AR3","AR4","AR5","AR6","AR7",
                     "SP","BK","BRC","RSA","REA","PMST","XPC","??1F",
                 };
-                uint16_t old_val = (addr == MMR_IMR) ? s->imr
-                                 : (addr == MMR_IFR) ? s->ifr
-                                 : (addr == MMR_SP)  ? s->sp
-                                 : (addr >= MMR_AR0 && addr <= MMR_AR7) ? s->ar[addr - MMR_AR0]
-                                 : s->data[addr];
                 bmw_log++;
             }
         }
@@ -914,7 +886,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             if (s->insn_count > 1000000 && (uint16_t)val != s->imr) {
                 static unsigned nw;
                 if (nw++ < 60) {
-                    uint16_t dpb = (uint16_t)((s->st0 & 0x1ff) << 7);
                 }
             }
             /* IMR GUARD OF THE FR CODEC. Right after an uplink FACCH, the PDROM FR encoder (called
@@ -1061,10 +1032,10 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                             new_iptr, (uint16_t)base, vecdump_count);
                     for (int vec = 0; vec < 32; vec++) {
                         uint32_t a = base + vec * 4;
-                        uint16_t w0 = prog_read(s, a + 0);
-                        uint16_t w1 = prog_read(s, a + 1);
-                        uint16_t w2 = prog_read(s, a + 2);
-                        uint16_t w3 = prog_read(s, a + 3);
+                        prog_read(s, a + 0);
+                        prog_read(s, a + 1);
+                        prog_read(s, a + 2);
+                        prog_read(s, a + 3);
                     }
                     s->pmst = saved_pmst;
                 }
@@ -1446,9 +1417,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
     if (addr == 0x0830 || addr == 0x0844 || addr == 0x083a || addr == 0x084e) {
         static unsigned sbw_n = 0;
         if (sbw_n < 300) {
-            const char *what = (addr == 0x0830) ? "SERV_TOA_p0" :
-                               (addr == 0x0844) ? "SERV_TOA_p1" :
-                               (addr == 0x083a) ? "A_SCH3_p0"   : "A_SCH3_p1";
             sbw_n++;
         }
     }
@@ -1678,7 +1646,6 @@ static inline uint16_t c54x_bitrev16(uint16_t v)
 
 uint16_t c54x_revcarry(C54xState *s, uint16_t ar, uint16_t ar0, int sub)
 {
-    uint16_t plat = (uint16_t)(sub ? (ar - ar0) : (ar + ar0));
     uint16_t r;
     r = c54x_bitrev16(ar);
     r = (uint16_t)(sub ? (r - c54x_bitrev16(ar0)) : (r + c54x_bitrev16(ar0)));

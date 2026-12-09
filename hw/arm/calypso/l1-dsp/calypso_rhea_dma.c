@@ -153,7 +153,6 @@ static void rhea_dma_init(void)
 /* Translates the API address (in BYTES, §11.3.3) into both useful frames. */
 static void log_aad(int n, uint16_t aad)
 {
-    uint32_t byte = aad & 0x0FFF;
 }
 
 static void log_ctrl(int n, uint16_t v)
@@ -193,17 +192,6 @@ uint64_t calypso_rhea_dma_read(void *opaque, hwaddr off, unsigned size)
                     static unsigned long long n_clr;
                     if (rd.ch[n].ctrl & CTRL_IRQ_STATE) {
                         g_rd_acquitte++;
-                        if ((g_rd_acquitte % 200) == 1) {
-                            /* VERBOSITY LEVEL. verbosite.c classifies by
-                             * keywords: this line only contains "DMA", hence
-                             * level 3, invisible with the default -v. Rather
-                             * than forcing an "ERR" on a healthy line (it would
-                             * come out at level 0 on every normal run), ONLY the
-                             * anomaly is promoted: acknowledgement lag = WARN,
-                             * hence level 1. */
-                            double pc = g_rd_fini ? 100.0 * g_rd_acquitte / g_rd_fini : 0.0;
-                            bool mauvais = g_rd_fini > 100 && pc < 90.0;
-                        }
                     }
                     /* Cap of 4000 lines with the counters attached: the ratio
                      * "completed / acknowledged transfers" tells whether the
@@ -475,7 +463,7 @@ void calypso_rhea_dma_rx_request(C54xState *s)
      * tail of an earlier burst, so the real burst begins one page further in —
      * which is what a TOA quantised to multiples of 48 samples (one 96-word
      * page) looks like from the correlator. */
-    int niveau_avant = calypso_rif_level();
+    calypso_rif_level();
     int got_page[8] = {0};
     int premier_nz = -1;
     int total = 0, pages = 0;

@@ -61,18 +61,6 @@ uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect)
             }
         }
 
-        if (cur_arp == 2 && addr < 0x0820) {
-            /* @BEQUILLE - AR2_FLOOR_DROP  (CALYPSO_AR2_FLOOR_DROP, EQ1, default OFF)
-             *   masks  : the AR2 address computation in the correlator, which underflows
-             *            the 0x0800 DARAM buffer down into MMR space (0x00=IMR, 0x1E=XPC)
-             *            and clobbers it. The drop redirects the access to 0xFFFF instead
-             *            of fixing the pointer. Note the LOG is gated by the AR2-FLOOR
-             *            debug token, the DROP is NOT.
-             *   remove : once AR2 stays inside [0x0800,0x2b28) over the whole FB kernel
-             *            (AR2-FLOOR token counter at 0 on a full run).
-             */
-              /* scratch address: keeps the write out of MMR space */
-        }
 
         /* Post-modify */
         switch (mod) {

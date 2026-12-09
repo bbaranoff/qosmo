@@ -68,7 +68,6 @@ sp_corrupt_vidage(C54xState *s, uint16_t exec_pc, uint16_t sp_avant, int it_cour
 {
     unsigned n = g_anneau_exec_idx < 64 ? g_anneau_exec_idx : 64;   /* the SP-CORRUPT dump keeps its 64 */
     for (unsigned k = n; k >= 1; k--) {
-        const C54xAnneauExec *e = &g_anneau_exec[(g_anneau_exec_idx - k) % C54X_ANNEAU_N];
     }
 }
 
@@ -251,10 +250,7 @@ static void sp_ring_dump(const char *trig, unsigned insn_now, uint16_t sp_now)
     g_sp_ring_dump_count++;
     unsigned n = (g_sp_ring_total < SP_RING_SZ)
                  ? (unsigned)g_sp_ring_total : SP_RING_SZ;
-    unsigned start = (g_sp_ring_total < SP_RING_SZ) ? 0 : g_sp_ring_head;
     for (unsigned k = 0; k < n; k++) {
-        unsigned idx = (start + k) & (SP_RING_SZ - 1);
-        SpRingEntry *e = &g_sp_ring[idx];
     }
 }
 
@@ -325,8 +321,6 @@ static void sp_ring_check_bootstub_entry(C54xState *s,
      *     overwritten by a stray write; 0xfd2a is innocent.
      *   SP in a non-stack buffer (~0x2bc0 or similar) -> the 0xfd2a A=AR4
      *     family; fd28-fd2a is the fix. */
-    int sp_in_valid_stack = (prev_sp >= 0x3000 && prev_sp <= 0x5FFF);
-    int sp_in_buffer_area = (prev_sp >= 0x2000 && prev_sp <= 0x2FFF);
 
     sp_ring_dump("bootstub-entry", insn, cur_sp);
 }
@@ -513,37 +507,6 @@ int c54x_run(C54xState *s, int n_insns)
          *   remove  : same condition as INITTAB (table populated by a firmware path).
          */
            /* opt-in: forcing the boot op derails from a cold state; kept for A/B */
-        if (s->pc == 0xb3e4) {
-            /* @BEQUILLE - D247  (CALYPSO_D247, EXISTS, default OFF)
-             *   masks   : the absence of the TI mask-ROM bootstrap that, on silicon,
-             *             calls the operational subsystem 0xd247 (install handler table
-             *             0xc704, TDMA slots 0xc867, vectors). In QEMU 0xd247 has one
-             *             native caller, PROM0 0x7102, in a block never reached on a cold
-             *             boot; without it d[0x4c5c]=0 and d[0x3f6b]=0xd294 (RET no-op),
-             *             so FB acquisition is a no-op and d[3f70] never reaches 2. Pushes
-             *             the return address and diverts the PC, once, at the boot-init
-             *             terminal 0xb3e4 (SP=0x5AC8, cells seeded; RET @0xd25f comes
-             *             back to 0xb3e4).
-             *   remove  : as soon as the native calling block 0x70ce-0x7106 is reached
-             *             (D247-TRACE shows site 0x7102 non-zero), or as soon as the table
-             *             d[4c5c] is populated by the firmware path.
-             */
-               /* opt-in OFF: the bootstrap does reach 0xc6a5 (coefficient init) but loops on an empty source. Kept for A/B */
-            static int _d247_done = 0;
-        }
-        if (s->pc == 0x886a && s->data[0x4c5c] == 0) {
-            /* @BEQUILLE - REPOPULATE  (CALYPSO_REPOPULATE, EXISTS, default OFF)
-             *   masks   : the RPTB memset 0x8866-0x886a wipes the handler table after it
-             *             was populated (insn ~19793, well after insn 92) and the firmware
-             *             never calls 0xc704 again; the real firmware order is
-             *             clear -> populate. At the clear's RET (0x886a), when the table is
-             *             empty, the PC is diverted to 0xc704, whose own RET @0xc826 pops
-             *             the same return address - so it self-heals on every clear.
-             *   remove  : as soon as 0xc704 is reached AFTER the clear by the native flow
-             *             (D247-TRACE: d[4c41]/d[4c46] non-zero at end of boot).
-             */
-               /* opt-in OFF: populating 0x4c5c does NOT unblock FB acquisition (measured: fb0_att stays 0). Kept for A/B */
-        }
         /* Pure probes D247-TRACE .. PROM3-VISIT, behind the switch (none of
          * them writes the DSP state). */
            /* C54X_SONDES : D247-TRACE .. PROM3-VISIT */
@@ -627,10 +590,7 @@ int c54x_run(C54xState *s, int n_insns)
          * loop: no prog_fetch when that block is off. Under C54X_SONDES it is
          * kept, so that the OVLY-SCRATCH arming message (first call of
          * c54x_ovly_bas) comes out at the same place. */
-        uint16_t pre_pc  = s->pc;
-        uint8_t  pre_xpc = s->xpc & 0x3;
-        uint16_t pre_op  = (c54x_rapide && !C54X_SONDES) ? 0 : prog_fetch(s, s->pc);
-        int64_t  pre_a   = s->a;
+        (c54x_rapide && !C54X_SONDES) ? 0 : prog_fetch(s, s->pc);
 
         /* [2026-09-23] Sondes pures EB04 .. BOOT trace, derriere l'interrupteur. */
            /* C54X_SONDES : EB04 .. BOOT trace */
@@ -648,21 +608,7 @@ int c54x_run(C54xState *s, int n_insns)
          * The probe (OVLY-DUMP / OVLY-TRACE) is behind the switch; the
          * TEST_3FCD crutch it contains stays active. */
         if (exec_pc >= 0x0100 && exec_pc <= 0x0160) {
-            static unsigned ot = 0; static int dumped = 0;
-            if (exec_pc == 0x0154) {
-                /* @BEQUILLE - TEST_3FCD  (CALYPSO_TEST_3FCD, EXISTS, default OFF)
-                 *   masks   : data[0x3fcd], the address the RET @0x0157 pops, is never
-                 *             written; the firmware installs a handler in the neighbouring
-                 *             cell data[0x3fce] (= 0xdf82). At the PSHD (0x0154) one is
-                 *             derived from the other, which tests whether 0xdf82 is the
-                 *             right target, i.e. whether the overlay vector table sits at
-                 *             the wrong offset.
-                 *   remove  : as soon as the overlay vector table is installed at the right
-                 *             offset (data[0x3fcd] non-zero without forcing), or at once if
-                 *             FIX_3FCD (same cell, PC 0x013b) is kept as the single
-                 *             mechanism.
-                 */
-            }
+            static unsigned ot = 0; 
             if (C54X_SONDES && ot++ < 90)
                 ;
         }
@@ -690,19 +636,6 @@ int c54x_run(C54xState *s, int n_insns)
         /* Pure probes SM-TRACE .. A4CD-BC (including CALA-WIDE, which does a
          * prog_fetch on every PROM0 instruction). */
            /* C54X_SONDES : SM-TRACE .. A4CD-BC */
-        if (exec_pc == 0xb40f) {
-            /* @BEQUILLE - MASKROM_GOLIVE  (CALYPSO_MASKROM_GOLIVE, EXISTS, default OFF)
-             *   masks   : the launch vector mem[0x5ac8] at the stack base, pre-loaded on
-             *             silicon by a mask-ROM absent from the dump. At 0, the RET of the
-             *             idle BACC jumps to PC=0 (storm). The value is derived, not
-             *             invented: mem[0x5ac8] = data[0x43c0], the go-live pointer the
-             *             firmware itself wrote (0xa4c7 = ORM #0x3000,IMR, which arms the
-             *             IMR).
-             *   remove  : ALREADY REDUNDANT - the LD #k8u decode fix kills the storm
-             *             natively (the stray << 16 set AR7 to 0x4387, idle, instead of
-             *             0x43c0, go-live). This is now only an A/B guard; drop it.
-             */
-        }
         uint16_t exec_op = prog_fetch(s, s->pc);
         /* AR5-BAS: in a call, 0xeac9 `MVDD *AR2+,*AR5+` (under RPT #16) can
          * overwrite SP (SP-CORRUPT sp 0x5ac0 -> 0x0004) when AR5 points at the
@@ -712,7 +645,6 @@ int c54x_run(C54xState *s, int n_insns)
         if (exec_pc == 0xeac9 && s->ar[5] < 0x0100) {
             static unsigned ar5b_n = 0;
             if (ar5b_n++ < 8) {
-                uint16_t sp = s->sp;
             }
         }
         /* ANNEAU-EXEC: state BEFORE the instruction (see sp_corrupt_vidage).
@@ -768,11 +700,6 @@ int c54x_run(C54xState *s, int n_insns)
          *      the LD;
          *   3. the last writer of A (the PC that put 0x0001_70c3 there).
          * On by default, about 3 branches per instruction. */
-        static int      p70c3_first    = 0;
-        static uint64_t p70c1_counter  = 0;
-        static uint16_t p_last_a_pc    = 0xFFFF;
-        static int64_t  p_last_a_val   = 0;
-        int64_t a_before_exec = s->a;
 
         /* [2026-09-23] Sondes pures CALA-70C3, derriere l'interrupteur. */
            /* C54X_SONDES : CALA-70C3 */
@@ -848,7 +775,6 @@ int c54x_run(C54xState *s, int n_insns)
             }
         }
         if (exec_pc == 0xa4d4) {
-            static unsigned wt = 0; static uint16_t last = 0xffff;
             uint16_t fl = s->data[0x3f70];
             /* @BEQUILLE - FORCE_GOLIVE  (CALYPSO_FORCE_GOLIVE, atoi>0, default OFF;
              *              empty in hack.env)
@@ -866,20 +792,6 @@ int c54x_run(C54xState *s, int n_insns)
              * active. */
         }
 
-        if (exec_pc == 0x013b) {
-            /* @BEQUILLE - ISR_TO_8341  (CALYPSO_ISR_TO_8341, EXISTS, default OFF)
-             *   masks   : the overlay ISR prologue 0x013b derails and never reaches the FB
-             *             LUT at 0x8341, which does the complete correlator setup (BRC, BK,
-             *             data pointers) that the forced entry at 0x8d00 short-circuits into
-             *             a dead MAC loop. The frame interrupt vectors 0x00f0 -> 0x7234
-             *             (B 0x013b) -> the prologue, so s->pc is forced to 0x8341 when the
-             *             interrupt comes from the frame scheduler (g_prev_pc == 0x7234).
-             *   remove  : as soon as the 0x013b prologue ends at 0x8341 through its own flow
-             *             (same condition as a successful FIX_3FCD).
-             *   note    : calypso_wire.env unsets this EXPLICITLY - an empty ":=" under
-             *             set -a would turn this EXISTS gate on. Never convert it to ":=".
-             */
-        }
 
         if (exec_pc == 0x8d00) {
             /* @BEQUILLE - CORR_SETUP (+ CORR_AR1/_AR4/_AR5)  (CALYPSO_CORR_SETUP, EXISTS,
@@ -912,24 +824,6 @@ int c54x_run(C54xState *s, int n_insns)
         }
         calypso_arm2dsp_on_dsp_step(s, exec_pc);
 
-        if (exec_pc == 0xa4ca) {
-            /* @BEQUILLE - POKE_A4C7_ONCE  (CALYPSO_POKE_A4C7_ONCE, atoi>0, default OFF)
-             *   masks   : 0xa4c7 (ORM #0x3000,IMR, the ROM's own IMR arming) is never
-             *             reached: the flow always enters the go-live wait loop directly at
-             *             0xa4ca, three words later, and 0xa4c7 has zero hits. The FIRST
-             *             arrival at 0xa4ca is redirected to 0xa4c7, so the CPU executes the
-             *             real ROM instruction and falls through into 0xa4ca normally. No
-             *             register or memory value is poked - only the entry PC, once.
-             *             Answers: does IMR arm to 0x3000, does the frame interrupt then
-             *             vector to vec 28, does d_fb_det become non-zero, and do
-             *             data[0x3f70] and data[0x435b] populate as well (single-root-cause
-             *             test)?
-             *   remove  : as soon as the upstream path (0xa4cd BC AEQ, or the setter of
-             *             d[434e]/d[434f]) falls through into 0xa4c7.
-             *   note    : calypso_hack.env itself calls this "falsification, not a fix".
-             */
-            static int poke_done = 0;
-        }
 
         /* CALA-71DA (CALYPSO_CALA_71DA, read-only): the generic
          * save/dispatch/restore wrapper at 0x71c0-0x71f2 (19 PSHM; ST0=0,
@@ -997,21 +891,6 @@ int c54x_run(C54xState *s, int n_insns)
                     ;
             }
         }
-        if (exec_pc >= 0xa4ca && exec_pc <= 0xa575) {
-            /* @BEQUILLE - GOLIVE_TASKW  (CALYPSO_GOLIVE_TASKW, EQ1, default OFF)
-             *   masks   : the firmware clears d[0x3f92] with ST #0 at 0xa4c4 and should
-             *             re-arm it with ORM #0x0800 at 0xa539, but that native setter is
-             *             skipped (d[5a00] == 0x88), so the FB-task bit stays 0 for ever and
-             *             the DSP scheduler never dispatches the correlator. The ORM is
-             *             replayed here, and only once the ARM has actually ordered go-live
-             *             (bit 15 of d[0x0810], set by the CTRLSYS wire): right ARM -> DSP
-             *             causality, right bit (0x0800), and an OR so the other scheduler
-             *             bits are not overwritten.
-             *   remove  : as soon as 0xa539 really executes (its d[5a00] predicate holds the
-             *             right value), which makes the replay redundant.
-             *   note    : inert without ARM2DSP_CTRLSYS, which sets data[0x0810] bit 15.
-             */
-        }
         /* [2026-09-23] Sondes pures SM-TRACE .. PBRET. */
            /* C54X_SONDES : SM-TRACE .. PBRET */
 
@@ -1035,7 +914,6 @@ int c54x_run(C54xState *s, int n_insns)
             g_disp_lut_ea  = (uint16_t)(((s->st0 & 0x1FF) << 7) | 0x07);
             g_disp_lut_val = s->data[g_disp_lut_ea];
         }
-        uint16_t sp_before_exec = s->sp;
         uint16_t ds_before = s->delay_slots;  /* delay slots are counted in WORDS */
         /* SHADOW-DADST pre-capture (read-only). Gated on the DADST/DSADT
          * opcode (0x5a/0x5b/0x5e/0x5f) everywhere, not on PC 0x9a80, which
@@ -1043,8 +921,7 @@ int c54x_run(C54xState *s, int n_insns)
          * SFTL (case 0x5). Captures the state BEFORE, for the A and B deltas,
          * the AR5 walk and the shadow-correct result; the logged PC shows
          * where it actually runs. */
-        int64_t  sd_a0 = s->a, sd_b0 = s->b;
-        uint16_t sd_ar5_0 = s->ar[5], sd_lhi = 0, sd_llo = 0;
+        uint16_t sd_lhi = 0, sd_llo = 0;
         uint8_t  sd_sub = (exec_op >> 8) & 0xFF;
         int sd_armed = C54X_SONDES && (sd_sub == 0x5a || sd_sub == 0x5b
                         || sd_sub == 0x5e || sd_sub == 0x5f);   /* [2026-09-23] sonde */
@@ -1059,7 +936,6 @@ int c54x_run(C54xState *s, int n_insns)
          * emits 142 zeros on 7 of 12 SB jobs and sane values on the other 5.
          * Unlike the probes in c54x_mem.c, the PC printed here is the one
          * BEFORE the advance, so it is the instruction's real PC. */
-        uint16_t t_avant_piste = s->t; uint16_t pc_avant_piste = s->pc;
         int64_t a_avant_piste = s->a, b_avant_piste = s->b;
         consumed = c54x_exec_one(s);
         ev_anneau->sp_apres = s->sp;                              /* ANNEAU-EXEC */
@@ -1517,7 +1393,6 @@ int c54x_run(C54xState *s, int n_insns)
                         v = "oversampled (>4 SPS) or not a tone -> check the source";
                     else                                  v = "NOISE/DATA -- not an FCCH tone";
                     static unsigned _prevwr = 0;
-                    unsigned _dwr = calypso_daram_wr_count - _prevwr;
                     _prevwr = calypso_daram_wr_count;
                 }
                 if (++_ddn >= _ddmax) {
@@ -2347,8 +2222,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
         bool post_fb = s->insn_count > 160000u;   /* ~fn 1206: the FB order has been delivered */
         if (i3n < 40 || (post_fb && i3n < 100)) {
             i3n++;
-            uint16_t real_page = s->api_ram ? s->api_ram[0x08E2 - 0x0800]
-                                            : s->data[0x08E2];
         }
         last_i3 = s->insn_count;
     }

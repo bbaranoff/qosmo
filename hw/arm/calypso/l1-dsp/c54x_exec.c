@@ -720,21 +720,6 @@ int c54x_exec_one(C54xState *s)
      * DP) and the LUT slot that 0x834d will read, data[(DP<<7)|0x07]. A bad entry
      * has DP != 0x124; if it always coincides with a recent interrupt, the cause
      * is preemption rather than a stale DP. */
-    if (s->pc == 0x7234) {
-        /* One-shot dump of the 0x7234 scheduler (CALYPSO_AR0_DEBUG): what it does
-         * and which indirect pointer sends it to 0x013b.
-         * Pure probe; FORCE_DISPATCH below stays active. */
-        /* @BEQUILLE — FORCE_DISPATCH  (CALYPSO_FORCE_DISPATCH, atoi>0, default
-         *              OFF; calypso_wire.env sets it to 1)
-         *   masks   : the frame scheduler at 0x7234 is reached with a garbage DP
-         *             and d_dsp_page at 0, so the LUT at 0x8341 does not resolve
-         *             and the GSM/FB task is never dispatched. DP is forced to
-         *             0x124 and d_dsp_page / data[0x0584] to 0x0002.
-         *   remove  : once the 0x013b prologue restores a valid DP and the
-         *             producer of d_dsp_page writes B_GSM_TASK (bit 1) through
-         *             the ARM path.
-         */
-    }
     /* SBFN-PROBE (read-only, gate CALYPSO_SBFN) ===============================
      * Answers: which frame does the DARAM buffer hold when the SB task (0x9841)
      * reads it? calypso_bsp.c documents that by default EVERY frame writes into
@@ -878,7 +863,6 @@ int c54x_exec_one(C54xState *s)
              * every call outside the ROM, and the first 40 after entering dedicated mode. */
             if (is_call && src_pc == 0xbc36) {
                 static unsigned n_lt;
-                uint16_t ent = (uint16_t)(s->ar[1] - 1);
                 bool hors_rom = tgt < 0x7000;
                 if (hors_rom || (s->insn_count > 3000000 && n_lt < 40)) {
                     n_lt++;
@@ -960,7 +944,6 @@ _fbe = /*FIGE*/0;
                      * (0xf4xx/0x7xxx) mean a cumulative drain. */
                     fprintf(stderr, "[c54x]     STACK around SP=0x%04x :", s->sp);
                     for (int k = -2; k <= 9; k++) {
-                        uint16_t a = (uint16_t)(s->sp + k);
                     }
                     /* SP-event ring: the last 28 push/pop events (pc:op delta).
                      * A push (delta<0) with no matching pop is the leak.
@@ -1114,8 +1097,7 @@ _fbe = /*FIGE*/0;
              * every 500 RETE, 40 lines total.
              */
             {
-                static int _ra_g = -1; static unsigned long long _ra_n = 0;
-                static unsigned _ra_log = 0;
+                static int _ra_g = -1; 
                 if (_ra_g < 0) _ra_g = /*FIGE*/(0);
                 /* net_words comes from the SP ring, fed only under C54X_SONDES:
                  * the probe follows the same switch. */
@@ -1345,8 +1327,6 @@ _fbe = /*FIGE*/0;
                  * old_tc always 0 while leg 1 counts TC=1 means TC is overwritten
                  * between the two; both legs seeing TC=0 means the source is empty
                  * and the fault is upstream. */
-                if (s->pc >= 0x9ab8 && s->pc <= 0x9ad2) {
-                }
                 return consumed + s->lk_used;
             }
 
@@ -3877,7 +3857,6 @@ _fbe = /*FIGE*/0;
              * the `*AR1+` pointer slips, two lines mean the third iteration never
              * happens and the repeat/instruction interaction is at fault.
              * Limited to the second loop's PC (0xb4c5), 60 lines. */
-            uint16_t _ar1_before = s->ar[1];
             addr = resolve_smem(s, op, &ind);
             if (s->pc == 0xb4c5) {
                 static unsigned _ri;
@@ -3975,10 +3954,6 @@ _fbe = /*FIGE*/0;
             if (mmr == 0x07) {
                 static unsigned st1w;
                 st1w++;
-                if (st1w <= 200 || (st1w % 100) == 0) {
-                    int new_intm = !!(op2 & (1 << 11));
-                    int cur_intm = !!(s->st1 & ST1_INTM);
-                }
             }
             data_write(s, mmr, op2);
             return consumed + s->lk_used;
@@ -4350,7 +4325,6 @@ _fbe = /*FIGE*/0;
             addr = resolve_smem(s, op, &ind);
             uint16_t mask = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
             uint16_t mem_val = data_read(s, addr);
-            bool tc_before = (s->st0 & ST0_TC) != 0;
             if (mem_val & mask) s->st0 |= ST0_TC;
             else                s->st0 &= ~ST0_TC;
             bool tc_after = (s->st0 & ST0_TC) != 0;
@@ -5806,15 +5780,6 @@ _fbe = /*FIGE*/0;
             return consumed + s->lk_used;
         }
 ba_handler:
-        if (hi8 == 0xAA || hi8 == 0xAB) {
-            /* 0xAA/0xAB belong to the parallel LD||MACR family, and are NOT
-             * STLM src,MMR (that is 0x88/0x89). One word, no effect. This stub
-             * sits before the LD||MAC handler below and shadows it for those two
-             * opcodes.
-             * [2026-10-15] isa_test 93 (SPRU172C LD *AR4+,A || MACR *AR5+,B):
-             * the stub loads nothing and advances no pointer. It now falls
-             * through to the LD||MAC handler; CALYPSO_LD_MACR_STUB=1 restores it. */
-        }
         if (hi8 == 0xBA) {
             /* LDMM MMR, dst — load the MMR value into the accumulator.
              * Per SPRU172C: dst[15:0] = MMR, dst[31:16] = sign extension (SXM) or 0.
