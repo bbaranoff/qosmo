@@ -4127,15 +4127,6 @@ int c54x_exec_one(C54xState *s)
             else                s->st0 &= ~ST0_TC;
             bool tc_after = (s->st0 & ST0_TC) != 0;
             consumed = 2;
-            /* FBWATCH: exact capture at the foreground poll sites 0xf7af/0xf7b7 --
-             * resolved address, value read and TC -- to name the flag that is never
-             * true. */
-            if (g_fbwatch_on > 0 && (s->pc == 0xf7af || s->pc == 0xf7b7)
-                && s->insn_count > 100000) {   /* after the first wire, at insn 32768 */
-                static unsigned wbf = 0;
-                if (wbf++ < 30)
-                    ;
-            }
             /* BITF instrumentation: does BITF really set TC? Many calls with
              * tc_after=1 rarely means the mask/mem_val pattern never yields TC=1,
              * so BC NTC always branches and `ST #1, d_task_d` at PROM 0x9ab1 is

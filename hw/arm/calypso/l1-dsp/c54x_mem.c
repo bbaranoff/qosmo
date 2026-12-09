@@ -11,14 +11,12 @@
 static uint16_t data_read_locked(C54xState *s, uint16_t addr);
 /* DEMODIO: forward declaration - the helper is defined further down, but its
  * caller data_read comes first. */
-static void dio_note(C54xState *s, const char *rw, uint16_t addr, uint16_t val);
 
 /* FBWATCH: FB-dispatch probe behind its own env (CALYPSO_FBWATCH=1), resolved
  * once into a static int so the hot path costs one int test. Deliberately NOT
  * routed through calypso_debug_enabled: the master gate must stay 0 to keep the
  * 127 debug gates short-circuited and QEMU real-time. Declared here because
  * data_read_locked uses it. Watches page reads, d_fb_det and the canary. */
-int      g_fbwatch_on = -1;
 
 uint16_t data_read(C54xState *s, uint16_t addr)
 {
@@ -31,8 +29,6 @@ uint16_t data_read(C54xState *s, uint16_t addr)
     return data_read_locked(s, addr);
 }
 
-static void flow_log(const char *rw, uint16_t addr, uint16_t val, uint16_t pc, unsigned insn);
-
 /* RMAP: aggregated map of the addresses READ by the PCs of a range. Mirror of
  * WMAP. */
 struct c54x_g_rmap_s g_rmap[RMAP_PCS];
@@ -40,43 +36,6 @@ int      g_rmap_n;
 uint32_t g_rmap_tot;
 int      g_rmap_on = -1;
 uint16_t g_rmap_pclo, g_rmap_pchi;
-
-static void rmap_dump(void)
-{
-    for (int i = 0; i < g_rmap_n; i++) {
-        for (int k = 0; k < g_rmap[i].na && k < 8; k++)
-            ;
-    }
-}
-
-static void rmap_note(uint16_t addr, uint16_t pc)
-{
-    if (g_rmap_on < 0) {
-        g_rmap_on = /*FIGE*/0;
-        const char *lo = /*FIGE*/NULL, *hi = /*FIGE*/NULL;
-        g_rmap_pclo = lo ? (uint16_t)strtoul(lo, NULL, 0) : 0x9f00;
-        g_rmap_pchi = hi ? (uint16_t)strtoul(hi, NULL, 0) : 0x9fff;
-    }
-    if (!g_rmap_on || pc < g_rmap_pclo || pc > g_rmap_pchi) return;
-
-    int i;
-    for (i = 0; i < g_rmap_n; i++) if (g_rmap[i].pc == pc) break;
-    if (i == g_rmap_n) {
-        if (g_rmap_n >= RMAP_PCS) return;
-        g_rmap_n++;
-        g_rmap[i].pc = pc; g_rmap[i].n = 0; g_rmap[i].na = 0;
-        g_rmap[i].amn = 0xffff; g_rmap[i].amx = 0;
-    }
-    g_rmap[i].n++;
-    if (addr < g_rmap[i].amn) g_rmap[i].amn = addr;
-    if (addr > g_rmap[i].amx) g_rmap[i].amx = addr;
-    if (g_rmap[i].na < 8) {
-        int seen = 0;
-        for (int k = 0; k < g_rmap[i].na; k++) if (g_rmap[i].a[k] == addr) { seen = 1; break; }
-        if (!seen) g_rmap[i].a[g_rmap[i].na++] = addr;
-    }
-    if (++g_rmap_tot % 5000 == 0) rmap_dump();
-}
 
 static uint16_t data_read_locked(C54xState *s, uint16_t addr)
 {
@@ -176,18 +135,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val);
 StkwEv   g_stkw_ring[STKW_RING_N];
 unsigned g_stkw_idx  = 0;
 int      g_orphan_on = -1;
-static void stkw_rec(C54xState *s, uint16_t addr, uint16_t val)
-{
-    if (g_orphan_on < 0) g_orphan_on = /*FIGE*/0;  /* own env, outside CALYPSO_DEBUG: the master gate stays 0 */
-    if (!g_orphan_on) return;
-    if (addr < 0x1000 || addr > 0x6000) return;   /* stack area (SP drifts 0x1100 -> 0x56xx) */
-    StkwEv *e = &g_stkw_ring[g_stkw_idx % STKW_RING_N];
-    e->addr = addr; e->val = val; e->pc = s->pc; e->op = prog_fetch(s, s->pc);
-    g_stkw_idx++;
-    /* Track-value: names the CALL/push that lays down the orphan value (default
-     * 0x3125, override with CALYPSO_TRACK_STKVAL=0xNNNN), to be correlated with
-     * RCD at 0x765c and POPM at 0xf48b in insn order. */
-}
 
 /* SCRATCH-WR (CALYPSO_SCRATCH_WR, default OFF, read-only) - is the FIRS
  * coefficient table ever written?
@@ -396,7 +343,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
             }
         }
     }
-    stkw_rec(s, addr, val);   /* ORPHAN: stack-write ring */
     /* ORPHAN: tracks direct stores in [0x1100..0x1140] (legitimate vector vs
      * untouched). Slots above SP_base are never reached by a push. */
     if (addr >= STKSLOT_LO && addr <= STKSLOT_HI) {
@@ -414,37 +360,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         static unsigned fm = 0;
         if (fm < 40) {
             fm++;
-        }
-    }
-    /* FBWATCH (env CALYPSO_FBWATCH, resolved once, outside the master gate) */
-    if (g_fbwatch_on < 0) g_fbwatch_on = /*FIGE*/0;
-    if (g_fbwatch_on) {
-        /* (1) who writes the FB dispatch flag (data[0x60..0x70] / 0x3dc0..2)? */
-        if ((addr >= 0x0060 && addr <= 0x0070) || (addr >= 0x3dc0 && addr <= 0x3dc2)) {
-            static unsigned wf = 0;
-            if (wf++ < 80)
-                ;
-        }
-        /* (3) does the DSP ever write an FB detection (d_fb_det 0x08f8 non-zero)? */
-        if (addr == 0x08f8 && val) {
-            static unsigned wd = 0;
-            if (wd++ < 40)
-                ;
-        }
-        /* (5) the producer flag: who writes data[0x585f], the foreground/ISR
-         * status word? bit7 (0x0080) is polled by the foreground at 0xf7af,
-         * bit8 (0x0100) by the ISRs. Never written, or bit7 never set, means the
-         * flag has no producer. */
-        if (addr == 0x585f) {
-            static unsigned w5 = 0;
-            if (w5++ < 80)
-                ;
-        }
-        /* is the dispatch table populated? data[0x4c5b] = BACC A target at 0x7127 */
-        if (addr == 0x4c5b) {
-            static unsigned wt = 0;
-            if (wt++ < 20)
-                ;
         }
     }
     /* ANGLE-WR: who writes a_sync_demod ANGLE (0x08fc), TOA (0x08fa) and SNR
@@ -489,16 +404,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
 FILE *g_flow_f = NULL;
 long  g_flow_budget = -2;
 int   g_flow_armed = 0;
-static void flow_log(const char *rw, uint16_t addr, uint16_t val, uint16_t pc, unsigned insn)
-{
-    if (g_flow_budget == -2) {
-        g_flow_budget = /*FIGE*/(-1);
-    }
-    if (g_flow_budget <= 0 || !g_flow_f || !g_flow_armed) return;
-    if (addr < 0x2800 || addr >= 0x3000) return;
-    if (--g_flow_budget == 0) {  fclose(g_flow_f); g_flow_f = NULL;
-         }
-}
 
 
 /* WMAP: aggregated map of the writers of a data[] range. An aggregate, not a
@@ -521,51 +426,6 @@ static void wmap_dump(void)
 /* Heartbeat: proves the probe is alive even at zero writes. Called on every
  * write outside the range; prints once per 5e6 global writes, repeating the
  * total INSIDE the range (0 there is a real zero). */
-static void wmap_heartbeat(void)
-{
-    static uint64_t k;
-    if (!g_wmap_on) return;
-    if (++k % 5000000ULL) return;
-}
-
-static void wmap_note(uint16_t addr, uint16_t val, uint16_t pc)
-{
-    if (g_wmap_on < 0) {
-        g_wmap_on = /*FIGE*/0;
-        const char *lo = /*FIGE*/NULL, *hi = /*FIGE*/NULL;
-        g_wmap_lo = lo ? (uint16_t)strtoul(lo, NULL, 0) : 0x2c00;
-        g_wmap_hi = hi ? (uint16_t)strtoul(hi, NULL, 0) : 0x2c1f;
-        const char *lo2 = /*FIGE*/NULL, *hi2 = /*FIGE*/NULL;
-        g_wmap_lo2 = lo2 ? (uint16_t)strtoul(lo2, NULL, 0) : 0xffff;
-        g_wmap_hi2 = hi2 ? (uint16_t)strtoul(hi2, NULL, 0) : 0x0000;
-    }
-    if (!g_wmap_on) return;
-    if (!((addr >= g_wmap_lo  && addr <= g_wmap_hi) ||
-          (addr >= g_wmap_lo2 && addr <= g_wmap_hi2))) { wmap_heartbeat(); return; }
-
-    int i;
-    for (i = 0; i < g_wmap_n; i++) if (g_wmap[i].pc == pc) break;
-    if (i == g_wmap_n) {
-        if (g_wmap_n >= WMAP_PCS) return;
-        g_wmap_n++;
-        g_wmap[i].pc = pc; g_wmap[i].n = 0; g_wmap[i].nv = 0;
-        g_wmap[i].mn = 0xffff; g_wmap[i].mx = 0;
-        g_wmap[i].addr0 = addr; g_wmap[i].n0 = 0;   /* fixed witness cell */
-    }
-    g_wmap[i].n++;
-    if (val < g_wmap[i].mn) g_wmap[i].mn = val;
-    if (val > g_wmap[i].mx) g_wmap[i].mx = val;
-    /* The signal criterion is variation over TIME at a FIXED address. */
-    if (addr != g_wmap[i].addr0) return;
-    g_wmap[i].n0++;
-    if (g_wmap[i].nv < 8) {
-        int seen = 0;
-        for (int k = 0; k < g_wmap[i].nv; k++) if (g_wmap[i].v[k] == val) { seen = 1; break; }
-        if (!seen) g_wmap[i].v[g_wmap[i].nv++] = val;
-    }
-    /* Low threshold plus a periodic tick, so that ABSENCE is measurable. */
-    if (++g_wmap_tot % WMAP_TICK == 0) wmap_dump();
-}
 
 
 /* DEMODIO: per-access trace of the demod loop (PC range + insn threshold). */
@@ -573,39 +433,6 @@ int      g_dio_on = -1;
 uint64_t g_dio_after;
 unsigned g_dio_n;
 uint16_t g_dio_pclo, g_dio_pchi;
-
-static void dio_init(void)
-{
-    g_dio_on = /*FIGE*/0;
-    g_dio_after = /*FIGE*/40000000ULL;
-    const char *lo = /*FIGE*/NULL, *hi = /*FIGE*/NULL;
-    g_dio_pclo = lo ? (uint16_t)strtoul(lo, NULL, 0) : 0x9f95;
-    g_dio_pchi = hi ? (uint16_t)strtoul(hi, NULL, 0) : 0x9fe2;
-}
-
-static void dio_note(C54xState *s, const char *rw, uint16_t addr, uint16_t val)
-{
-    if (g_dio_on < 0) dio_init();
-    if (!g_dio_on) return;
-    if (s->pc < g_dio_pclo || s->pc > g_dio_pchi) return;
-    if (s->insn_count < g_dio_after) return;
-    if (g_dio_n >= 160) return;
-    /* ASM and raw ST1 are printed because the loop at 0x9fab-0x9fb8 builds the
-     * correlator reference into 0x2a00+ with
-     *     0x9fb5  ld  *AR6-0%, TS, A     (A = table(+-1) << T, T in [16,31])
-     *     0x9fb6  sfta A, +8
-     *     0x9fb7  sfta A, -8             (the two cancel out)
-     *     0x9fb8  sth *AR4+, A, ASM      (0x8694 = the ASM variant)
-     * and it only ever writes 0x0000 / 0xffff, i.e. {0, -1} instead of {+K, -K}:
-     * a reference with |DC|/rms ~ 0.7, matching the 0.60 measured on
-     * daram_2a00.cfile, which is why no correlation peaks. The high word of
-     * (A >> |ASM|) is 0 for any magnitude below 2^16 but 0xffff for any negative
-     * value (sign extension), so the asymmetry depends entirely on ASM and T. T
-     * was already printed; ASM must be measured HERE, since an ASM read at
-     * another PC belongs to another window. */
-    int _asm = s->st1 & 0x1F; if (_asm & 0x10) _asm |= ~0x1F;
-    g_dio_n++;
-}
 
 static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
 {
@@ -1021,38 +848,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
     /* API RAM (shared with ARM) */
     if (addr >= C54X_API_BASE && addr < C54X_API_BASE + C54X_API_SIZE) {
         uint16_t woff = addr - C54X_API_BASE;
-        /* SAM / HOM arbitration - CAL000 7.2.1, CAL207 9.1.
-         *
-         * "In HOM mode (Host Only Mode), the API RAM is dedicated to external
-         * access under the control of either the ARM or the DMA controller." In
-         * HOM the DSP therefore has no access to this window; the model had no
-         * notion of it and both sides wrote unarbitrated.
-         *
-         * Measured: the DSP firmware switches HOM<->SAM ONCE PER FRAME
-         * (API_CONF=0x0002 at 0xa693, back to 0x0000 at 0xa4e7).
-         *
-         * Two deliberately separate stages:
-         *   - observation (CALYPSO_API_HOM_WATCH, default 1): counts and logs the
-         *     DSP writes made during HOM, changing nothing.
-         *   - enforcement (CALYPSO_API_HOM_STRICT, default 0): DROPS the write,
-         *     as the silicon would. A real behaviour change, hence opt-in and to
-         *     be validated under load.
-         * The documentation does not say what the DSP reads in HOM, so the read
-         * path is left alone. */
-        {
-            static int watch = -1, strict = -1;
-            if (watch < 0) {
-                watch  = /*FIGE*/1;
-                strict = /*FIGE*/0;
-            }
-            if ((watch || strict) && calypso_xio_api_hom()) {
-                static unsigned long long n_hom = 0;
-                if (n_hom++ == 0 || (n_hom % 5000) == 0)
-                    ;
-                if (strict)
-                    return;
-            }
-        }
         if (s->api_ram)
             s->api_ram[woff] = val;
         /* FBDET-API, DSP side: api_ram writes to d_fb_det / a_sync_demod. */
@@ -1247,40 +1042,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         }
     }
 
-    /* DISPATCH_INSTALL, "init" mode - the crutch grafts onto the init routine
-     * instead of fighting it.
-     *
-     * In the older "dispatch" mode it reinstalled data[0x43d8] on every pass of
-     * the dispatcher (exec_pc == 0xb01c) while the init routine at 0xbb00 put its
-     * 0xab38 back. Measured [2026-07-30]: 2894 rewrites by 0xbb00 (~1447
-     * re-inits) and 156550 POST-BOOTSTUB-RET at PC=0x0000; the same evening's A/B
-     * showed zero of both without the crutch. The storm was self-inflicted by the
-     * fight, not a firmware defect.
-     *
-     * Here the INIT write is intercepted instead: 0xbb00 writes 0xab38, that
-     * value is seen as-is by the mailbox monitor and by WATCH-WR (both placed
-     * above, so the trace stays honest), and the substitution happens just before
-     * the store. One write per init, no conflict, deterministic ordering.
-     *
-     * @BEQUILLE - DISPATCH_INSTALL_AT=init  (with CALYPSO_DISPATCH_INSTALL=0xNNNN)
-     *   masque  : the routine that should install a real handler in 0x43d8; the
-     *             slot no longer holds what the ROM put there.
-     *   retirer : as soon as it is known who must populate 0x43d8. The gate
-     *             already stays silent if a value other than 0xab38 appears, so
-     *             it will not hide a real installer showing up.
-     */
-    if (addr == 0x43d8) {
-        static int _dg = -1, _dgv = -1; static unsigned _dgn = 0;
-        if (_dg < 0) {
-            _dg = /*FIGE*/0;
-            _dgv = /*FIGE*/(-1);
-        }
-        if (_dg && _dgv >= 0 && val == 0xab38) {
-            if (_dgn++ < 20)
-                ;
-            val = (uint16_t)_dgv;
-        }
-    }
 
     s->data[addr] = val;
 }
@@ -1309,49 +1070,22 @@ inline uint32_t c54x_prog_xlate(const C54xState *s, uint16_t addr16)
     return addr16;   /* 0x0000-0x7FFF on-chip + 0xE000-0xFFFF PDROM in page 0 (and 3) */
 }
 
-int g_c54x_xpc_haut = -1;
-int c54x_xpc_haut_init(void)
-{
-    if (g_c54x_xpc_haut < 0) {
-        g_c54x_xpc_haut = /*FIGE*/1;
-    }
-    return g_c54x_xpc_haut;
-}
 
 /* Out-of-line definition, kept for the external callers (pont.c); the core
  * goes through the inline copy of c54x_internal.h. */
 #undef prog_fetch
 uint16_t prog_fetch(C54xState *s, uint16_t pc)
 {
-    if ((s->pmst & PMST_OVLY) && pc >= c54x_ovly_bas() && pc < 0x2800)
+    if ((s->pmst & PMST_OVLY) && pc >= C54X_OVLY_BAS && pc < 0x2800)
         return s->data[pc];
     return s->prog[c54x_prog_xlate(s, pc)];
 }
 
-/* Floor of the OVLY alias. 0x0000-0x005F are mapped registers, 0x0060-0x007F is
- * the DARAM scratch pad. The SCH filter bank fills data[0x0060..0x0066] with MVDD
- * (prologue 0x8336) then reads those coefficients back with FIRS at
- * pmad=0x0061..0x0064, i.e. through PROGRAM space, which only works if the
- * scratch pad is visible there. With the floor at 0x80 the read fell through to
- * unloaded ROM and returned 0xF4E4 (measured: FIRS #1 pmad=0x0063,
- * coef(prog)=0xf4e4). Gate CALYPSO_OVLY_SCRATCH, default 1.
- * Warning: GLOBAL effect - the alias serves everything executed or read in
- * overlay. */
-uint16_t g_c54x_ovly_bas = 0;   /* cache for c54x_prog_fetch_vite */
-uint16_t c54x_ovly_bas(void)
-{
-    static int g = -1;
-    if (g < 0) {
-        g = /*FIGE*/1;
-        g_c54x_ovly_bas = /*FIGE*/0x0060;
-    }
-    return g ? 0x0060 : 0x0080;
-}
 
 uint16_t prog_read(C54xState *s, uint32_t addr)
 {
     uint16_t addr16 = addr & 0xFFFF;
-    if ((s->pmst & PMST_OVLY) && addr16 >= c54x_ovly_bas() && addr16 < 0x2800)
+    if ((s->pmst & PMST_OVLY) && addr16 >= C54X_OVLY_BAS && addr16 < 0x2800)
         return s->data[addr16];
     return s->prog[c54x_prog_xlate(s, addr16)];
 }
@@ -1361,7 +1095,7 @@ void prog_write(C54xState *s, uint32_t addr, uint16_t val)
     uint16_t addr16 = addr & 0xFFFF;
     /* PROM1 (0xE000-0xFFFF) is ROM - reject writes */
     if (addr16 >= 0xE000) return;
-    if ((s->pmst & PMST_OVLY) && addr16 >= c54x_ovly_bas() && addr16 < 0x2800)
+    if ((s->pmst & PMST_OVLY) && addr16 >= C54X_OVLY_BAS && addr16 < 0x2800)
         s->data[addr16] = val;
     if (addr16 >= 0x8000) {
         uint32_t ext = ((uint32_t)s->xpc << 16) | addr16;

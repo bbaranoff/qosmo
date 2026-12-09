@@ -362,7 +362,6 @@ extern unsigned  g_xfer_idx;
 extern AWriteLog g_awrite_ring[NOP_RING_N];
 extern unsigned  g_awrite_idx;
 extern int       g_nop_tripped;
-extern int      g_fbwatch_on;
 extern struct c54x_g_rmap_s g_rmap[RMAP_PCS];
 extern int      g_rmap_n;
 extern uint32_t g_rmap_tot;
@@ -419,32 +418,21 @@ extern uint16_t g_arm_taskmd5_ea;
 /* ---- functions shared between the core files ---- */
 uint16_t prog_fetch(C54xState *s, uint16_t pc);
 uint16_t prog_read(C54xState *s, uint32_t addr);
-uint16_t c54x_ovly_bas(void);
 
-/* Inline prog_fetch for the hot path (5.5 calls per instruction, each
- * doubled by a call to c54x_ovly_bas). EXACT copy of prog_fetch +
- * c54x_prog_xlate (c54x_mem.c): OVLY alias to data[] above the floor, window
- * 0x8000-0xDFFF banked by XPC, the rest unbanked. The OVLY floor is read from
- * g_c54x_ovly_bas, set by the first call of c54x_ovly_bas() (which keeps its
- * arming message at the same instant). The prog_fetch function stays exported
- * (pont.c calls it); c54x_mem.c defines it after an #undef. */
-extern uint16_t g_c54x_ovly_bas;   /* 0 = not resolved yet */
-/* 0xE000-0xFFFF banked in pages 1 and 2 (32K PROM1/PROM2), see c54x_prog_xlate */
-extern int g_c54x_xpc_haut;        /* -1 = not resolved yet */
-int c54x_xpc_haut_init(void);
+/* Floor of the OVLY alias: 0x0000-0x005F are the memory-mapped registers, 0x0060-0x007F the
+ * DARAM scratch pad, which the SCH filter bank reads back through program space (FIRS
+ * pmad=0x0061..0x0064). */
+#define C54X_OVLY_BAS 0x0060
+/* 0xE000-0xFFFF is banked in pages 1 and 2 (32K PROM1/PROM2). */
 static inline int c54x_xpc_haut_banque(uint16_t xpc)
 {
-    if ((xpc & 0x7f) != 1 && (xpc & 0x7f) != 2) return 0;
-    return __builtin_expect(g_c54x_xpc_haut >= 0, 1) ? g_c54x_xpc_haut : c54x_xpc_haut_init();
+    return (xpc & 0x7f) == 1 || (xpc & 0x7f) == 2;
 }
+/* Program fetch of the core; c54x_mem.c keeps an out-of-line prog_fetch for pont.c. */
 static inline uint16_t c54x_prog_fetch_vite(C54xState *s, uint16_t pc)
 {
-    if (s->pmst & PMST_OVLY) {
-        uint16_t bas = __builtin_expect(g_c54x_ovly_bas != 0, 1)
-                       ? g_c54x_ovly_bas : c54x_ovly_bas();
-        if (pc >= bas && pc < 0x2800)
-            return s->data[pc];
-    }
+    if ((s->pmst & PMST_OVLY) && pc >= C54X_OVLY_BAS && pc < 0x2800)
+        return s->data[pc];
     if (pc >= 0x8000 && (pc < 0xE000 || c54x_xpc_haut_banque(s->xpc)))
         return s->prog[(((uint32_t)s->xpc << 16) | pc) & (C54X_PROG_SIZE - 1)];
     return s->prog[pc];
