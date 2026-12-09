@@ -60,6 +60,12 @@ static inline bool dsp_idle_fast_forward(C54xState *s, int *consumed_out)
 /* sp_low watermark, coalesced per PC */
 
 
+void c54x_cycles_table(C54xState *s, const uint16_t *tab)
+{
+    s->cyc_tab = tab;
+    s->cyc_rpt_suite = false;
+}
+
 int c54x_run(C54xState *s, int n_insns)
 {
     int executed = 0;
@@ -361,6 +367,13 @@ int c54x_run(C54xState *s, int n_insns)
          * BEFORE the advance, so it is the instruction's real PC. */
         int64_t a_avant_piste = s->a, b_avant_piste = s->b;
         consumed = c54x_exec_one(s);
+        if (s->cyc_tab) {        /* optional cycle count, see c54x_cycles_table() */
+            uint16_t v = s->cyc_tab[exec_op];
+            unsigned c = consumed == 0 ? (v >> 5) & 31u : v & 31u;   /* 0: the instruction set the PC */
+            if (rpt_was_active) { if (s->cyc_rpt_suite && (v & 0x400)) c = 1; s->cyc_rpt_suite = true; }
+            else s->cyc_rpt_suite = false;
+            s->cyc_compte += c;
+        }
         /* [2026-09-21] OVERFLOW AND OVM. The core computed 40-bit results and
          * never set OVA/OVB nor honoured OVM (grep: OVM appeared in comments
          * only). On silicon every ALU/MAC/shift result that leaves the 32-bit
