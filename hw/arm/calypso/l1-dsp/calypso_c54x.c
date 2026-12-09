@@ -26,8 +26,7 @@ int c54x_sondes = -1;
 void c54x_sondes_resoudre(void)
 {
     if (c54x_sondes >= 0) return;
-    const char *d = calypso_getenv("CALYPSO_DEBUG");
-    c54x_sondes = calypso_gate("CALYPSO_SONDES", (d && *d) ? 1 : 0);
+    c54x_sondes = /*FIGE*/calypso_gate("CALYPSO_SONDES", 0);
 }
 
 /* ANNEAU-EXEC + dump on SP-CORRUPT (e.g. "SP-CORRUPT pc=0xeac9 op=0xe58b sp
@@ -85,29 +84,13 @@ static uint64_t ff_hits = 0;
 static void __attribute__((noinline, cold)) dsp_idle_ff_init(void)
 {
     {
-        const char *e = calypso_getenv("CALYPSO_DSP_IDLE_FF");
-        ff_enabled = (!e || *e != '0') ? 1 : 0;
+        ff_enabled = /*FIGE*/1;
         /* Defaults: two empirically observed dispatcher loops in the
          * stock layer1.highram.elf firmware:
          *   1) 0xe9ac..0xe9b7 — PROM1 mirror, init/SP-aware path
          *   2) 0xcc62..0xcc6f — PROM0 page 0, runtime mailbox poll loop
          * Override via CALYPSO_DSP_IDLE_RANGE="lo1:hi1,lo2:hi2,..."
          * (max 4 ranges). Each range is hex. Empty = use defaults. */
-        const char *r = calypso_getenv("CALYPSO_DSP_IDLE_RANGE");
-        if (r && *r) {
-            const char *p = r;
-            while (*p && ff_n_ranges < DSP_IDLE_FF_MAX_RANGES) {
-                unsigned lo, hi;
-                if (sscanf(p, "%x:%x", &lo, &hi) == 2 && lo <= hi &&
-                    lo <= 0xFFFF && hi <= 0xFFFF) {
-                    ff_lo[ff_n_ranges] = (uint16_t)lo;
-                    ff_hi[ff_n_ranges] = (uint16_t)hi;
-                    ff_n_ranges++;
-                }
-                while (*p && *p != ',') p++;
-                if (*p == ',') p++;
-            }
-        }
         if (ff_n_ranges == 0) {
             ff_lo[0] = 0xe9ac; ff_hi[0] = 0xe9b7;
             ff_lo[1] = 0xcc62; ff_hi[1] = 0xcc6f;
@@ -280,17 +263,11 @@ static void sp_ring_init_lazy(void)
     if (g_sp_ring_enabled >= 0) return;
     const char *e = cdbg_env("SP-RING");
     g_sp_ring_enabled = (e && *e == '1') ? 1 : 0;
-    const char *m = calypso_getenv("CALYPSO_SP_RING_MAX");
-    g_sp_ring_dump_max = (m && *m) ? (unsigned)strtoul(m, NULL, 0) : 4u;
+    g_sp_ring_dump_max = /*FIGE*/4u;
     /* Default trigger is bootstub; floor-cross fires inside the spiral, too
      * late to name the offending RET. */
-    const char *t = calypso_getenv("CALYPSO_SP_RING_TRIG");
-    if (!t || !*t || !strcmp(t, "bootstub")) g_sp_ring_trig_mode = 2;
-    else if (!strcmp(t, "floor"))            g_sp_ring_trig_mode = 1;
-    else if (!strcmp(t, "both"))             g_sp_ring_trig_mode = 3;
-    else                                     g_sp_ring_trig_mode = 2;
-    const char *im = calypso_getenv("CALYPSO_SP_RING_INSN_MIN");
-    g_sp_ring_insn_min = (im && *im) ? (unsigned)strtoul(im, NULL, 0) : 1000000u;
+    g_sp_ring_trig_mode = 2;
+    g_sp_ring_insn_min = /*FIGE*/1000000u;
 }
 
 /* Detect the edge where PC enters the boot-stub area [0x0000, 0x007F].
@@ -397,10 +374,8 @@ static void sp_hist_account(uint16_t exec_pc, uint16_t exec_op,
                             unsigned insn)
 {
     if (g_sp_dec_enabled < 0) {
-        const char *e_arm = calypso_getenv("CALYPSO_SP_HIST_ARM");
-        const char *e_dump = calypso_getenv("CALYPSO_SP_HIST_DUMP");
-        unsigned arm  = (e_arm  && *e_arm)  ? (unsigned)strtoul(e_arm,  NULL, 0) : 0x2000u;
-        unsigned dump = (e_dump && *e_dump) ? (unsigned)strtoul(e_dump, NULL, 0) : 0x0100u;
+        unsigned arm  = /*FIGE*/0x2000u;
+        unsigned dump = /*FIGE*/0x0100u;
         if (arm > 0xFFFF) arm = 0xFFFF;
         if (dump > 0xFFFF) dump = 0xFFFF;
         if (dump >= arm) dump = (arm > 0x100) ? (arm - 0x100) : 0;
@@ -525,70 +500,19 @@ int c54x_run(C54xState *s, int n_insns)
          *   note    : owns INITTAB and REDIR7000; mutually exclusive with
          *             MASKROM_INIT.
          */
-        static int redir_legacy = -1;
-        if (redir_legacy < 0) redir_legacy = calypso_gate("CALYPSO_REDIR_LEGACY", 0);
-        if (redir_legacy && s->pc == 0xFF80 && s->sp == 0x1100) {
-            static int redirect_log;
-            /* @BEQUILLE - REDIR7000  (CALYPSO_REDIR7000, EXISTS, default OFF)
-             *   masks   : the init of the BACC-A tables (d[0x4c5b]/d[0x3fe1]) that entry
-             *             point 0x7120 assumes is already done; redirects the reset to
-             *             0x7000, which runs the full init (tables plus A), so BACC A
-             *             reaches the real firmware entry instead of A=0 -> boot stub.
-             *   remove  : same condition as INITTAB (table populated by the firmware path).
-             *   note    : nested inside REDIR_LEGACY, and overridden by INITTAB (else if).
-             */
-            static int redir7000 = -1;
-            if (redir7000 < 0) redir7000 = calypso_gate("CALYPSO_REDIR7000", 0);
-            if (redirect_log < 3) {
-                C54_LOG("SILICON-BOOT-REDIRECT PC=0xFF80 SP=0x1100 → 0x%04x%s",
-                        redir7000 ? 0x7000 : 0x7120,
-                        redir7000 ? " (REDIR7000: SP=0x5AC8 + full A-tables init)" : "");
-                redirect_log++;
-            }
-            /* @BEQUILLE - INITTAB  (CALYPSO_INITTAB, EXISTS, default OFF)
-             *   masks   : the absence of the TI mask-ROM that populates the task handler
-             *             table 0x4c24-0x4c5d at reset; without it 0x7120 does
-             *             BACC d[0x4c5b] = null. Sets SP, pushes 0x7120 as return address
-             *             and jumps to the table init 0xc704, which fills
-             *             data[0x4c24-0x4c5d] and returns into the normal boot.
-             *   remove  : as soon as the table is populated by a firmware path (0xc704
-             *             reached natively after the 0x8869 clear) - INSTALL-TRACE probe
-             *             shows d[4c5c] != 0.
-             *   note    : never evaluated unless CALYPSO_REDIR_LEGACY is set.
-             */
-            static int inittab = -1;
-            if (inittab < 0) inittab = calypso_gate("CALYPSO_INITTAB", 0);
-            if (inittab) {
-                s->sp = 0x5AC8;
-                s->sp--; s->data[s->sp] = 0x7120;   /* return = normal boot */
-                s->pc = 0xc704;                       /* run table init -> RET 0x7120 */
-            } else if (redir7000) { s->sp = 0x5AC8; s->pc = 0x7000; }
-            else s->pc = 0x7120;
-        }
         /* Mask-ROM table init, mutually exclusive with redir_legacy (which
          * already handles 0xff80). */
-        if (!redir_legacy && s->pc == 0xFF80 && s->sp == 0x1100) {
-            /* @BEQUILLE - MASKROM_INIT  (CALYPSO_MASKROM_INIT, EXISTS, default OFF)
-             *   masks   : same as INITTAB - the missing TI mask-ROM that sets SP=0x5AC8
-             *             and populates the task handler table (0x4c04-0x4c5d) at cold
-             *             reset. Without it the table is zero after the RPTB clear at
-             *             0x8869, entry 0x7120 does BACC d[0x4c5b] = null, and
-             *             0x7025/0xd247/0xc8e9/corr never run. Pushes 0xb410 as return
-             *             address and jumps to 0xc704 (absolute addressing, so it works
-             *             with AR/DP still uninitialised).
-             *   remove  : same condition as INITTAB (table populated by a firmware path).
-             */
-            static int mrti = -1;
-            if (mrti < 0) mrti = calypso_gate("CALYPSO_MASKROM_INIT", 0);   /* opt-in: forcing the boot op derails from a cold state; kept for A/B */
-            if (mrti) {
-                static int mrti_log = 0;
-                if (mrti_log < 2) { mrti_log++;
-                     }
-                s->sp = 0x5AC8;
-                s->sp--; s->data[s->sp] = 0x7120;   /* return = firmware entry (BACC d[0x4c5b] populated) */
-                s->pc = 0xc704;                       /* fill handler table -> RET 0x7120 -> operational */
-            }
-        }
+        /* @BEQUILLE - MASKROM_INIT  (CALYPSO_MASKROM_INIT, EXISTS, default OFF)
+         *   masks   : same as INITTAB - the missing TI mask-ROM that sets SP=0x5AC8
+         *             and populates the task handler table (0x4c04-0x4c5d) at cold
+         *             reset. Without it the table is zero after the RPTB clear at
+         *             0x8869, entry 0x7120 does BACC d[0x4c5b] = null, and
+         *             0x7025/0xd247/0xc8e9/corr never run. Pushes 0xb410 as return
+         *             address and jumps to 0xc704 (absolute addressing, so it works
+         *             with AR/DP still uninitialised).
+         *   remove  : same condition as INITTAB (table populated by a firmware path).
+         */
+           /* opt-in: forcing the boot op derails from a cold state; kept for A/B */
         if (s->pc == 0xb3e4) {
             /* @BEQUILLE - D247  (CALYPSO_D247, EXISTS, default OFF)
              *   masks   : the absence of the TI mask-ROM bootstrap that, on silicon,
@@ -604,14 +528,8 @@ int c54x_run(C54xState *s, int n_insns)
              *             (D247-TRACE shows site 0x7102 non-zero), or as soon as the table
              *             d[4c5c] is populated by the firmware path.
              */
-            static int _d247 = -1;
-            if (_d247 < 0) _d247 = calypso_gate("CALYPSO_D247", 0);   /* opt-in OFF: the bootstrap does reach 0xc6a5 (coefficient init) but loops on an empty source. Kept for A/B */
+               /* opt-in OFF: the bootstrap does reach 0xc6a5 (coefficient init) but loops on an empty source. Kept for A/B */
             static int _d247_done = 0;
-            if (_d247 && !_d247_done) {
-                _d247_done = 1;
-                s->sp--; s->data[s->sp] = 0xb3e4;   /* return = boot-init terminal */
-                s->pc = 0xd247;
-            }
         }
         if (s->pc == 0x886a && s->data[0x4c5c] == 0) {
             /* @BEQUILLE - REPOPULATE  (CALYPSO_REPOPULATE, EXISTS, default OFF)
@@ -624,14 +542,7 @@ int c54x_run(C54xState *s, int n_insns)
              *   remove  : as soon as 0xc704 is reached AFTER the clear by the native flow
              *             (D247-TRACE: d[4c41]/d[4c46] non-zero at end of boot).
              */
-            static int mrti2 = -1;
-            if (mrti2 < 0) mrti2 = calypso_gate("CALYPSO_REPOPULATE", 0);   /* opt-in OFF: populating 0x4c5c does NOT unblock FB acquisition (measured: fb0_att stays 0). Kept for A/B */
-            if (mrti2) {
-                static int rlg = 0;
-                if (rlg < 3) { rlg++;
-                     }
-                s->pc = 0xc704;
-            }
+               /* opt-in OFF: populating 0x4c5c does NOT unblock FB acquisition (measured: fb0_att stays 0). Kept for A/B */
         }
         /* Pure probes D247-TRACE .. PROM3-VISIT, behind the switch (none of
          * them writes the DSP state). */
@@ -751,14 +662,6 @@ int c54x_run(C54xState *s, int n_insns)
                  *             FIX_3FCD (same cell, PC 0x013b) is kept as the single
                  *             mechanism.
                  */
-                static int t3 = -1;
-                if (t3 < 0) t3 = calypso_gate("CALYPSO_TEST_3FCD", 0);
-                if (t3 && s->data[0x3fcd] == 0 && s->data[0x3fce] != 0) {
-                    static unsigned tn3 = 0;
-                    if (tn3++ < 4)
-                        ;
-                    s->data[0x3fcd] = s->data[0x3fce];
-                }
             }
             if (C54X_SONDES && ot++ < 90)
                 ;
@@ -776,13 +679,12 @@ int c54x_run(C54xState *s, int n_insns)
              *   remove  : when a firmware write to 0x435b is observed before 0xa4e4.
              *   TRAP    : the name says _OFF, but "=0" ENABLES it.
              */
-            static int i435 = -1;
-            if (i435 < 0) { const char *_e435 = calypso_getenv("CALYPSO_INIT_435B_OFF"); i435 = (_e435 && atoi(_e435)) ? 0 : 1; }  /* gate tests the VALUE: OFF=0 means active */
-            if (i435 && s->data[0x435b] == 0) {
+              /* gate tests the VALUE: OFF=0 means active */
+            if (/*FIGE*/s->data[0x435b] == 0) {
                 static unsigned in = 0;
                 if (in++ < 4)
                     ;
-                s->data[0x435b] = calypso_getenv("CALYPSO_SEED_52FD") ? 0x52fd : 0x52ed;   /* default 0x52ed: without bit 4 (TINT), which avoids the firmware clobber at 0xa509 that strips bit 12 (frame). 0x52fd sets bit 4 and breaks the frame, which shows the firmware does not use TINT0 */
+                s->data[0x435b] = /*FIGE*/0x52ed;   /* default 0x52ed: without bit 4 (TINT), which avoids the firmware clobber at 0xa509 that strips bit 12 (frame). 0x52fd sets bit 4 and breaks the frame, which shows the firmware does not use TINT0 */
             }
         }
         /* Pure probes SM-TRACE .. A4CD-BC (including CALA-WIDE, which does a
@@ -800,14 +702,6 @@ int c54x_run(C54xState *s, int n_insns)
              *             natively (the stray << 16 set AR7 to 0x4387, idle, instead of
              *             0x43c0, go-live). This is now only an A/B guard; drop it.
              */
-            static int mrg = -1;
-            if (mrg < 0) mrg = calypso_gate("CALYPSO_MASKROM_GOLIVE", 0);
-            if (mrg && s->data[0x5ac8] == 0 && s->data[0x43c0] != 0) {
-                static unsigned mgn = 0;
-                if (mgn++ < 4)
-                    ;
-                s->data[0x5ac8] = s->data[0x43c0];
-            }
         }
         uint16_t exec_op = prog_fetch(s, s->pc);
         /* AR5-BAS: in a call, 0xeac9 `MVDD *AR2+,*AR5+` (under RPT #16) can
@@ -906,44 +800,23 @@ int c54x_run(C54xState *s, int n_insns)
         /* [2026-09-23] Sondes pures AR3-TRIP .. LOOPTRACE. */
            /* C54X_SONDES : AR3-TRIP .. LOOPTRACE */
 
-        {
-            /* @BEQUILLE - SEED_5AC8 (+ SEED5AC8_VAL)  (CALYPSO_SEED5AC8, atoi>0, default
-             *              OFF; _VAL defaults to 0x71f4, calypso_wire.env sets 0xa4c7)
-             *   masks   : the population of mem[0x5ac8], the word the terminal RET (0xab38)
-             *             pops to choose the go-live entry. Nothing writes it in this model,
-             *             so the RET lands on PC=0 and storms.
-             *   remove  : when it is known WHO writes mem[0x5ac8] on silicon. This is not a
-             *             fix: in the ROM (PROM0.bin, little-endian) the boot at 0xb405 does
-             *             ST #0xa4df,data[0x3f6d], so the go-live soft-vector is 0xa4df,
-             *             which SKIPS both the IMR arming (0xa4c7 ORM #0x3000,IMR) and the
-             *             enable (0xa4d0 RSBX INTM). Even a "correct" mem[0x5ac8] = 0x71f4
-             *             therefore never arms the IMR; the real cause of the storm and of
-             *             the missing enable is still open.
-             */
-            static int seed_on = -1;
-            if (seed_on < 0) { const char *e = calypso_getenv("CALYPSO_SEED5AC8"); seed_on = (e && atoi(e) > 0) ? 1 : 0; }
-            /* Wired to the DSP's own STM #0x5ac8,SP (PC=0xb382, op=0x7718),
-             * so the seed follows the real stack init rather than an arbitrary
-             * poke at the terminal BACC. Timing is safe: nothing writes
-             * 0x5ac8 between 0xb382 and the RET at 0xab38. */
-            if (seed_on && exec_pc == 0xb382) {
-                /* Seed value, CALYPSO_SEED5AC8_VAL. The terminal RET pops
-                 * mem[0x5ac8] to choose the go-live entry: 0x71f4 (default)
-                 * goes through the trampoline to 0xa4df, which skips the
-                 * RSBX INTM enable at 0xa4d0; 0xa4c7 enters at the ORM IMR, so
-                 * the native RSBX INTM runs and the frame interrupt (delivered
-                 * on bit 12) is actually taken. */
-                static int sval = -1;
-                if (sval < 0) { const char *e = calypso_getenv("CALYPSO_SEED5AC8_VAL");
-                                sval = (e && *e) ? (int)strtoul(e, NULL, 0) : 0x71f4; }
-                static unsigned sd = 0;
-                if (sd < 8)
-                    fprintf(stderr, "[c54x] SEED-5AC8 (cable@0xb382 STM SP) #%u : "
-                            "mem[0x5ac8] 0x%04x->0x%04x SP=0x%04x op=0x%04x insn=%u\n",
-                            ++sd, s->data[0x5ac8], (unsigned)sval, s->sp, exec_op, s->insn_count);
-                s->data[0x5ac8] = (uint16_t)sval;
-            }
-        }
+        /* @BEQUILLE - SEED_5AC8 (+ SEED5AC8_VAL)  (CALYPSO_SEED5AC8, atoi>0, default
+         *              OFF; _VAL defaults to 0x71f4, calypso_wire.env sets 0xa4c7)
+         *   masks   : the population of mem[0x5ac8], the word the terminal RET (0xab38)
+         *             pops to choose the go-live entry. Nothing writes it in this model,
+         *             so the RET lands on PC=0 and storms.
+         *   remove  : when it is known WHO writes mem[0x5ac8] on silicon. This is not a
+         *             fix: in the ROM (PROM0.bin, little-endian) the boot at 0xb405 does
+         *             ST #0xa4df,data[0x3f6d], so the go-live soft-vector is 0xa4df,
+         *             which SKIPS both the IMR arming (0xa4c7 ORM #0x3000,IMR) and the
+         *             enable (0xa4d0 RSBX INTM). Even a "correct" mem[0x5ac8] = 0x71f4
+         *             therefore never arms the IMR; the real cause of the storm and of
+         *             the missing enable is still open.
+         */
+        /* Wired to the DSP's own STM #0x5ac8,SP (PC=0xb382, op=0x7718),
+         * so the seed follows the real stack init rather than an arbitrary
+         * poke at the terminal BACC. Timing is safe: nothing writes
+         * 0x5ac8 between 0xb382 and the RET at 0xab38. */
         /* [2026-09-23] Sondes pures GOLIVE-WATCH .. IMR-DYN. */
            /* C54X_SONDES : GOLIVE-WATCH .. IMR-DYN */
         {
@@ -963,9 +836,8 @@ int c54x_run(C54xState *s, int n_insns)
              *             sequence 0xa4c7 / 0xa51b / 0xa582 runs in the right order.
              */
             static int ki = -1; static uint16_t kiv = 0;
-            if (ki < 0) { ki = calypso_gate("CALYPSO_KEEP_IMR", 0);
-                const char *e = calypso_getenv("CALYPSO_KEEP_IMR_VAL");
-                kiv = (e && *e) ? (uint16_t)strtoul(e, NULL, 0) : 0x52fd; }
+            if (ki < 0) { ki = /*FIGE*/0;
+                kiv = /*FIGE*/0x52fd; }
             if (ki && exec_pc >= 0xa4ca && exec_pc <= 0xdea0 && !(s->imr & 0x0020)) {
                 uint16_t img = s->data[0x435b];            /* shadow IMR (= 0x52fd) */
                 if (!(img & 0x0020)) img = kiv;            /* shadow without bit 5 -> fallback */
@@ -987,7 +859,7 @@ int c54x_run(C54xState *s, int n_insns)
              *   remove  : as soon as the ARM handshake (ARM2DSP_BGEN) gets the flow past
              *             0xddf5 and the native setter 0xde9c runs.
              */
-            { static int fg = -1; if (fg < 0) { const char *e = calypso_getenv("CALYPSO_FORCE_GOLIVE"); fg = (e && atoi(e) > 0) ? 1 : 0; }
+            { static int fg = -1; if (fg < 0) {fg = /*FIGE*/0; }
               if (fg && !(fl & 0x0002)) { s->data[0x3f70] = (uint16_t)(fl | 0x0002); fl = s->data[0x3f70];
                 static unsigned fgc = 0; if (fgc++ < 8) ; } }
             /* WAIT-TEST (probe) behind the switch; FORCE_GOLIVE above stays
@@ -1007,15 +879,6 @@ int c54x_run(C54xState *s, int n_insns)
              *   note    : calypso_wire.env unsets this EXPLICITLY - an empty ":=" under
              *             set -a would turn this EXISTS gate on. Never convert it to ":=".
              */
-            static int r8 = -1;
-            if (r8 < 0) r8 = calypso_gate("CALYPSO_ISR_TO_8341", 0);
-            if (r8 && g_prev_pc == 0x7234) {
-                static unsigned r8n = 0;
-                if (r8n++ < 8)
-                    ;
-                s->pc = 0x8341;
-                return 0;
-            }
         }
 
         if (exec_pc == 0x8d00) {
@@ -1034,11 +897,11 @@ int c54x_run(C54xState *s, int n_insns)
              */
             static int cs = -1; static uint16_t a1 = 0, a4 = 0, a5 = 0;
             if (cs < 0) {
-                cs = calypso_gate("CALYPSO_CORR_SETUP", 0);
+                cs = /*FIGE*/0;
                 const char *e;
-                a1 = (e = calypso_getenv("CALYPSO_CORR_AR1")) && *e ? (uint16_t)strtoul(e,0,0) : 0x2f22;
-                a4 = (e = calypso_getenv("CALYPSO_CORR_AR4")) && *e ? (uint16_t)strtoul(e,0,0) : 0x2be4;
-                a5 = (e = calypso_getenv("CALYPSO_CORR_AR5")) && *e ? (uint16_t)strtoul(e,0,0) : 0x0060;
+                a1 = (e = /*FIGE*/NULL) && *e ? (uint16_t)strtoul(e,0,0) : 0x2f22;
+                a4 = (e = /*FIGE*/NULL) && *e ? (uint16_t)strtoul(e,0,0) : 0x2be4;
+                a5 = (e = /*FIGE*/NULL) && *e ? (uint16_t)strtoul(e,0,0) : 0x0060;
             }
             if (cs) {
                 s->ar[1] = a1; s->ar[4] = a4; s->ar[5] = a5;
@@ -1065,14 +928,7 @@ int c54x_run(C54xState *s, int n_insns)
              *             d[434e]/d[434f]) falls through into 0xa4c7.
              *   note    : calypso_hack.env itself calls this "falsification, not a fix".
              */
-            static int poke_en = -1;
-            if (poke_en < 0) { const char *e = calypso_getenv("CALYPSO_POKE_A4C7_ONCE"); poke_en = (e && atoi(e) > 0) ? 1 : 0; }
             static int poke_done = 0;
-            if (poke_en && !poke_done) {
-                poke_done = 1;
-                s->pc = 0xa4c7;
-                return 0;
-            }
         }
 
         /* CALA-71DA (CALYPSO_CALA_71DA, read-only): the generic
@@ -1096,8 +952,7 @@ int c54x_run(C54xState *s, int n_insns)
              *             itself.
              */
             static int fimr = -1; static uint16_t fimrv = 0;
-            if (fimr < 0) { const char *e = calypso_getenv("CALYPSO_C54X_FORCE_IMR");
-                fimrv = (e && *e) ? (uint16_t)strtoul(e, NULL, 0) : 0; fimr = fimrv ? 1 : 0; }
+            if (fimr < 0) {                fimrv = /*FIGE*/0; fimr = fimrv ? 1 : 0; }
             if (fimr && (s->imr & fimrv) != fimrv) {
                 static unsigned fic = 0;
                 if (fic++ < 8)
@@ -1133,8 +988,7 @@ int c54x_run(C54xState *s, int n_insns)
              *             declares the replacement.
              */
             static int f98 = -1; static uint16_t f98v = 0;
-            if (f98 < 0) { const char *e = calypso_getenv("CALYPSO_FORCE_098");
-                f98v = (e && *e) ? (uint16_t)strtoul(e, NULL, 0) : 0; f98 = f98v ? 1 : 0; }
+            if (f98 < 0) {                f98v = /*FIGE*/0; f98 = f98v ? 1 : 0; }
             if (f98 && (exec_pc == 0xde86 || exec_pc == 0xde94 || exec_pc == 0xb3e4 ||
                         exec_pc == 0xa5bd)) {
                 s->data[0x098a] = f98v; s->data[0x098c] = f98v;
@@ -1157,40 +1011,20 @@ int c54x_run(C54xState *s, int n_insns)
              *             right value), which makes the replay redundant.
              *   note    : inert without ARM2DSP_CTRLSYS, which sets data[0x0810] bit 15.
              */
-            static int gt = -1;
-            if (gt < 0) { const char *e = calypso_getenv("CALYPSO_GOLIVE_TASKW");
-                          gt = (e && *e == '1') ? 1 : 0; }
-            if (gt && (s->data[0x0810] & 0x8000)) {
-                s->data[0x3f92] |= 0x0800;   /* replay of ORM #0x0800 @0xa539 */
-                static unsigned glg = 0;
-                if (glg++ < 8)
-                    ;
-            }
         }
         /* [2026-09-23] Sondes pures SM-TRACE .. PBRET. */
            /* C54X_SONDES : SM-TRACE .. PBRET */
 
-        {
-            /* @BEQUILLE - GOLIVE_REDIRECT  (CALYPSO_DSP_GOLIVE_BOOT, EXISTS, default OFF)
-             *   masks   : writes s->pc = 0xb3ec when the DSP reaches 0xb3ff, i.e. the
-             *             go-live soft-vector choice the boot ROM does not make in this
-             *             model. The DSP then runs the go-live path in the FOREGROUND,
-             *             setting up its own context - this is a redirect, not a
-             *             vectorisation onto an unset context. Side effect: inhibits
-             *             VEC28-FORCE in c54x_interrupt_ex.
-             *   remove  : when data[0x3f6d] is populated by the ROM path and points at
-             *             0xa4c7.
-             */
-            static int g_golive = -1;
-            if (g_golive < 0) g_golive = calypso_gate("CALYPSO_DSP_GOLIVE_BOOT", 0);
-            if (g_golive) {
-                static int gdone = 0;
-                if (!gdone && s->pc == 0xb3ff) {
-                    gdone = 1;
-                    s->pc = 0xb3ec;
-                }
-            }
-        }
+        /* @BEQUILLE - GOLIVE_REDIRECT  (CALYPSO_DSP_GOLIVE_BOOT, EXISTS, default OFF)
+         *   masks   : writes s->pc = 0xb3ec when the DSP reaches 0xb3ff, i.e. the
+         *             go-live soft-vector choice the boot ROM does not make in this
+         *             model. The DSP then runs the go-live path in the FOREGROUND,
+         *             setting up its own context - this is a redirect, not a
+         *             vectorisation onto an unset context. Side effect: inhibits
+         *             VEC28-FORCE in c54x_interrupt_ex.
+         *   remove  : when data[0x3f6d] is populated by the ROM path and points at
+         *             0xa4c7.
+         */
         /* [2026-09-23] Sondes pures DERAIL-ZERO, DERAIL-ORIGIN. */
            /* C54X_SONDES : DERAIL-ZERO, DERAIL-ORIGIN */
         /* Silent capture of the LUT slot read at 0x834d
@@ -1245,25 +1079,13 @@ int c54x_run(C54xState *s, int n_insns)
          * on the accumulator(s) it wrote; dual 16-bit mode (C16) is exempt
          * ("unsaturated"). CALYPSO_C54X_OVM=0 restores the old behaviour. */
         {
-            static int ovm_on = -1;
-            if (ovm_on < 0) { const char *e = getenv("CALYPSO_C54X_OVM"); ovm_on = (e && *e == '0') ? 0 : 1; }
             /* CALYPSO_C54X_OVM_LOGIQUE=1: LOGICAL instructions do not saturate (SPRU172C: SFTL,
              * AND/OR/XOR, ROL/ROR/ROLTC do not depend on OVM). Saturating `sftl a,11` in the FR
              * codec (PDROM 0xe4c4, reading bits 0-2 of the a_dd_0 header with OVM=1) would turn
              * the sign-extended header c200 into 0x7fffffff -> bits "111" -> every frame judged
              * bad -> parameters replaced -> mute speech. */
-            static int ovm_logique = -1;
-            if (ovm_logique < 0) ovm_logique = calypso_gate("CALYPSO_C54X_OVM_LOGIQUE", 1);
-            bool op_logique = ovm_logique && (
-                (exec_op & 0xFC80) == 0xF080 ||                                    /* SFTL, AND/OR/XOR acc,shift */
-                (exec_op & 0xFCF0) == 0xF030 || (exec_op & 0xFCF0) == 0xF040 ||    /* AND/OR #lk,shift */
-                (exec_op & 0xFCF0) == 0xF050 ||                                    /* XOR #lk,shift */
-                (exec_op & 0xFCFF) == 0xF063 || (exec_op & 0xFCFF) == 0xF064 ||    /* AND/OR #lk,16 */
-                (exec_op & 0xFCFF) == 0xF065 ||                                    /* XOR #lk,16 */
-                (exec_op & 0xFE00) == 0x1800 || (exec_op & 0xFE00) == 0x1A00 ||    /* AND/OR Smem */
-                (exec_op & 0xFE00) == 0x1C00 ||                                    /* XOR Smem */
-                (exec_op & 0xFEFC) == 0xF490);                                     /* ROR/ROL/ROLTC */
-            if (ovm_on && !(s->st1 & ST1_C16) && !op_logique) {
+            bool op_logique = /*FIGE*/(((exec_op & 0xFC80) == 0xF080 || (exec_op & 0xFCF0) == 0xF030 || (exec_op & 0xFCF0) == 0xF040 || (exec_op & 0xFCF0) == 0xF050 || (exec_op & 0xFCFF) == 0xF063 || (exec_op & 0xFCFF) == 0xF064 || (exec_op & 0xFCFF) == 0xF065 || (exec_op & 0xFE00) == 0x1800 || (exec_op & 0xFE00) == 0x1A00 || (exec_op & 0xFE00) == 0x1C00 || (exec_op & 0xFEFC) == 0xF490) != 0);                                     /* ROR/ROL/ROLTC */
+            if (/*FIGE*/!(s->st1 & ST1_C16) && !op_logique) {
                 for (int k = 0; k < 2; k++) {
                     int64_t *acc = k ? &s->b : &s->a;
                     if (*acc == (k ? b_avant_piste : a_avant_piste)) continue;
@@ -1276,9 +1098,7 @@ int c54x_run(C54xState *s, int n_insns)
                          * +0x7fc0 instead of -64 (scaling of the SCH soft values, PROM0 0x7e6f mpyr /
                          * 0x7e70 sfta a,3 / 0x7e71 sth a,asm -> wrong SB as soon as the soft values
                          * saturate). CALYPSO_SAT_NEG_ANCIEN=1 = positive int64 variant. */
-                        static int sat_neg_ancien = -1;
-                        if (sat_neg_ancien < 0) { const char *e = getenv("CALYPSO_SAT_NEG_ANCIEN"); sat_neg_ancien = (e && *e == '1') ? 1 : 0; }
-                        if (s->st1 & ST1_OVM) *acc = (v < 0) ? (sat_neg_ancien ? (int64_t)0xFF80000000LL : -0x80000000LL) : 0x7FFFFFFFLL;
+                        if (s->st1 & ST1_OVM) *acc = (v < 0) ? (/*FIGE*/(-2147483648)) : 0x7FFFFFFFLL;
                     }
                 }
             }
@@ -1296,8 +1116,7 @@ int c54x_run(C54xState *s, int n_insns)
          * so who re-arms it". Silent unless CALYPSO_INTM_TRANS is set. */
         {
             static int g_intm_prev_tr = -1, g_intm_tr_en = -1;
-            if (g_intm_tr_en < 0) { const char *e = calypso_getenv("CALYPSO_INTM_TRANS");
-                                    g_intm_tr_en = (e && *e != 0) ? 1 : 0; }
+            if (g_intm_tr_en < 0) {                                    g_intm_tr_en = /*FIGE*/0; }
             int intm_now_tr = !!(s->st1 & ST1_INTM);
 
             /* @BEQUILLE - INTM_ACK  (CALYPSO_INTM_ACK, default 0)
@@ -1335,9 +1154,9 @@ int c54x_run(C54xState *s, int n_insns)
                 static unsigned _idpage_every = 0;
                 static int _busy = 0;
                 if (_ia < 0) {
-                    _ia    = calypso_gate("CALYPSO_INTM_ACK", 0);
-                    _iswap = calypso_gate("CALYPSO_INTM_ACK_SWAP", 0);
-                    _int0  = calypso_getenv("CALYPSO_INTM_ACK_NO_TINT0") ? 0 : 1;
+                    _ia    = /*FIGE*/0;
+                    _iswap = /*FIGE*/0;
+                    _int0  = /*FIGE*/1;
                     /* Each gesture is separately switchable, for A/B. Default
                      * follows INTM_ACK, except the d_dsp_page write, which is
                      * explicitly opt-in.
@@ -1353,12 +1172,11 @@ int c54x_run(C54xState *s, int n_insns)
                      * FRAME (osmocom-bb layer1/sync.c -> calypso/dsp.c:471). That
                      * hammered the DSP synchronisation cell at ~50x the frame
                      * cadence. */
-                    _iarm   = calypso_getenv("CALYPSO_INTM_ACK_NO_ARM") ? 0 : 1;
-                    _idsp   = calypso_getenv("CALYPSO_INTM_ACK_NO_DSP") ? 0 : 1;
-                    _idpage = calypso_gate("CALYPSO_INTM_ACK_DPAGE", 0);
-                    { const char *_e = calypso_getenv("CALYPSO_INTM_ACK_DPAGE_EVERY");
-                      _idpage_every = (_e && *_e) ? (unsigned)strtoul(_e, NULL, 0) : 65536u;
-                      if (_idpage_every < 1) _idpage_every = 65536u; }
+                    _iarm   = /*FIGE*/1;
+                    _idsp   = /*FIGE*/1;
+                    _idpage = /*FIGE*/0;
+                      _idpage_every = /*FIGE*/65536u;
+                      if (_idpage_every < 1) _idpage_every = 65536u;
                 }
                 if (_ia && !_busy) {
                     _busy = 1;
@@ -1450,13 +1268,7 @@ int c54x_run(C54xState *s, int n_insns)
             static int _fv = -2, _fvbit = -1; static unsigned _fvn = 0, _fvper = 65536;
             static uint32_t _fvlast = 0;
             if (_fv == -2) {
-                const char *e = calypso_getenv("CALYPSO_FORCE_VEC");
-                _fv = (e && *e) ? (int)strtol(e, NULL, 0) : -1;
-                const char *p = calypso_getenv("CALYPSO_FORCE_VEC_PERIOD");
-                if (p && *p) _fvper = (unsigned)strtoul(p, NULL, 0);
-                if (_fv >= 0) {
-                    _fvbit = _fv - 16;
-                }
+                _fv = /*FIGE*/(-1);
             }
             if (_fv >= 16 && _fvbit >= 0 && _fvn < 200 &&
                 (s->insn_count - _fvlast) >= _fvper &&
@@ -1494,10 +1306,8 @@ int c54x_run(C54xState *s, int n_insns)
              * gate will not mask it, it will fall silent. */
             static int _di2 = -2, _ditask = -1; static unsigned _din2 = 0;
             if (_di2 == -2) {
-                const char *e = calypso_getenv("CALYPSO_DISPATCH_INSTALL");
-                _di2 = (e && *e) ? (int)strtoul(e, NULL, 0) : -1;
-                const char *t = calypso_getenv("CALYPSO_DISPATCH_INSTALL_TASK");
-                _ditask = (t && *t) ? atoi(t) : -1;   /* -1 = any task */
+                _di2 = /*FIGE*/(-1);
+                _ditask = /*FIGE*/(-1);   /* -1 = any task */
             }
             /* @BEQUILLE - FORCE_TASK  (CALYPSO_FORCE_TASK=<n>, default OFF)
              *   masks   : the L1's inability to SUSTAIN its CCCH command. It orders a
@@ -1520,8 +1330,7 @@ int c54x_run(C54xState *s, int n_insns)
             if (exec_pc == 0xb01c) {
                 static int _ft = -2; static unsigned _ftn = 0;
                 if (_ft == -2) {
-                    const char *e = calypso_getenv("CALYPSO_FORCE_TASK");
-                    _ft = (e && *e) ? (int)strtol(e, NULL, 0) : -1;
+                    _ft = /*FIGE*/(-1);
                 }
                 /* A reception command is never a single word. osmocom-bb
                  * calypso/dsp.c:479 has three fields:
@@ -1551,11 +1360,6 @@ int c54x_run(C54xState *s, int n_insns)
                 if (_ft >= 0 && s->data[0x0800] == 0 && s->data[0x0814] == 0 &&
                     s->data[0x0804] == 0 && s->data[0x0818] == 0) {
                     static unsigned _fbid = 0;
-                    static int _ftsc = -1;
-                    if (_ftsc < 0) {
-                        const char *t = calypso_getenv("CALYPSO_FORCE_TASK_TSC");
-                        _ftsc = (t && *t) ? (int)strtol(t, NULL, 0) : 7;
-                    }
                     /* Keep our OWN page counter: d_dsp_page is reset to 0 by
                      * every L1-RESET (30 times per minute, measured), so
                      * reading it back would always yield page 0. The firmware
@@ -1587,11 +1391,11 @@ int c54x_run(C54xState *s, int n_insns)
                      * not make it legitimate. */
                     s->data[base + 0] = (uint16_t)_ft;         /* d_task_d      */
                     s->data[base + 1] = bid;                   /* d_burst_d     */
-                    s->data[ctrl]    |= (uint16_t)(_ftsc & 7); /* d_ctrl_system */
+                    s->data[ctrl]    |= (uint16_t)(/*FIGE*/7); /* d_ctrl_system */
                     if (s->api_ram) {
                         s->api_ram[base + 0 - C54X_API_BASE] = (uint16_t)_ft;
                         s->api_ram[base + 1 - C54X_API_BASE] = bid;
-                        s->api_ram[ctrl - C54X_API_BASE]    |= (uint16_t)(_ftsc & 7);
+                        s->api_ram[ctrl - C54X_API_BASE]    |= (uint16_t)(/*FIGE*/7);
                     }
 
                     /* End of scenario. Without it, a page is filled that
@@ -1620,10 +1424,7 @@ int c54x_run(C54xState *s, int n_insns)
             /* Mutual exclusion: in "init" mode the graft in
              * data_write_locked() does the work and this block must stay
              * quiet, otherwise the two fight each other. */
-            static int _at_init = -1;
-            if (_at_init < 0) { const char *m = calypso_getenv("CALYPSO_DISPATCH_INSTALL_AT");
-                                _at_init = (m && strcmp(m, "init") == 0) ? 1 : 0; }
-            if (_di2 >= 0 && !_at_init && exec_pc == 0xb01c) {
+            if (/*FIGE*/_di2 >= 0 && exec_pc == 0xb01c) {
                 uint16_t _md = s->data[0x0804] ? s->data[0x0804] : s->data[0x0818];
                 /* Reinstall on EVERY dispatch of the targeted task, and only
                  * while the slot still holds the plug or our own value: if a
@@ -1660,37 +1461,15 @@ int c54x_run(C54xState *s, int n_insns)
             static uint16_t _ddpc = 0x9ac0; static unsigned _ddmax = 200;
             static uint16_t _ddaddr = 0x2a00;   /* recorded base, see CALYPSO_DARAM_DUMP_ADDR */
             if (_dd < 0) {
-                const char *e = calypso_getenv("CALYPSO_DARAM_DUMP");
-                _dd = (e && *e && strcmp(e, "0")) ? 1 : 0;
-                if (_dd) {
-                    const char *path = (strcmp(e, "1") == 0) ? "/dev/shm/daram_2a00.cfile" : e;
-                    const char *p = calypso_getenv("CALYPSO_DARAM_DUMP_PC");
-                    if (p && *p) _ddpc = (uint16_t)strtol(p, NULL, 0);
-                    const char *m = calypso_getenv("CALYPSO_DARAM_DUMP_MAX");
-                    if (m && *m) _ddmax = (unsigned)atoi(m);
-                    /* The recorded base must be configurable: the native
-                     * profiles deliver at CALYPSO_BSP_DARAM_ADDR=0x4c00, and a
-                     * hard-coded 0x2a00 records a buffer nobody feeds. This
-                     * probe writes from the CPU thread, so it is coherent by
-                     * construction - unlike the QEMU monitor, which reads
-                     * outside that thread while the BSP rewrites the 296 words
-                     * during the `xp`, giving coherence around 0.5 and a
-                     * drifting FFT peak (two bursts spliced together). */
-                    const char *ad = calypso_getenv("CALYPSO_DARAM_DUMP_ADDR");
-                    if (ad && *ad) _ddaddr = (uint16_t)strtol(ad, NULL, 0);
-                    _ddf = fopen(path, "wb");
-                }
+                _dd = /*FIGE*/0;
             }
             /* Record only the passes that are searching for FCCH. Without
              * this guard the _ddmax budget is spent during boot, while
              * d_fb_mode (0x08f9) is 0, so the dump never shows the FB phase and
              * reads as "the buffer never contains FCCH".
              * CALYPSO_DARAM_DUMP_ANYMODE=1 records everything. */
-            static int _ddany = -1;
-            if (_ddany < 0) { const char *e = calypso_getenv("CALYPSO_DARAM_DUMP_ANYMODE");
-                              _ddany = (e && atoi(e) > 0) ? 1 : 0; }
             if (_dd && _ddf && exec_pc == _ddpc && _ddn < _ddmax &&
-                (_ddany || s->data[0x08f9] != 0)) {
+                (/*FIGE*/s->data[0x08f9] != 0)) {
                 unsigned char hdr[12];
                 unsigned nw = 296;   /* 296 words = 148 I/Q pairs */
                 hdr[0]='I'; hdr[1]='Q'; hdr[2]='1'; hdr[3]='6';
@@ -1790,8 +1569,7 @@ int c54x_run(C54xState *s, int n_insns)
                  * the DSP under CALYPSO_DEBUG=ALL, and the analysis it served
                  * is resolved. */
                 trap_armed = 0;
-                const char *c = calypso_getenv("CALYPSO_TRAP_CHECKPOINT");
-                checkpoint = (c && *c) ? (unsigned)strtoul(c, NULL, 0) : 4200000u;
+                checkpoint = /*FIGE*/4200000u;
             }
             if (trap_armed && !tripped && s->insn_count >= checkpoint) {
                 tripped = 1;
@@ -1912,14 +1690,14 @@ int c54x_run(C54xState *s, int n_insns)
                  *   TRAP    : this code IS executed; only the absence of the environment
                  *             variable keeps it quiet.
                  */
-                static int _t0pi = -1; if (_t0pi < 0) _t0pi = calypso_getenv("CALYPSO_TINT0_PERINSN") ? 1 : 0;
+                static int _t0pi = -1; if (_t0pi < 0) _t0pi = /*FIGE*/NULL ? 1 : 0;
         if (_t0pi) {
                     static unsigned _t0c = 0;
                     if (++_t0c >= 2000) { _t0c = 0; c54x_fire_tint(s); }
                 }
             }
             static int _tmr = -1;
-            if (_tmr < 0) _tmr = calypso_getenv("CALYPSO_DSP_TIMER_OFF") ? 0 : 1;
+            if (_tmr < 0) _tmr = /*FIGE*/NULL ? 0 : 1;
             /* @BEQUILLE - TINT0_MASTER  (CALYPSO_TINT0_MASTER, EXISTS, default OFF
              *              outside the WIRE profile - calypso.env/wire.env only set it
              *              under CALYPSO_WIRE=1)
@@ -1930,15 +1708,12 @@ int c54x_run(C54xState *s, int n_insns)
              *   remove  : when the ROM's TIMER0 init sequence executes (TCR programmed,
              *             TSS=0).
              */
-            static int _t0master = -1;
-            if (_t0master < 0) _t0master = calypso_gate("CALYPSO_TINT0_MASTER", 0);
             /* Under TINT0_MASTER the ROM is modelled as having configured and
              * started the timer, so TIM ticks despite TSS. With PRD left at its
              * reset value the underflow comes every ~65536 insns, which is
              * about one TDMA frame at 13 MHz. The underflow fires TINT through
              * c54x_fire_tint(), which HONOURS the IMR - nothing is forced. */
-            if (_t0master && s->data[PRD_ADDR] == 0) s->data[PRD_ADDR] = 0xFFFF;
-            if (_tmr && (_t0master || !(s->data[TCR_ADDR] & TCR_TSS))) {
+            if (_tmr && (/*FIGE*/!(s->data[TCR_ADDR] & TCR_TSS))) {
                 if (s->timer_psc == 0) {
                     s->timer_psc = s->data[TCR_ADDR] & TCR_TDDR_MASK;
                     if (s->data[TIM_ADDR] == 0) {
@@ -2033,11 +1808,7 @@ int c54x_run(C54xState *s, int n_insns)
          * address just pushed (REA+1) becomes RSA and BRC is counted down, or the block ends.
          * CALYPSO_RPTB_CALL_FIN=0 restores the previous behaviour. */
         {
-            static int call_fin = -1;
-            if (call_fin < 0) { const char *e = getenv("CALYPSO_RPTB_CALL_FIN"); call_fin = (e && *e == '0') ? 0 : 1; }
-            if (call_fin && s->rptb_active && !s->rpt_active && consumed == 0 &&
-                exec_pc <= s->rea &&
-                s->data[s->sp] == (uint16_t)(s->rea + 1)) {
+            if (/*FIGE*/(s->rptb_active != 0) && !s->rpt_active && consumed == 0 && exec_pc <= s->rea && s->data[s->sp] == (uint16_t)(s->rea + 1)) {
                 const uint16_t opx = prog_fetch(s, exec_pc);
                 const int mots = (opx == 0xF074 || (opx & 0xFF00) == 0xF900) ? 2
                                : (opx == 0xF4E3 || opx == 0xF5E3) ? 1 : 0;
@@ -2052,12 +1823,7 @@ int c54x_run(C54xState *s, int n_insns)
                 }
             }
         }
-        static int rptb_ge = -1;
-        if (rptb_ge < 0) { const char *e = getenv("CALYPSO_RPTB_GE"); rptb_ge = (e && *e == '1') ? 1 : 0; }
-        const bool rptb_fin = rptb_ge
-            ? (s->pc >= s->rea + 1)
-            : (consumed > 0 && (uint16_t)s->pc == pc_sequentiel &&
-               exec_pc <= s->rea && (uint16_t)s->pc > s->rea);
+        const bool rptb_fin = /*FIGE*/(consumed > 0 && (uint16_t)s->pc == pc_sequentiel && exec_pc <= s->rea && (uint16_t)s->pc > s->rea);
         if (s->rptb_active && !s->rpt_active && rptb_fin) {
             static int rptb_log = 0;
             if (rptb_log < 20) {
@@ -2107,11 +1873,10 @@ int c54x_run(C54xState *s, int n_insns)
         {
             static int dsp_yield = -1;
             if (dsp_yield < 0) {
-                const char *e = calypso_getenv("CALYPSO_DSP_YIELD");
                 /* Default 32768 (2^15): the empirically tuned DSP / osmocon
                  * interrupt cadence, on by default. Only an explicit
                  * CALYPSO_DSP_YIELD=0 turns it off. */
-                dsp_yield = (e && *e) ? atoi(e) : 32768;
+                dsp_yield = /*FIGE*/32768;
                 if (dsp_yield < 0) dsp_yield = 0;
             }
             /* Yield only at an INTERRUPTIBLE point. The yield hands control to
@@ -2194,25 +1959,7 @@ bool g_c54x_early_booted;
 
 void c54x_early_boot(C54xState *s)
 {
-    static int run_c54x = -1;
-    if (run_c54x < 0) {
-        const char *e = calypso_getenv("CALYPSO_DSP_RUN_C54X");
-        run_c54x = (e && *e == '1') ? 1 : 0;
-    }
-    if (!s || !run_c54x) {
-        return;
-    }
-
-    uint16_t pc0 = s->pc;
-    s->running = true;
-    c54x_run(s, 2000);   /* reset (0xff80) -> 0xb419 (sets IDLE) -> park at 0xb41c */
-    if (s->pc >= 0xb41c && s->pc <= 0xb428) {
-        g_c54x_early_booted = true;   /* suppresses the re-reset in calypso_trx.c */
-        fprintf(stderr, "[c54x-earlyboot] PARK pc=0x%04x (from 0x%04x) insn=%u "
-                "data[0x0fff]=0x%04x data[0x0ffe]=0x%04x (expected IDLE 0x0001)\n",
-                s->pc, pc0, s->insn_count, s->data[0x0fff], s->data[0x0ffe]);
-    } else {
-    }
+    return;
 }
 
 bool c54x_early_booted(void)
@@ -2423,12 +2170,9 @@ void c54x_reset(C54xState *s)
     {
         static int reg_mode = -1;  /* 0=c54x 1=bin 2=hybrid */
         if (reg_mode < 0) {
-            const char *e = calypso_getenv("CALYPSO_DSP_REG_MODE");
-            if      (e && !strcasecmp(e, "c54x"))   reg_mode = 0;
-            else if (e && !strcasecmp(e, "hybrid")) reg_mode = 2;
-            else                                    reg_mode = 1; /* "bin"/default */
+            reg_mode = 1; /* "bin"/default */
             C54_LOG("reset: CALYPSO_DSP_REG_MODE=%s → mode=%s",
-                    e ? e : "(unset)",
+                    /*FIGE*/NULL ? /*FIGE*/NULL : "(unset)",
                     reg_mode == 0 ? "c54x(hardcode)" :
                     reg_mode == 2 ? "hybrid" : "bin");
         }
@@ -2669,7 +2413,7 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
             g_c54x_it_prises++;   /* [2026-09-23] diagnostic ANNEAU-EXEC */
             if (vec == 28) {
                 if (g_vec28_trace_en < 0)
-                    g_vec28_trace_en = calypso_gate("CALYPSO_TRACE_VEC28_STACK", 0);
+                    g_vec28_trace_en = /*FIGE*/0;
                 if (g_vec28_trace_en && !g_vec28_tracing) {
                     g_vec28_tracing = true;
                     g_vec28_sp_entry = s->sp;
@@ -2730,7 +2474,7 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
         g_c54x_it_prises++;   /* [2026-09-23] diagnostic ANNEAU-EXEC */
         if (vec == 28) {
             if (g_vec28_trace_en < 0)
-                g_vec28_trace_en = calypso_gate("CALYPSO_TRACE_VEC28_STACK", 0);
+                g_vec28_trace_en = /*FIGE*/0;
             if (g_vec28_trace_en && !g_vec28_tracing) {
                 g_vec28_tracing = true;
                 g_vec28_sp_entry = s->sp;
@@ -2790,24 +2534,6 @@ void c54x_bsp_load(C54xState *s, const uint16_t *samples, int n)
      * an A,B,A,B alternation would report identiques=0 while still being
      * pathological. Acceptable because the observed symptom is a CONSTANT,
      * but no conclusion beyond that case. */
-    {
-        static int fp_on = -1;
-        if (fp_on < 0) fp_on = calypso_gate("CALYPSO_BSP_FINGERPRINT", 0);
-        if (fp_on && n > 0) {
-            uint32_t h = 2166136261u;
-            unsigned nz = 0;
-            for (int i = 0; i < n; i++) {
-                h = (h ^ (samples[i] & 0xFF)) * 16777619u;
-                h = (h ^ (samples[i] >> 8))   * 16777619u;
-                if (samples[i]) nz++;
-            }
-            static uint32_t prev_h;
-            static unsigned long long n_tot, n_same;
-            n_tot++;
-            if (n_tot > 1 && h == prev_h) n_same++;
-            prev_h = h;
-        }
-    }
 
     memcpy(s->bsp_buf, samples, n * sizeof(uint16_t));
     s->bsp_len = n;
@@ -2828,8 +2554,7 @@ void c54x_bsp_load(C54xState *s, const uint16_t *samples, int n)
     {
         static int decim = -1;
         if (decim < 0) {
-            const char *d = calypso_getenv("CALYPSO_BSP_IQ_DECIM");
-            decim = (d && *d) ? atoi(d) : 4;
+            decim = /*FIGE*/4;
             if (decim < 1) decim = 1;
         }
         if (decim > 1 && n > 2 * 296) {          /* 4SPS detected (n ~1184) */
@@ -2871,7 +2596,7 @@ void c54x_bsp_load(C54xState *s, const uint16_t *samples, int n)
         static double sigma_fixe = -2, snr_db = -999;
         static uint32_t graine0;
         if (sigma_fixe == -2) {
-            const char *e = getenv("CALYPSO_BSP_BRUIT"), *r = getenv("CALYPSO_BSP_SNR_DB"), *g = getenv("CALYPSO_BSP_BRUIT_GRAINE");
+            const char *e = /*FIGE*/NULL, *r = /*FIGE*/NULL, *g = /*FIGE*/NULL;
             sigma_fixe = (e && *e) ? atof(e) : 0.0;
             if (r && *r) snr_db = atof(r);
             graine0 = (g && *g) ? (uint32_t)strtoul(g, NULL, 0) : 0x9e3779b9u;
@@ -2924,32 +2649,7 @@ void c54x_bsp_load(C54xState *s, const uint16_t *samples, int n)
      * The gating applies ONLY in FB mode (d_task_md 5/8) so the other tasks
      * (SB/NB) are not starved of their burst. */
     {
-        static int rif_fcch = -1;
-        if (rif_fcch < 0) rif_fcch = calypso_gate("CALYPSO_RIF_FCCH_ONLY", 0);
         int _push = 1;
-        if (rif_fcch) {
-            /* Filter in FB (task_md 5/8) AND in IDLE (0): the RIF stage keeps
-             * only the LAST burst pushed, so letting the non-FCCH idle bursts
-             * through (87% of the time) makes the FB DMA drain a polluted
-             * burst. NOT filtered in SB (6) / NB: those tasks need THEIR own
-             * frame. */
-            uint16_t _md = c54x_task_md(s);   /* FB=5, TCH_FB=8, SB=6 */
-            if (_md == 5 || _md == 8 || _md == 0) {
-                int _p = (int)(calypso_trx_get_fn() % 51u);
-                /* Natively the mission does not switch to 6 on the SCH frame
-                 * (the get_task_md fallback stays 5/0), so an FCCH-only filter
-                 * also smothered the SCH -> 0x0e4e (the SB DMA destination)
-                 * drained on a stale FCCH/idle burst -> garbage sb_toa. GSM
-                 * 05.02: on the BCCH during acquisition, only FCCH (tone) and
-                 * SCH (sync) carry meaning on TS0. So push FCCH AND SCH
-                 * (= FCCH+1). The DMA routes by AAD (FCCH -> 0x0cce, SCH ->
-                 * 0x0e4e) on DIFFERENT frames, so 0x0cce stays clean (FCCH
-                 * only) and 0x0e4e finally receives a real SCH. */
-                int _is_fcch = ((_p % 10) == 1) && (_p <= 41); /* FCCH in {1,11,21,31,41} */
-                int _is_sch  = ((_p % 10) == 2) && (_p <= 42); /* SCH  in {2,12,22,32,42} */
-                _push = _is_fcch || _is_sch;
-            }
-        }
         if (_push)
             calypso_rif_rx_burst(s, s->bsp_buf, n);
     }

@@ -42,9 +42,7 @@ static void bctc_sonde_note(uint16_t pc, uint16_t prev, bool diverge)
 int g_tc_fiable;
 static int c54x_tc_par_rmw(void)
 {
-    static int on = -1;
-    if (on < 0) on = calypso_gate("CALYPSO_C54X_BCTC_RMW", 1);
-    return on && g_tc_fiable;
+    return /*FIGE*/(g_tc_fiable != 0);
 }
 static void bctc_sonde_resume(void)
 {
@@ -58,9 +56,7 @@ static void bctc_sonde_resume(void)
  * except *+ARx). =0 restores the old "always ARx" test. */
 static uint16_t c54x_banz_value(uint16_t op, uint16_t pre, uint16_t ea)
 {
-    static int g = -1;
-    if (g < 0) g = calypso_gate("CALYPSO_BANZ_LKADDR", 1);
-    if (g && (op & 0x80) && ((op >> 3) & 0x0F) >= 0xC) return ea;
+    if (/*FIGE*/((op & 0x80) != 0) && ((op >> 3) & 0x0F) >= 0xC) return ea;
     return pre;
 }
 
@@ -72,9 +68,7 @@ static uint16_t c54x_banz_value(uint16_t op, uint16_t pre, uint16_t ea)
  * popped first by FRET) was symmetric for FCALL/FRET pairs only; =0 restores it. */
 static int c54x_far_spru(void)
 {
-    static int g = -1;
-    if (g < 0) g = calypso_gate("CALYPSO_FAR_STACK_SPRU", 1);
-    return g;
+    return /*FIGE*/1;
 }
 static void c54x_far_push(C54xState *s, uint16_t ret_pc)
 {
@@ -91,9 +85,8 @@ static void norm_tc(C54xState *s, int bit39, int bit38)
 {
     static int garder = -1;
     if (garder < 0) {
-        const char *e = calypso_getenv("CALYPSO_NORM_TC");
         /* [2026-12-04] default 0, as the bench has run since run.sh exported it (CALYPSO_NORM_TC=1 restores) */
-        garder = (e && *e == '1');
+        garder = /*FIGE*/0;
     }
     if (!garder) return;
     if (bit39 != bit38) s->st0 |= ST0_TC;
@@ -115,11 +108,9 @@ static inline void c54x_f4_srcdst(uint16_t op, int *src, int *dst)
  * OVM=1). isa_test 3, 149, 150. Same switch as the generic pass. */
 static inline void c54x_neg_abs_ovf(C54xState *s, int dst, int64_t r)
 {
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("CALYPSO_C54X_OVM"); on = (e && *e == '0') ? 0 : 1; }
     int64_t *acc = dst ? &s->b : &s->a;
     *acc = sext40(r);
-    if (!on || (s->st1 & ST1_C16)) return;
+    if (/*FIGE*/((s->st1 & ST1_C16) != 0)) return;
     if (r > 0x7FFFFFFFLL || r < -0x80000000LL) {
         s->st0 |= dst ? ST0_OVB : ST0_OVA;
         if (s->st1 & ST1_OVM) *acc = (r < 0) ? -0x80000000LL : 0x7FFFFFFFLL;
@@ -159,7 +150,7 @@ static int c54x_mac_ancien(void)
      * CALYPSO_MAC_ANCIEN=1 forces the legacy variant (CALYPSO_MAC=0 too). */
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("CALYPSO_MAC_ANCIEN"), *n = getenv("CALYPSO_MAC");
+        const char *e = /*FIGE*/NULL, *n = /*FIGE*/"1";
         /* [2026-12-04] the SPRU172C variant is the DEFAULT, as on the bench since run.sh exported
          * CALYPSO_MAC=1 (isa_test 210/210); CALYPSO_MAC=0 or CALYPSO_MAC_ANCIEN=1 restores the legacy one. */
         v = (e && *e == '1') ? 1 : (n && *n == '0') ? 1 : 0;
@@ -464,9 +455,7 @@ static void c54x_sftl_exec(C54xState *s, uint16_t op)
  * guard byte takes part. CALYPSO_LOGIC40=1 restores the old arithmetic behaviour. */
 static inline int c54x_logic40(void)
 {
-    static int v = -1;
-    if (v < 0) { const char *e = getenv("CALYPSO_LOGIC40"); v = (e && *e == '1') ? 1 : 0; }
-    return v;
+    return /*FIGE*/0;
 }
 static inline int64_t c54x_logic_shifted(int64_t acc, int shift)
 {
@@ -486,9 +475,7 @@ static inline int64_t c54x_logic_result(int64_t r) { return r; }
  * CALYPSO_LD16_SEXT=1 restores the old behaviour. */
 static inline int64_t c54x_smem16_shifted(C54xState *s, uint16_t w)
 {
-    static int old = -1;
-    if (old < 0) { const char *e = getenv("CALYPSO_LD16_SEXT"); old = (e && *e == '1') ? 1 : 0; }
-    int64_t v = (old || (s->st1 & ST1_SXM)) ? (int64_t)(int16_t)w : (int64_t)(uint16_t)w;
+    int64_t v = /*FIGE*/((s->st1 & ST1_SXM) != 0) ? (int64_t)(int16_t)w : (int64_t)(uint16_t)w;
     return v << 16;
 }
 
@@ -497,8 +484,7 @@ bool calypso_fix_enabled(const char *name)
     static char buf[1024];
     static int  init = 0;
     if (!init) {
-        const char *e = calypso_getenv("CALYPSO_FIXES");
-        snprintf(buf, sizeof(buf), "%s", e ? e : "");
+        snprintf(buf, sizeof(buf), "%s", /*FIGE*/NULL ? /*FIGE*/NULL : "");
         init = 1;
     }
     if (!buf[0]) return false;
@@ -553,42 +539,22 @@ int c54x_exec_one(C54xState *s)
      * reference table data[0x2c00..0x2c0f] plus a checksum, which tells whether
      * the boot copy 0x76f8 -> 0x2c00 ran or the table is still zero.
      * [2026-09-23] Sonde pure, derriere l'interrupteur C54X_SONDES. */
-    {
-        /* @BEQUILLE — CORR_BANK  (CALYPSO_CORR_BANK, VALUE, default -1/OFF)
-         *   masks   : the overlay/bank selection of the FB handler. s->xpc is
-         *             OVERWRITTEN at every instruction in [0x8d00..0xa200]
-         *             instead of the native dispatcher setting the right bank.
-         *   remove  : once the CALA dispatcher at 0xb01e resolves the bank on its
-         *             own (observed XPC == expected bank without forcing).
-         *   TRAP    : the value "0" does NOT turn this off, it forces XPC=0.
-         *             Only leaving the variable unset disables it.
-         */
-        static int cbk = -2;
-        if (cbk == -2) { const char *e = calypso_getenv("CALYPSO_CORR_BANK");
-                         cbk = (e && *e) ? atoi(e) : -1; }   /* -1 = off; 0..3 = forced XPC */
-        if (cbk >= 0 && cbk <= 3 && s->pc >= 0x8d00 && s->pc <= 0xa200 && s->xpc != (uint16_t)cbk) {
-            s->xpc = (uint16_t)cbk;
-        }
-    }
-    {
-        /* @BEQUILLE — FORCE_3FAE  (CALYPSO_FORCE_3FAE, EXISTS, default OFF)
-         *   masks   : the FB handshake flags that nothing implements yet --
-         *             data[0x3faa] bit2/bit8, [0x3fab] bit8, [0x3fae] bit8. Set at
-         *             EVERY instruction of the handler (xpc=0, pc 0x8d00..0xa200).
-         *   remove  : once the RX/BRINT0 chain writes those flags itself.
-         */
-        static int f3ae = -1;
-        if (f3ae < 0) f3ae = calypso_gate("CALYPSO_FORCE_3FAE", 0);
-        if (f3ae && s->xpc == 0 && s->pc >= 0x8d00 && s->pc <= 0xa200) {
-            /* The whole FB-detect handshake the handler polls (0x8866 and the
-             * BITF sites 0x90c8/0x90ed/0x9128): 0x3faa bit2/bit8, 0x3fab bit8,
-             * 0x3fae bit8. Without them the handler spins and the MAC kernel at
-             * 0xa076 is never reached. */
-            s->data[0x3faa] |= 0x0104;
-            s->data[0x3fab] |= 0x0100;
-            s->data[0x3fae] |= 0x0100;
-        }
-    }
+    /* @BEQUILLE — CORR_BANK  (CALYPSO_CORR_BANK, VALUE, default -1/OFF)
+     *   masks   : the overlay/bank selection of the FB handler. s->xpc is
+     *             OVERWRITTEN at every instruction in [0x8d00..0xa200]
+     *             instead of the native dispatcher setting the right bank.
+     *   remove  : once the CALA dispatcher at 0xb01e resolves the bank on its
+     *             own (observed XPC == expected bank without forcing).
+     *   TRAP    : the value "0" does NOT turn this off, it forces XPC=0.
+     *             Only leaving the variable unset disables it.
+     */
+       /* -1 = off; 0..3 = forced XPC */
+    /* @BEQUILLE — FORCE_3FAE  (CALYPSO_FORCE_3FAE, EXISTS, default OFF)
+     *   masks   : the FB handshake flags that nothing implements yet --
+     *             data[0x3faa] bit2/bit8, [0x3fab] bit8, [0x3fae] bit8. Set at
+     *             EVERY instruction of the handler (xpc=0, pc 0x8d00..0xa200).
+     *   remove  : once the RX/BRINT0 chain writes those flags itself.
+     */
     /* CORR-FLOW probe (CALYPSO_CORR_FLOW): traces the FB handler flow in bank 0
      * (0x8600..0xa200, XPC=0) -- raw PC/opcode, ST0 TC/C, AR1..AR5 -- to check
      * against SPRU172C where and why the flow leaves the MAC kernel at 0xa076.
@@ -768,25 +734,6 @@ int c54x_exec_one(C54xState *s)
          *             producer of d_dsp_page writes B_GSM_TASK (bit 1) through
          *             the ARM path.
          */
-        static int fd = -1;
-        if (fd < 0) { const char *e = calypso_getenv("CALYPSO_FORCE_DISPATCH"); fd = (e && atoi(e) > 0) ? 1 : 0; }
-        if (fd) {
-            /* d_dsp_page is 0x08D4 (0x08E2 is d_dsp_state) and must be written
-             * in api_ram: that is the array the ROM reads for the 0x0800+ range.
-             * Writing data[] instead leaves the cell inert. */
-            uint16_t old = (uint16_t)(s->st0 & 0x1FF);
-            uint16_t oldpg = s->api_ram ? s->api_ram[0x08D4 - C54X_API_BASE]
-                                        : s->data[0x08D4];
-            s->st0 = (uint16_t)((s->st0 & ~0x1FF) | (0x124 & 0x1FF));
-            if (s->api_ram)
-                s->api_ram[0x08D4 - C54X_API_BASE] = 0x0002;  /* B_GSM_TASK | w_page=0 */
-            else
-                s->data[0x08D4] = 0x0002;
-            s->data[0x0584] = 0x0002;
-            static unsigned fdl = 0;
-            if (fdl++ < 16)
-                ;
-        }
     }
     /* SBFN-PROBE (read-only, gate CALYPSO_SBFN) ===============================
      * Answers: which frame does the DARAM buffer hold when the SB task (0x9841)
@@ -811,10 +758,9 @@ int c54x_exec_one(C54xState *s)
         static int inited = 0, force_dp = -1, force_from = -1;
         if (!inited) {
             inited = 1;
-            const char *e = calypso_getenv("CALYPSO_FORCE_DP");
-            force_dp = (e && *e) ? (int)strtol(e, NULL, 0) : -1;
-            const char *ef = calypso_getenv("CALYPSO_FORCE_DP_FROM"); /* scoped: force only when DP==FROM */
-            force_from = (ef && *ef) ? (int)strtol(ef, NULL, 0) : -1; /* -1 = unscoped */
+            force_dp = /*FIGE*/(-1);
+/* scoped: force only when DP==FROM */
+            force_from = /*FIGE*/(-1); /* -1 = unscoped */
         }
         if (force_dp >= 0) {
             int cur = s->st0 & 0x1FF;
@@ -949,9 +895,7 @@ int c54x_exec_one(C54xState *s)
                  * forever, 25 ms per frame, 1000+ frames late. A task routine is always in the ROM: an
                  * entry outside the ROM is treated as the 0 that terminates the list (exit through the
                  * `bc pmad,aeq` of 0xbc32, pmad at 0xbc33). CALYPSO_C54X_GARDE_LISTE=0 disables. */
-                static int garde_liste = -1;
-                if (garde_liste < 0) garde_liste = calypso_gate("CALYPSO_C54X_GARDE_LISTE", 1);
-                if (garde_liste && hors_rom) {
+                if (/*FIGE*/(hors_rom != 0)) {
                     static unsigned n_gl;
                     uint16_t sortie = s->prog[0xbc33];
                     if (n_gl++ < 40 || n_gl % 1000 == 0)
@@ -978,7 +922,7 @@ int c54x_exec_one(C54xState *s)
                 /* CALA-FB: the dispatcher's NATIVE target plus d_task_md, logged
                  * BEFORE any reroute. */
                 { static int _cf = -1; static unsigned _cfn = 0;
-                  if (_cf < 0) _cf = calypso_gate("CALYPSO_CALA_FB", 0);
+                  if (_cf < 0) _cf = /*FIGE*/(0);
                   if (_cf && _cfn < 40) { _cfn++;
                        } }
                 static int _fbe = -1; static uint16_t _fbentry = 0x94f5;
@@ -993,9 +937,7 @@ int c54x_exec_one(C54xState *s)
                      *   ⚠️ Any measurement taken under this reroute is a measurement
                      *   UNDER CRUTCH: on the pure native path this stage is NEVER
                      *   executed ([2026-07-28] CALYPSO_WATCH_9F00_RD = 0). */
-                    const char *_e = calypso_getenv("CALYPSO_FB_ENERGY"); _fbe = (_e && atoi(_e) > 0) ? 1 : 0;
-                    const char *_p = calypso_getenv("CALYPSO_FB_CORR_ENTRY");
-                    if (_p && *_p) _fbentry = (uint16_t)strtol(_p, NULL, 0);
+_fbe = /*FIGE*/0;
                 }
                 if (_fbe && s->data[0x058a] == 5) {   /* d_task_md == 5 (FB command) */
                     static unsigned _fbn = 0;
@@ -1151,14 +1093,8 @@ int c54x_exec_one(C54xState *s)
              *           with CALYPSO_RETE_POP2=1 and CALYPSO_ORPHAN=1, where the
              *           ORPHAN probe must go silent and net_words stay bounded.
              */
-            static int _rp2 = -1;
-            if (_rp2 < 0) {
-                _rp2 = calypso_gate("CALYPSO_RETE_POP2", 0);
-            }
             uint16_t top = data_read(s, s->sp);
-            if (_rp2) {
-                s->xpc = top & 3; s->sp++;  /* pop XPC, always, mirroring the push */
-            } else if (top <= 3) {          /* historical heuristic */
+            if (top <= 3) {          /* historical heuristic */
                 s->xpc = top & 3; s->sp++;
             }
             uint16_t ra = data_read(s, s->sp); s->sp++;   /* pop PC */
@@ -1180,7 +1116,7 @@ int c54x_exec_one(C54xState *s)
             {
                 static int _ra_g = -1; static unsigned long long _ra_n = 0;
                 static unsigned _ra_log = 0;
-                if (_ra_g < 0) _ra_g = calypso_gate("CALYPSO_RETE_AUDIT", 0);
+                if (_ra_g < 0) _ra_g = /*FIGE*/(0);
                 /* net_words comes from the SP ring, fed only under C54X_SONDES:
                  * the probe follows the same switch. */
             }
@@ -1410,14 +1346,6 @@ int c54x_exec_one(C54xState *s)
                  * between the two; both legs seeing TC=0 means the source is empty
                  * and the fault is upstream. */
                 if (s->pc >= 0x9ab8 && s->pc <= 0x9ad2) {
-                    static int rw = -1;
-                    if (rw < 0) rw = calypso_gate("CALYPSO_BITT_WATCH", 0);
-                    if (rw) {
-                        static unsigned long long n, nz_out, tc_in;
-                        n++;
-                        if (*acc & 0xFFFFFFFFFFLL) nz_out++;
-                        if (old_tc) tc_in++;
-                    }
                 }
                 return consumed + s->lk_used;
             }
@@ -1558,9 +1486,7 @@ int c54x_exec_one(C54xState *s)
                  * PDROM 0xeac1 `add b,asm,a` = xM << (6 - exp)) relies on the ASM shift; without it
                  * every pulse comes out at 3/4 (~0) and uplink speech is reduced to noise.
                  * CALYPSO_ADDASM_ANCIEN=1: shift ignored. */
-                static int addasm_ancien = -1;
-                if (addasm_ancien < 0) addasm_ancien = calypso_gate("CALYPSO_ADDASM_ANCIEN", 0);
-                if (!addasm_ancien) { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
+                { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
                 if (dst) s->b = sext40(s->b + sv); else s->a = sext40(s->a + sv);
                 return consumed + s->lk_used;
             }
@@ -1572,9 +1498,7 @@ int c54x_exec_one(C54xState *s)
                 /* SUB src,ASM,dst: dst = dst - (src << ASM) (SPRU172C). Same ASM shift as ADD
                  * src,ASM,dst above (the ROM's FR encoder relies on it).
                  * CALYPSO_ADDASM_ANCIEN=1: shift ignored. */
-                static int addasm_ancien = -1;
-                if (addasm_ancien < 0) addasm_ancien = calypso_gate("CALYPSO_ADDASM_ANCIEN", 0);
-                if (!addasm_ancien) { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
+                { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
                 if (dst) s->b = sext40(s->b - sv); else s->a = sext40(s->a - sv);
                 return consumed + s->lk_used;
             }
@@ -1588,9 +1512,7 @@ int c54x_exec_one(C54xState *s)
             if ((op & 0xFCFF) == 0xF482) {
                 int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
                 int64_t sv = sext40(src ? s->b : s->a);
-                static int ldasm_ancien = -1;
-                if (ldasm_ancien < 0) { const char *e = getenv("CALYPSO_LDASM_ANCIEN"); ldasm_ancien = (e && *e == '1') ? 1 : 0; }
-                if (!ldasm_ancien) { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; }
+                { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; }
                 if (dst) s->b = sext40(sv); else s->a = sext40(sv);
                 return consumed + s->lk_used;
             }
@@ -1602,9 +1524,7 @@ int c54x_exec_one(C54xState *s)
              * writes the 16 BULDATA words of the burst (RACH, NB, TCH). 78 CMPR sites in PROM0.
              * CALYPSO_CMPR_ANCIEN=1: F4A8-F4AF treated as `unimpl` (NOP, TC unchanged). */
             if ((op & 0xFCF8) == 0xF4A8) {
-                static int cmpr_ancien = -1;
-                if (cmpr_ancien < 0) { const char *e = getenv("CALYPSO_CMPR_ANCIEN"); cmpr_ancien = (e && *e == '1') ? 1 : 0; }
-                if (!cmpr_ancien) {
+                {
                     unsigned cc = (op >> 8) & 3, arx = op & 7;
                     uint16_t x = s->ar[arx], r = s->ar[0];
                     bool tc = cc == 0 ? (x == r) : cc == 1 ? (x < r) : cc == 2 ? (x > r) : (x != r);
@@ -1893,9 +1813,7 @@ int c54x_exec_one(C54xState *s)
                     /* ADD src,ASM,dst: dst = dst + (src << ASM) (SPRU172C), 2nd copy of the
                      * handler above (the ROM's FR encoder relies on the ASM shift).
                      * CALYPSO_ADDASM_ANCIEN=1: shift ignored. */
-                    static int addasm_ancien = -1;
-                    if (addasm_ancien < 0) addasm_ancien = calypso_gate("CALYPSO_ADDASM_ANCIEN", 0);
-                    if (!addasm_ancien) { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
+                    { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
                     if (dst) s->b = sext40(s->b + sv); else s->a = sext40(s->a + sv);
                     return consumed + s->lk_used;
                 }
@@ -1905,9 +1823,7 @@ int c54x_exec_one(C54xState *s)
                     int64_t sv = sext40(src ? s->b : s->a);
                     /* SUB src,ASM,dst: dst = dst - (src << ASM) (SPRU172C), 2nd copy of the
                      * handler above. CALYPSO_ADDASM_ANCIEN=1: shift ignored. */
-                    static int addasm_ancien = -1;
-                    if (addasm_ancien < 0) addasm_ancien = calypso_gate("CALYPSO_ADDASM_ANCIEN", 0);
-                    if (!addasm_ancien) { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
+                    { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
                     if (dst) s->b = sext40(s->b - sv); else s->a = sext40(s->a - sv);
                     return consumed + s->lk_used;
                 }
@@ -1916,9 +1832,7 @@ int c54x_exec_one(C54xState *s)
                 if ((op & 0xFCFF) == 0xF482) {
                     int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
                     int64_t sv = sext40(src ? s->b : s->a);
-                    static int ldasm_ancien2 = -1;
-                    if (ldasm_ancien2 < 0) { const char *e = getenv("CALYPSO_LDASM_ANCIEN"); ldasm_ancien2 = (e && *e == '1') ? 1 : 0; }
-                    if (!ldasm_ancien2) { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; }
+                    { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; }
                     if (dst) s->b = sext40(sv); else s->a = sext40(sv);
                     return consumed + s->lk_used;
                 }
@@ -2207,16 +2121,6 @@ int c54x_exec_one(C54xState *s)
              * A = 0x673a2f3ae7, the correct 40-bit parity, but B stayed 0 so the 24 high parity bits
              * were stored as 0 -> 56 coded bits of every SDCCH block wrong. CALYPSO_F0BX_SBIT=1
              * restores the old behaviour. */
-            static int f0bx_sbit = -1;
-            if (f0bx_sbit < 0) { const char *e = getenv("CALYPSO_F0BX_SBIT"); f0bx_sbit = (e && *e == '1') ? 1 : 0; }
-            if (f0bx_sbit && (op & 0x00F0) == 0x00B0) {
-                int bit = op & 0x0F;
-                int set = (op >> 8) & 1;
-                int st = (op >> 5) & 1;
-                if (st == 0) { if (set) s->st0 |= (1<<bit); else s->st0 &= ~(1<<bit); }
-                else         { if (set) s->st1 |= (1<<bit); else s->st1 &= ~(1<<bit); }
-                return consumed + s->lk_used;
-            }
             /* F0xx/F1xx ALU with #lk immediate (2-word).
              * Per tic54x-opc.c: bits 7:4 = op (0=ADD,1=SUB,2=LD,3=AND,4=OR,5=XOR),
              * bit 8 = SRC (ADD/SUB/AND/OR/XOR) or DST (LD), bit 9 = DST,
@@ -2259,10 +2163,8 @@ int c54x_exec_one(C54xState *s)
                      * The swapped reading ran F16x (`sub #94,16,a,b`, `and #7,16,a,b`, ...: 33 ROM
                      * sites in PROM1/PROM2) as src=B, dst=A. isa_test 101 (MAC #345h,A,B).
                      * CALYPSO_F16X_ANCIEN=1 restores the swapped reading. */
-                    static int f16x_ancien = -1;
-                    if (f16x_ancien < 0) f16x_ancien = calypso_gate("CALYPSO_F16X_ANCIEN", 0);
-                    int src_sel = f16x_ancien ? ((op >> 8) & 1) : ((op >> 9) & 1);
-                    int dst_sel = f16x_ancien ? ((op >> 9) & 1) : ((op >> 8) & 1);
+                    int src_sel = /*FIGE*/((op >> 9) & 1);
+                    int dst_sel = /*FIGE*/((op >> 8) & 1);
                     int dst8    = (op >> 8) & 1;   /* LD #lk,16 / MPY #lk : DST = bit 8 */
                     int64_t src_val = src_sel ? s->b : s->a;
                     int64_t *dst = dst_sel ? &s->b : &s->a;
@@ -2566,33 +2468,16 @@ int c54x_exec_one(C54xState *s)
                  * not taken, the loop runs ONCE and falls to 0xde28 and the setter
                  * at 0xde9c. Under the ACC heuristic (A=0 here via f0e1) it spins
                  * forever. */
-                static int bctc_sm = -1;
-                if (bctc_sm < 0) bctc_sm = calypso_gate("CALYPSO_C54X_BCTC_SM", 0);
                 /* CALYPSO_C54X_BCTC_NORM=1: strict TC also after a NORM. Two sites in the whole
                  * ROM (PROM0 0x90a0, PROM3 0x38d60). At 0x90a0, `bitf *ar2,#8000h ; ld #1,a ;
                  * norm a ; bc 0x90a8,ntc` sets the "speech frame present" marker of the uplink
                  * TCH bursts (a_du_0 B_BLUD): the ACC heuristic (A != 0 -> jump) always clears
                  * it, and the 0xb711 gate then builds no speech burst. To be used with
                  * CALYPSO_NORM_TC=0 (NORM does not touch TC). */
-                static int bctc_norm = -1;
-                if (bctc_norm < 0) bctc_norm = calypso_gate("CALYPSO_C54X_BCTC_NORM", 1);
                 /* CALYPSO_C54X_BCTC_ETENDU=1: strict TC also after the other instructions that
                  * SET TC on silicon -- CMPR (0xF4A8/0xFCF8, 234 sites followed by a bc tc/ntc in
                  * the ROM), BIT Xmem (0x96xx, 34), BITT (0x34xx). */
-                static int bctc_etendu = -1;
-                if (bctc_etendu < 0) bctc_etendu = calypso_gate("CALYPSO_C54X_BCTC_ETENDU", 0);
-                bool tc_strict = ((g_prev_op & 0xFE00) == 0x6000) || c54x_tc_par_rmw() ||
-                                 (bctc_sm && s->pc >= 0xde0d && s->pc <= 0xde26) ||
-                                 (bctc_norm && (g_prev_op & 0xFCFF) == 0xF48F) ||
-                                 (bctc_etendu && ((g_prev_op & 0xFCF8) == 0xF4A8 ||
-                                                  (g_prev_op & 0xFF00) == 0x9600 ||
-                                                  (g_prev_op & 0xFF00) == 0x3400 ||
-                                                  /* cmpm/bitf then an ST #k / STM #k (0x76xx/0x77xx),
-                                                   * which do not touch TC -- PROM0 0xb2c1..0xb2c7:
-                                                   * half of the I/Q double buffer 0x0cce/0x0d2e, 50 %
-                                                   * wrong choices under the ACC heuristic. */
-                                                  (((g_prev_op & 0xFE00) == 0x7600) &&
-                                                   (g_prev2_op & 0xFE00) == 0x6000)));
+                bool tc_strict = /*FIGE*/((g_prev_op & 0xFE00) == 0x6000) || c54x_tc_par_rmw() || ((g_prev_op & 0xFCFF) == 0xF48F) || (((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 || (g_prev_op & 0xFF00) == 0x3400 || (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)) != 0);
                 /* CALYPSO_C54X_BCTC_COMBO=1: strict TC when the condition combines
                  * TC/NTC with C/NC and/or BIO/NBIO (low nibble != 0, e.g. f83b =
                  * BC pmad,TC,NC,BIO). The ACC heuristic only targets f820/f830; ROM:
@@ -2605,12 +2490,8 @@ int c54x_exec_one(C54xState *s)
                  * bc _read_rom_data, tc` chose the PROGRAM read for a DROM read (A = the address,
                  * never 0), and `bc _read_data, tc` after a delay-slot NOP WROTE the API RAM into
                  * the data memory instead of reading it. */
-                static int bc_tc_tous = -1;
-                if (bc_tc_tous < 0) bc_tc_tous = calypso_gate("CALYPSO_C54X_BC_TC", 1);
-                if (bc_tc_tous) tc_strict = true;
-                static int bctc_combo = -1;
-                if (bctc_combo < 0) bctc_combo = calypso_gate("CALYPSO_C54X_BCTC_COMBO", 1);
-                if (bctc_combo && (op & 0x0F) != 0) {
+                tc_strict = true;
+                if (/*FIGE*/(op & 0x0F) != 0) {
                     bool tc = (s->st0 & ST0_TC) != 0;
                     bool c  = (s->st0 & ST0_C) != 0;
                     take = (sub == 0x2) ? !tc : tc;
@@ -2627,13 +2508,6 @@ int c54x_exec_one(C54xState *s)
                     else /* sub==0x3 */  take = (acc_signed == 0);
                     /* CALYPSO_BCTC_SONDE=1: sites where the ACC heuristic diverges from the
                      * real TC -- per PC, with the previous instruction (summary at exit). */
-                    static int sonde = -1;
-                    if (sonde < 0) { sonde = calypso_gate("CALYPSO_BCTC_SONDE", 0); if (sonde) atexit(bctc_sonde_resume); }
-                    if (sonde) {
-                        bool tc = (s->st0 & ST0_TC) != 0;
-                        bool vrai = (sub == 0x2) ? !tc : tc;
-                        bctc_sonde_note(s->pc, g_prev_op, vrai != take);
-                    }
                 }
                 if (take) { s->pc = op2; return 0; }
                 return consumed + s->lk_used;
@@ -3345,8 +3219,8 @@ int c54x_exec_one(C54xState *s)
                 if (fa_sub == 0x2 || fa_sub == 0x3) {
                     /* same extension as the BC F82x/F83x (BCTC_NORM / BCTC_ETENDU) */
                     static int fa_norm = -1, fa_etendu = -1;
-                    if (fa_norm < 0) fa_norm = calypso_gate("CALYPSO_C54X_BCTC_NORM", 1);
-                    if (fa_etendu < 0) fa_etendu = calypso_gate("CALYPSO_C54X_BCTC_ETENDU", 0);
+                    if (fa_norm < 0) fa_norm = /*FIGE*/1;
+                    if (fa_etendu < 0) fa_etendu = /*FIGE*/1;
                     bool fa_tc_strict = (g_prev_op & 0xFE00) == 0x6000 || c54x_tc_par_rmw() ||
                         (fa_norm && (g_prev_op & 0xFCFF) == 0xF48F) ||
                         (fa_etendu && ((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 ||
@@ -3358,9 +3232,7 @@ int c54x_exec_one(C54xState *s)
                      * coefficient (Schur, PDROM 0xe763 encoder and 0xedc5): the "always jump"
                      * fallback contradicts it 47 % of the time (BCTC probe) -> LPC with a random
                      * sign, uplink speech spectrum flipped (1 kHz rendered at ~3 kHz). */
-                    static int fa_tc_tous = -1;
-                    if (fa_tc_tous < 0) fa_tc_tous = calypso_gate("CALYPSO_C54X_BCD_TC", 1);
-                    if (fa_tc_tous) fa_tc_strict = true;
+                    fa_tc_strict = true;
                     if (fa_tc_strict) {
                         bool tc = (s->st0 & ST0_TC) != 0;
                         bool take = (fa_sub == 0x2) ? !tc : tc;  /* 2=NTC,3=TC */
@@ -3405,10 +3277,8 @@ int c54x_exec_one(C54xState *s)
              * the ROM's FR codec (PDROM 0xe458, unpacking of the 260 bits: `rol b ; bcd 0xe463,nc`)
              * no 1 bit would ever be stored -> null FR parameters -> mute speech decoder. */
             {
-                static int bcd_c = -1;
-                if (bcd_c < 0) bcd_c = calypso_gate("CALYPSO_C54X_BCD_CARRY", 1);
                 uint8_t _cc = (uint8_t)(op & 0x7F);
-                if (bcd_c && (_cc & 0x0C) && !(_cc & 0x70)) {
+                if (/*FIGE*/((_cc & 0x0C) != 0) && !(_cc & 0x70)) {
                     if (c54x_cond_true(s, _cc)) {
                         s->delayed_pc  = op2;
                         s->delay_slots = 2;
@@ -3417,11 +3287,6 @@ int c54x_exec_one(C54xState *s)
                 }
             }
             /* CALYPSO_BCTC_SONDE=1: where the "always jump" fallback is used (PC, condition). */
-            {
-                static int sonde = -1;
-                if (sonde < 0) { sonde = calypso_gate("CALYPSO_BCTC_SONDE", 0); if (sonde) atexit(bctc_sonde_resume); }
-                if (sonde) bctc_sonde_note(s->pc, (uint16_t)(0xFA00 | (op & 0x7F)), !c54x_cond_true(s, (uint8_t)(op & 0x7F)));
-            }
             /* NEAR FAxx fallback: simplified treat as branch (unchanged,
              * proven-safe default for every case not handled above). */
             s->pc = op2;
@@ -3636,78 +3501,6 @@ int c54x_exec_one(C54xState *s)
                      * alias should reach down to 0x60, a non-zero prog[] means MVDP
                      * already deposited them, and both zero means the table lives
                      * somewhere else. Read-only. */
-                    {
-                        static int _fc = -1;
-                        if (_fc < 0) {
-                            _fc = calypso_gate("CALYPSO_FIRS_COEF", 0);
-                        }
-                        if (_fc) {
-                            static unsigned _fcn = 0;
-                            if (_fcn < 12) {
-                                _fcn++;
-                                char pb[96], db[96], sb2[96];
-                                int po = 0, dof = 0, so = 0;
-                                int nzp = 0, nzd = 0, nzs = 0;
-                                /* Source of the table: the MVDD at 0x833c copies
-                                 * data[0x2cbf] downwards into data[0x0060] upwards.
-                                 * An empty source means an empty destination. */
-                                for (int k = 0; k < 7; k++) {
-                                    uint16_t sv = s->data[0x2CB9 + k];
-                                    if (sv) nzs++;
-                                    so += snprintf(sb2 + so, sizeof(sb2) - so, " %04x", sv);
-                                }
-                                /* Is the burst buffer alive when the DSP reads it?
-                                 * The whole chain (0x8202 -> 0x2cba -> MVDD ->
-                                 * 0x0061 -> FIRS) yields zero when its head, the
-                                 * 0x2a00 buffer, is empty. An empty buffer HERE is
-                                 * not a badly written one: DARAM-WR-JUDGE measured
-                                 * coherence 0.998 at write time, under lock.
-                                 * Also reports the spread of the two correlator
-                                 * buffers (A=0x2c56, B=0x2c88, 50 words each,
-                                 * BRC=0x31): distinct==1 means it is not
-                                 * accumulating by shifting and the argmax is
-                                 * meaningless. */
-                                int dstA = 0, dstB = 0;
-                                int16_t mnA = 32767, mxA = -32768;
-                                int16_t mnB = 32767, mxB = -32768;
-                                {
-                                    int16_t va[50], vb[50];
-                                    for (int k = 0; k < 50; k++) {
-                                        va[k] = (int16_t)s->data[0x2C56 + k];
-                                        vb[k] = (int16_t)s->data[0x2C88 + k];
-                                        if (va[k] < mnA) mnA = va[k];
-                                        if (va[k] > mxA) mxA = va[k];
-                                        if (vb[k] < mnB) mnB = vb[k];
-                                        if (vb[k] > mxB) mxB = vb[k];
-                                    }
-                                    for (int k = 0; k < 50; k++) {
-                                        int dupA = 0, dupB = 0;
-                                        for (int j = 0; j < k; j++) {
-                                            if (va[j] == va[k]) dupA = 1;
-                                            if (vb[j] == vb[k]) dupB = 1;
-                                        }
-                                        if (!dupA) dstA++;
-                                        if (!dupB) dstB++;
-                                    }
-                                }
-                                int nzb = 0; unsigned long eb = 0;
-                                for (int k = 0; k < 304; k++) {
-                                    int16_t s16 = (int16_t)s->data[0x2A00 + k];
-                                    if (s16) nzb++;
-                                    eb += (unsigned long)(s16 < 0 ? -(long)s16 : (long)s16);
-                                }
-                                for (int k = 0; k < 6; k++) {
-                                    uint16_t a = (uint16_t)(pmad0 + k);
-                                    uint16_t pv = s->prog[c54x_prog_xlate(s, a)];
-                                    uint16_t dv = s->data[a];
-                                    if (pv && pv != 0xF4E4) nzp++;
-                                    if (dv) nzd++;
-                                    po  += snprintf(pb + po,  sizeof(pb) - po,  " %04x", pv);
-                                    dof += snprintf(db + dof, sizeof(db) - dof, " %04x", dv);
-                                }
-                            }
-                        }
-                    }
                     /* FIRS sits on the SCH soft-bit production path:
                      *   0x8492 rpt #5 ; 0x8493 firs 0x0061 ; 0x8497 sth *AR6+,B
                      * Semantics per SPRU172C:
@@ -3784,9 +3577,7 @@ int c54x_exec_one(C54xState *s)
                  *     B = B + (Xmem) x (Ymem)        (FRCT honoured)
                  * Xmem sign-extended per SXM, OVA/OVB on 32-bit overflow, OVM saturates.
                  * Was inert. isa_test 98. CALYPSO_LMS_ANCIEN=1 keeps it inert. */
-                static int lms_ancien = -1;
-                if (lms_ancien < 0) lms_ancien = calypso_gate("CALYPSO_LMS_ANCIEN", 0);
-                if (hi8 == 0xE1 && !lms_ancien) {
+                if (/*FIGE*/hi8 == 0xE1) {
                     int xmod = (op >> 6) & 0x03, xar = ((op >> 4) & 0x03) + 2;
                     int ymod = (op >> 2) & 0x03, yar = ( op       & 0x03) + 2;
                     uint16_t xv = data_read(s, s->ar[xar]);
@@ -3944,9 +3735,7 @@ int c54x_exec_one(C54xState *s)
              * IDLE slot, data[0x4387]=0xab38) instead of 0x0039+0x4387=0x43C0 (the
              * go-live slot, data[0x43c0]=0xa4c7), and the terminal BACC at 0xb40f
              * jumped into idle. CALYPSO_LDK8_SHIFT16=1 restores the old form. */
-            static int _ldk8sh = -1;
-            if (_ldk8sh < 0) _ldk8sh = calypso_gate("CALYPSO_LDK8_SHIFT16", 0);
-            int64_t _ldv = _ldk8sh ? (v << 16) : v;
+            int64_t _ldv = /*FIGE*/v;
             if (dst) s->b = sext40(_ldv);
             else     s->a = sext40(_ldv);
             return consumed + s->lk_used;
@@ -3960,8 +3749,8 @@ int c54x_exec_one(C54xState *s)
             case 0xE2: s->a = -s->a; s->a = sext40(s->a); break;  /* NEG A */
             case 0xE3: s->b = -s->b; s->b = sext40(s->b); break;  /* NEG B */
             /* SAT: -2^31 sign-extended (see calypso_c54x.c, OVM post-saturation). */
-            case 0xE4: /* SAT A */ if (s->st0 & ST0_OVA) s->a = (s->a < 0) ? (getenv("CALYPSO_SAT_NEG_ANCIEN") && *getenv("CALYPSO_SAT_NEG_ANCIEN") == '1' ? (int64_t)0xFF80000000LL : -0x80000000LL) : 0x7FFFFFFFLL; break;
-            case 0xE5: /* SAT B */ if (s->st0 & ST0_OVB) s->b = (s->b < 0) ? (getenv("CALYPSO_SAT_NEG_ANCIEN") && *getenv("CALYPSO_SAT_NEG_ANCIEN") == '1' ? (int64_t)0xFF80000000LL : -0x80000000LL) : 0x7FFFFFFFLL; break;
+            case 0xE4: /* SAT A */ if (s->st0 & ST0_OVA) s->a = (s->a < 0) ? (/*FIGE*/(-2147483648)) : 0x7FFFFFFFLL; break;
+            case 0xE5: /* SAT B */ if (s->st0 & ST0_OVB) s->b = (s->b < 0) ? (/*FIGE*/(-2147483648)) : 0x7FFFFFFFLL; break;
             case 0xE8: /* ABS A */ s->a = (s->a < 0) ? -s->a : s->a; s->a = sext40(s->a); break;
             case 0xE9: /* ABS B */ s->b = (s->b < 0) ? -s->b : s->b; s->b = sext40(s->b); break;
             case 0xEA: /* ROR A */ { uint16_t c = s->st0 & ST0_C ? 1 : 0; if (s->a & 1) s->st0 |= ST0_C; else s->st0 &= ~ST0_C; s->a = (s->a >> 1) | ((int64_t)c << 39); s->a = sext40(s->a); } break;
@@ -4108,9 +3897,7 @@ int c54x_exec_one(C54xState *s)
              * (c54x_exe/rom/calypso_dsp.txt); with XPC as the page the emulation returned page 0
              * three times (32644 + 32691 + 8181 wrong words). The note above (SPRU131G) describes
              * the devices without extended addressing. CALYPSO_C54X_READA_PAGE=0 restores XPC. */
-            static int reada_page_on = -1;
             static uint8_t reada_page;
-            if (reada_page_on < 0) reada_page_on = calypso_gate("CALYPSO_C54X_READA_PAGE", 1);
             uint16_t psrc;
             if (!s->rpt_active || s->rpt_fresh) {
                 psrc = (uint16_t)(s->a & 0xFFFF);
@@ -4120,13 +3907,11 @@ int c54x_exec_one(C54xState *s)
                 psrc = s->mvpd_src;
             }
             uint16_t v;
-            if (reada_page_on) {
+            {
                 const uint8_t xpc_avant = s->xpc;
                 s->xpc = reada_page;
                 v = prog_read(s, psrc);
                 s->xpc = xpc_avant;
-            } else {
-                v = prog_read(s, psrc);
             }
             data_write(s, addr, v);
             s->mvpd_src = psrc + 1;
@@ -4355,11 +4140,9 @@ int c54x_exec_one(C54xState *s)
              * SACCH buffer pointer 0x3d89 sent to the API RAM (SACCH never decoded,
              * LOS in call, d_debug_ptr overwritten).
              * CALYPSO_MVKD_DMAD_AVANT=1 selects the reverse order (A/B). */
-            static int dmad_avant = -1;
-            if (dmad_avant < 0) { const char *e = calypso_getenv("CALYPSO_MVKD_DMAD_AVANT"); dmad_avant = (e && *e == '1'); }
-            if (mode >= 0xC && !dmad_avant) dmad = prog_fetch(s, s->pc + 2);
+            if (/*FIGE*/mode >= 0xC) dmad = prog_fetch(s, s->pc + 2);
             if (mode >= 0xC) {                 /* absolute/long Smem: lk @pc+1 (see above) */
-                uint16_t lk = prog_fetch(s, s->pc + (dmad_avant ? 2 : 1));
+                uint16_t lk = /*FIGE*/prog_fetch(s, s->pc + 1);
                 int nar = op & 0x07;
                 if (mode == 0xC) {                      /* *ARx(lk), no modify */
                     smem_addr = (uint16_t)(s->ar[nar] + lk);
@@ -4380,7 +4163,7 @@ int c54x_exec_one(C54xState *s)
              * 16 times. Same mechanism as READA/MVPD/MACP (rpt_fresh, mvpd_src).
              * CALYPSO_MVK_RPT_ANCIEN=1 = dmad re-read at every repetition (MVKD and MVDK). */
             {   static int mvk_ancien = -1;
-                if (mvk_ancien < 0) { const char *e = getenv("CALYPSO_MVK_RPT_ANCIEN"); mvk_ancien = (e && *e == '1') ? 1 : 0; }
+                if (mvk_ancien < 0) {mvk_ancien = /*FIGE*/0; }
                 if (!mvk_ancien && s->rpt_active) {
                     if (s->rpt_fresh) s->rpt_fresh = false; else dmad = s->mvpd_src;
                     s->mvpd_src = (uint16_t)(dmad + 1);
@@ -4418,11 +4201,9 @@ int c54x_exec_one(C54xState *s)
              * SACCH buffer pointer 0x3d89 sent to the API RAM (SACCH never decoded,
              * LOS in call, d_debug_ptr overwritten).
              * CALYPSO_MVKD_DMAD_AVANT=1 selects the reverse order (A/B). */
-            static int dmad_avant = -1;
-            if (dmad_avant < 0) { const char *e = calypso_getenv("CALYPSO_MVKD_DMAD_AVANT"); dmad_avant = (e && *e == '1'); }
-            if (mode >= 0xC && !dmad_avant) dmad = prog_fetch(s, s->pc + 2);
+            if (/*FIGE*/mode >= 0xC) dmad = prog_fetch(s, s->pc + 2);
             if (mode >= 0xC) {                 /* absolute/long Smem: lk @pc+1 (see above) */
-                uint16_t lk = prog_fetch(s, s->pc + (dmad_avant ? 2 : 1));
+                uint16_t lk = /*FIGE*/prog_fetch(s, s->pc + 1);
                 int nar = op & 0x07;
                 if (mode == 0xC) {                      /* *ARx(lk), no modify */
                     smem_addr = (uint16_t)(s->ar[nar] + lk);
@@ -4439,7 +4220,7 @@ int c54x_exec_one(C54xState *s)
             }
             /* SPRU172C MVDK: same DAR incrementing under RPT (see MVKD). */
             {   static int mvk_ancien = -1;
-                if (mvk_ancien < 0) { const char *e = getenv("CALYPSO_MVK_RPT_ANCIEN"); mvk_ancien = (e && *e == '1') ? 1 : 0; }
+                if (mvk_ancien < 0) {mvk_ancien = /*FIGE*/0; }
                 if (!mvk_ancien && s->rpt_active) {
                     if (s->rpt_fresh) s->rpt_fresh = false; else dmad = s->mvpd_src;
                     s->mvpd_src = (uint16_t)(dmad + 1);
@@ -4489,9 +4270,7 @@ int c54x_exec_one(C54xState *s)
          * the pmad word then executed as an opcode. PROM0 has 13 MVPD sites
          * (0xa7a0, 0xa912, 0xad8d, 0xb8e3, 0xbc93, ... `7c90/7cd0/7c91 pmad`, table
          * loads *AR0+ / *AR1+). CALYPSO_MVPD_ANCIEN=1 restores the old STH decode. */
-        static int mvpd_ancien = -1;
-        if (mvpd_ancien < 0) mvpd_ancien = calypso_gate("CALYPSO_MVPD_ANCIEN", 0);
-        if ((op & 0xFE00) == 0x7C00 && !mvpd_ancien) {
+        if (/*FIGE*/(op & 0xFE00) == 0x7C00) {
             addr = resolve_smem(s, op, &ind);
             uint16_t pmad = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
             uint16_t padr;
@@ -4686,9 +4465,7 @@ int c54x_exec_one(C54xState *s)
              * with OVM=SXM=1 on 8007h -> 8000h (isa_test 11). With OVM=0 the
              * stored word is the plain wrap, i.e. unchanged behaviour.
              * CALYPSO_ADDM_OVM=0 restores the unconditional wrap. */
-            static int addm_ovm = -1;
-            if (addm_ovm < 0) { const char *e = getenv("CALYPSO_ADDM_OVM"); addm_ovm = (e && *e == '0') ? 0 : 1; }
-            if (addm_ovm && (s->st1 & ST1_OVM)) {
+            if (/*FIGE*/((s->st1 & ST1_OVM) != 0)) {
                 int32_t a = (s->st1 & ST1_SXM) ? (int32_t)(int16_t)v  : (int32_t)v;
                 int32_t b = (s->st1 & ST1_SXM) ? (int32_t)lk : (int32_t)(uint16_t)lk;
                 int32_t r = a + b;
@@ -4859,7 +4636,7 @@ int c54x_exec_one(C54xState *s)
             uint16_t _pc = s->last_exec_pc;
             if (_pc >= 0xb05f && _pc <= 0xb078) {
                 static int _lt = -1; static unsigned _ltn = 0;
-                if (_lt < 0) _lt = calypso_gate("CALYPSO_DISPATCH_PROBE", 0);
+                if (_lt < 0) _lt = /*FIGE*/(0);
                 if (_lt && _ltn < 60) {
                     _ltn++;
                 }
@@ -4887,9 +4664,7 @@ int c54x_exec_one(C54xState *s)
              * A = 00 FEDC 8000 : the 2^15 stays in bit 15 (as for RND and LMS). Clearing it made
              * LDR a plain LD Smem,16 and dropped the rounding constant that the MAC chains
              * after it rely on. isa_test 96. CALYPSO_LDR_ANCIEN=1 restores the clearing. */
-            static int ldr_ancien = -1;
-            if (ldr_ancien < 0) ldr_ancien = calypso_gate("CALYPSO_LDR_ANCIEN", 0);
-            if (ldr_ancien) v &= 0xFFFFFFFF0000LL;  /* clear low 16 after rounding */
+              /* clear low 16 after rounding */
             if (dst) s->b = sext40(v); else s->a = sext40(v);
             return consumed + s->lk_used;
         }
@@ -4938,22 +4713,15 @@ int c54x_exec_one(C54xState *s)
          * CALA to 0 (PC=0xfa7e by default, CALYPSO_TRACE_LDU_PC to move it), dumps
          * the effective address, the value read, the indirect flag and the AR/DP,
          * to name the zero cell: an uninitialised table pointer or a wrong EA. */
-        {
-            static int ldu_trace_pc = -1;
-            if (ldu_trace_pc < 0) {
-                const char *e = calypso_getenv("CALYPSO_TRACE_LDU_PC");
-                ldu_trace_pc = (e && *e) ? (int)strtol(e, NULL, 0) : 0xfa7e;
-            }
-            if (s->pc == (uint16_t)ldu_trace_pc) {
-                C54_DBG("LDU-PTR",
-                    "LDU-PTR PC=0x%04x op=0x%04x sub=%d EA=0x%04x val=0x%04x ind=%d "
-                    "DP=0x%03x AR0=%04x AR1=%04x AR2=%04x AR3=%04x AR4=%04x "
-                    "AR5=%04x AR6=%04x AR7=%04x insn=%u",
-                    s->pc, op, sub, addr, val, ind, (s->st0 & 0x1FF),
-                    s->ar[0], s->ar[1], s->ar[2], s->ar[3],
-                    s->ar[4], s->ar[5], s->ar[6], s->ar[7],
-                    (unsigned)s->insn_count);
-            }
+        if (/*FIGE*/s->pc == 64126) {
+            C54_DBG("LDU-PTR",
+                "LDU-PTR PC=0x%04x op=0x%04x sub=%d EA=0x%04x val=0x%04x ind=%d "
+                "DP=0x%03x AR0=%04x AR1=%04x AR2=%04x AR3=%04x AR4=%04x "
+                "AR5=%04x AR6=%04x AR7=%04x insn=%u",
+                s->pc, op, sub, addr, val, ind, (s->st0 & 0x1FF),
+                s->ar[0], s->ar[1], s->ar[2], s->ar[3],
+                s->ar[4], s->ar[5], s->ar[6], s->ar[7],
+                (unsigned)s->insn_count);
         }
         /* CALAD-zone LD trace: every LD/LDU/LDR that targets A while
          * executing in DARAM near the CALAD cluster. Reveals what
@@ -5124,9 +4892,7 @@ int c54x_exec_one(C54xState *s)
              * calypso_c54x.c) and, with MVKD/MVDK under RPT, gives a correct speech BFI (replay:
              * 147/2875 instead of 2875/2875; bench: 200/3000, all on really bad frames or frames
              * stolen by the FACCH). CALYPSO_SQURS_MAC=1 forces the MAC decoding. */
-            static int squrs_mac = -1;
-            if (squrs_mac < 0) { const char *e = getenv("CALYPSO_SQURS_MAC"); squrs_mac = (e && *e == '1') ? 1 : 0; }
-            if (!squrs_mac && (op & 0xFE00) == 0x3A00) {
+            {
                 int64_t sq = (int64_t)(int16_t)val * (int64_t)(int16_t)val;
                 if (s->st1 & ST1_FRCT) sq <<= 1;
                 if ((op >> 8) & 1) s->b = sext40(s->b - sq);
@@ -5135,7 +4901,7 @@ int c54x_exec_one(C54xState *s)
                 return consumed + s->lk_used;
             }
             static int poly_mac = -1;   /* CALYPSO_POLY_MAC=1: MAC decoding of POLY alone */
-            if (poly_mac < 0) { const char *e = getenv("CALYPSO_POLY_MAC"); poly_mac = (e && *e == '1') ? 1 : 0; }
+            if (poly_mac < 0) {poly_mac = /*FIGE*/0; }
             if (!poly_mac && (op & 0xFF00) == 0x3600) {
                 int64_t ahi = (sext40(s->a) >> 16) & 0x1FFFF;          /* A(32-16), 17-bit operand */
                 if (ahi & 0x10000) ahi -= 0x20000;
@@ -5195,7 +4961,7 @@ int c54x_exec_one(C54xState *s)
                  * quantiser table is indexed at 0: every soft bit is stored +1.
                  * Shifting the product by k here says whether a k-bit larger
                  * scale is all that separates the decoder from the SI. */
-                { static int hk = -1; if (hk < 0) { const char *e = getenv("CALYPSO_HACK_SOFT_SCALE"); hk = (e && *e) ? atoi(e) : 0; }
+                { static int hk = -1; if (hk < 0) {hk = /*FIGE*/0; }
                   if (hk && (s->pc == 0x8166 || s->pc == 0x816c || s->pc == 0x8175)) product <<= hk; }
                 product = (product + 0x8000) & ~0xFFFFLL;   /* [2026-09-21] rnd(): +2^15 then bits 15-0 cleared (isa_test 132: MPYR 0,B -> 0x6260000) */
                 if (sub & 1) s->b = sext40(product);
@@ -5893,7 +5659,7 @@ int c54x_exec_one(C54xState *s)
                  * I/Q) and Ymem (AR3, reference), their addresses and values, plus
                  * T. Tells a DC reference (AR3) from an unfed I/Q buffer (AR5). */
                 static int _mp = -1; static unsigned _mpn = 0;
-                if (_mp < 0) _mp = calypso_gate("CALYPSO_MAC_PROBE", 0);
+                if (_mp < 0) _mp = /*FIGE*/(0);
                 if (_mp && s->pc >= 0xf150 && s->pc <= 0xf190 && _mpn < 80) {
                     _mpn++;
                 }
@@ -6048,9 +5814,6 @@ ba_handler:
              * [2026-10-15] isa_test 93 (SPRU172C LD *AR4+,A || MACR *AR5+,B):
              * the stub loads nothing and advances no pointer. It now falls
              * through to the LD||MAC handler; CALYPSO_LD_MACR_STUB=1 restores it. */
-            static int ld_macr_stub = -1;
-            if (ld_macr_stub < 0) ld_macr_stub = calypso_gate("CALYPSO_LD_MACR_STUB", 0);
-            if (ld_macr_stub) return 1;
         }
         if (hi8 == 0xBA) {
             /* LDMM MMR, dst — load the MMR value into the accumulator.

@@ -47,16 +47,16 @@ void calypso_dma_init(void)
     }
     g_init = 1;
 
-    e = calypso_getenv("CALYPSO_DMA");
+    e = /*FIGE*/NULL;
     if (!e || !*e || !strcmp(e, "0")) {
         calypso_dma_actif = 0;
         return;
     }
-    e = calypso_getenv("CALYPSO_DMA_VEC_BASE");
+    e = /*FIGE*/NULL;
     if (e && *e) {
         g_vec_base = (int)strtol(e, NULL, 0);
     }
-    e = calypso_getenv("CALYPSO_DMA_MAX_MOTS");
+    e = /*FIGE*/NULL;
     if (e && *e) {
         g_max_mots = (unsigned)strtoul(e, NULL, 0);
     }

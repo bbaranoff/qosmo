@@ -105,8 +105,7 @@ long calypso_vsp_trame(C54xState *dsp, calypso_vsp_courir_fn courir, uint32_t fn
              * that lag: beyond it the read position jumps to half of it, and the jump
              * is counted. */
             static uint32_t ul_max_ech;
-            if (!ul_max_ech) { const char *e = calypso_getenv("CALYPSO_VSP_UL_MAX_MS");
-                ul_max_ech = (uint32_t)((e && *e ? atoi(e) : 120) * 8); if (ul_max_ech < 160) ul_max_ech = 160; }
+            if (!ul_max_ech) {                ul_max_ech = /*FIGE*/960; if (ul_max_ech < 160) ul_max_ech = 160; }
             uint32_t file = ecrit - v.lu_ul;
             if (file > v.file_ul_max) v.file_ul_max = file;
             if (file > ul_max_ech) { v.lu_ul = ecrit - ul_max_ech / 2; v.saut_ul++; }
@@ -116,7 +115,7 @@ long calypso_vsp_trame(C54xState *dsp, calypso_vsp_courir_fn courir, uint32_t fn
         }
         if (!v.ul) {   /* CALYPSO_VSP_UL_FICHIER=path: microphone read from an s16le file (replay) */
             static FILE *fu; static int lu;
-            if (!lu) { lu = 1; const char *e = calypso_getenv("CALYPSO_VSP_UL_FICHIER"); if (e && *e) fu = fopen(e, "rb"); }
+            if (!lu) { lu = 1; }
             if (fu && fread(&ech, 2, 1, fu) != 1) { rewind(fu); if (fread(&ech, 2, 1, fu) != 1) ech = 0; }
         }
         dsp->data[VSP_DRR] = (uint16_t)ech;
@@ -130,7 +129,7 @@ long calypso_vsp_trame(C54xState *dsp, calypso_vsp_courir_fn courir, uint32_t fn
         int16_t sortie = (int16_t)dsp->data[VSP_DXR];
         {   /* CALYPSO_VSP_DL_FICHIER=path: raw s16le copy of the output (replay, offline analysis) */
             static FILE *f; static int lu;
-            if (!lu) { lu = 1; const char *e = calypso_getenv("CALYPSO_VSP_DL_FICHIER"); if (e && *e) f = fopen(e, "wb"); }
+            if (!lu) { lu = 1; }
             if (f) fwrite(&sortie, 2, 1, f);
         }
         if (abs(sortie) > v.dl_max) v.dl_max = abs(sortie);

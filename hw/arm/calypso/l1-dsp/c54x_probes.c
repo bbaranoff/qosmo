@@ -115,8 +115,7 @@ void ar_write_track(C54xState *s, unsigned idx, uint16_t new_val)
         }
     }
     if (g_ar_enabled < 0) {
-        const char *e = calypso_getenv("CALYPSO_AR_TRACE");
-        g_ar_mask = (e && *e) ? (unsigned)strtoul(e, NULL, 0) : 0xFFu;
+        g_ar_mask = /*FIGE*/0xFFu;
         g_ar_enabled = calypso_debug_enabled("AR-TRACE") ? 1 : 0;
     }
     if (g_ar_enabled <= 0) return;
@@ -189,10 +188,7 @@ unsigned g_a_trace_log_cap   = 50;
 void a_track_init_lazy(void)
 {
     if (g_a_trace_enabled >= 0) return;
-    const char *e = calypso_getenv("CALYPSO_A_TRACE_PC");
-    {
-        g_a_trace_enabled = 0;
-    }
+    g_a_trace_enabled = 0;
 }
 
 void a_track_iter(C54xState *s, uint16_t prev_pc, uint16_t prev_op)
@@ -243,10 +239,7 @@ unsigned g_ar6_at_log_cap     = 200;
 void ar6_at_init_lazy(void)
 {
     if (g_ar6_at_enabled >= 0) return;
-    const char *e = calypso_getenv("CALYPSO_AR6_AT_PC");
-    {
-        g_ar6_at_enabled = 0;
-    }
+    g_ar6_at_enabled = 0;
 }
 
 void ar6_at_iter(C54xState *s, uint16_t prev_pc, uint16_t prev_op)
@@ -439,8 +432,7 @@ void mvpd_trace_init_lazy(void)
     if (g_mvpd_trace_enabled >= 0) return;
     const char *e = cdbg_env("MVPD");
     g_mvpd_trace_enabled = (e && *e == '1') ? 1 : 0;
-    const char *l = calypso_getenv("CALYPSO_MVPD_BOOT_LIMIT");
-    g_mvpd_boot_limit = (l && *l) ? (unsigned)strtoul(l, NULL, 0) : 500000u;
+    g_mvpd_boot_limit = /*FIGE*/500000u;
 }
 
 void mvpd_trace_record(uint16_t addr)
@@ -669,22 +661,14 @@ uint16_t g_force_intm_at_pc = 0xFFFF;
 void force_intm_oneshot_check(C54xState *s)
 {
     if (g_force_intm_oneshot_enabled < 0) {
-        const char *e = calypso_getenv("CALYPSO_FORCE_INTM_ONESHOT");
         /* Strict gate: ON only for =1; =0 or unset means OFF. The one-shot
          * masks the vec28 livelock by clearing INTM once, which is useful
          * until the frame-IT over-fire is fixed at its BSP root. */
-        g_force_intm_oneshot_enabled = (e && *e == '1') ? 1 : 0;
+        g_force_intm_oneshot_enabled = /*FIGE*/0;
         /* Optional PC gate: with CALYPSO_FORCE_INTM_AT_PC=0xXXXX set, fire
          * only when the PC matches, so the force lands at a safe point (the
          * RET at fc6f, the idle dispatcher) instead of mid-compute at fc57.
          * That separates state corruption from a broken downstream path. */
-        const char *pc_e = calypso_getenv("CALYPSO_FORCE_INTM_AT_PC");
-        if (pc_e && *pc_e) {
-            unsigned long pc_val = strtoul(pc_e, NULL, 0);
-            if (pc_val <= 0xFFFF) {
-                g_force_intm_at_pc = (uint16_t)pc_val;
-            }
-        }
         if (g_force_intm_oneshot_enabled) {
             if (g_force_intm_at_pc != 0xFFFF) {
             } else {

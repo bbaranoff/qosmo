@@ -58,15 +58,6 @@ void gmsk_moduler(const uint8_t *bits, int n, int amp, double phase0, double dec
     /* [2026-09-20] CELLULE_MSK_DUR=1: the BSP's hard modulator (calypso_bsp.c
      * cos_tab/sin_tab, +-90 degrees per bit, samples on the phase points, full
      * scale), to test on the replay what the BTS bursts look like to the ROM. */
-    static int dur = -1;
-    if (dur < 0) { const char *e = getenv("CELLULE_MSK_DUR"); dur = (e && *e == '1') ? 1 : 0; }
-    if (dur) {
-        static const int16_t ct[4] = { 0x7FFE, 0, -0x7FFE, 0 }, st[4] = { 0, 0x7FFE, 0, -0x7FFE };
-        int ph = 0;
-        for (int i = 0; i < n; i++) { iq[2*i] = ct[ph]; iq[2*i+1] = st[ph]; ph = (ph + (bits[i] ? 3 : 1)) & 3; }
-        (void)amp; (void)phase0; (void)decalage;
-        return;
-    }
     if (!q_pret) q_init();
     if (n > GMSK_MAX_BITS) n = GMSK_MAX_BITS;   /* alpha[] bound; callers pass 148 */
     int prev = 1;                       /* b_{-1} = 1 (45.004 2.2) */

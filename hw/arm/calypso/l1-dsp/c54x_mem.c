@@ -29,151 +29,6 @@ uint16_t data_read(C54xState *s, uint16_t addr)
      * one int load (calypso_mbx_actif) per access. */
     calypso_mbx(MBX_DSP_RD, addr, s->data[addr], 0, s->pc, 0, s->insn_count);
     return data_read_locked(s, addr);
-
-    /* FEED-DST - which buffer does the demod actually read? Gate
-     * CALYPSO_FEED_DST (default 0), read-only, capped.
-     *
-     * [2026-08-04] The DMA delivers real IQ (295/296 non-zero words in steady
-     * state) yet the DSP still publishes 89 % zeros in a_cd, so check whether the
-     * demod reads where the DMA writes before blaming the opcode decoder.
-     *
-     *   zone A = 0x0cce..0x0df5: DMA destination (AAD=0x99c -> api_ram[0x4ce],
-     *            DSP word 0x0800+0x4ce), where the real IQ lands.
-     *   zone B = 0x4c00..0x4d27: correlator buffer (CALYPSO_BSP_DARAM_ADDR).
-     *
-     * A>0 and B=0 -> the demod reads the DMA, the fault is downstream
-     * (decoder/ALU). A=0 and B>0 -> it reads a buffer the DMA never feeds, which
-     * explains the zeros with no ALU bug. Both 0 -> neither, and the question
-     * changes.
-     *
-     * Counts READS, not frames: an A/B ratio says how many words were read
-     * where, not which buffer the demod prefers. The listed PCs are the first 8
-     * distinct ones seen, not the most frequent. */
-    {
-        static int fd_on = -1;
-        if (fd_on < 0) {
-            fd_on = calypso_gate("CALYPSO_FEED_DST", 0);
-            /* Arming trace: without it a silent probe is indistinguishable
-             * from a disabled one. ARMEE with no A/B line after it means the
-             * demod reads neither 0x0cce nor 0x4c00 - a result, not a failure. */
-            fprintf(stderr, "[c54x] FEED-DST %s (CALYPSO_FEED_DST=%d) — "
-                    "A=0x0cce..0x0df5 (DMA dest), B=0x4c00..0x4d27 (correlator)\n",
-                    fd_on ? "ARMED" : "off", fd_on);
-        }
-        if (fd_on) {
-            int zone = (addr >= 0x0cce && addr <= 0x0df5) ? 0
-                     : (addr >= 0x4c00 && addr <= 0x4d27) ? 1 : -1;
-            if (zone >= 0) {
-                static unsigned long long n_rd[2];
-                static uint16_t pcs[2][8];
-                static unsigned  pcn[2][8];
-                static int       npc[2];
-                n_rd[zone]++;
-                int k;
-                for (k = 0; k < npc[zone]; k++)
-                    if (pcs[zone][k] == s->pc) { pcn[zone][k]++; break; }
-                if (k == npc[zone] && npc[zone] < 8) {
-                    pcs[zone][k] = s->pc; pcn[zone][k] = 1; npc[zone]++;
-                }
-                unsigned long long tot = n_rd[0] + n_rd[1];
-                static unsigned n_print;
-                if ((tot == 1 || (tot % 20000) == 0) && n_print < 20) {
-                    n_print++;
-                    for (int z = 0; z < 2; z++) {
-                        for (int j = 0; j < npc[z]; j++)
-                            ;
-                    }
-                }
-            }
-        }
-    }
-
-    /* FB-STREAM (gates CALYPSO_FB_STREAM, CALYPSO_FB_STREAM_CELL / _CELLQ):
-     * injects a fresh FCCH sample on every read of the demod sample cell, which
-     * gives 0x2a00 a real window independent of cadence; models the on-chip DMA.
-     * The I/Q cells are configurable because WATCH-9F00-RD measured the demod
-     * reading 0x9260/0x9261, not the 0x9213/0x9215 default. */
-    static uint16_t _fscI = 0, _fscQ = 0;
-    if (_fscI == 0) {
-        const char *c = calypso_getenv("CALYPSO_FB_STREAM_CELL");  _fscI = c ? (uint16_t)strtol(c, NULL, 0) : 0x9213;
-        const char *q = calypso_getenv("CALYPSO_FB_STREAM_CELLQ"); _fscQ = q ? (uint16_t)strtol(q, NULL, 0) : 0x9215;
-    }
-    if (s->pc >= 0x9f00 && s->pc <= 0x9fb8 && (addr == _fscI || addr == _fscQ)) {
-        static int _fs = -1;
-        /* @BEQUILLE - FB_STREAM (read side)  (CALYPSO_FB_STREAM, default OFF)
-         *   masque  : the missing on-chip DMA. Injects a fresh sample on every
-         *             read of the cell instead of a peripheral filling the
-         *             buffer.
-         *   retirer : once the buffer is fed by the real path (BSP -> DARAM).
-         *   Note: inert with CORR_ENTRY=0x94f5 - cells 0x9260/61 are never read
-         *   there (measured 2026-07-28 by WATCH-9F00-RD). */
-        if (_fs < 0) _fs = calypso_gate("CALYPSO_FB_STREAM", 0);
-        if (_fs) {
-            static uint16_t _si, _sq; static int _hv = 0; uint16_t _rv;
-            if (addr == _fscI) { _hv = calypso_bsp_fb_stream_next(&_si, &_sq) ? 1 : 0; _rv = _hv ? _si : s->data[addr]; }
-            else { _rv = _hv ? _sq : s->data[addr]; }
-            static unsigned _sl = 0;
-            if (_sl++ < 24)
-                ;
-            return _rv;
-        }
-    }
-    if (s->pc >= 0x9f00 && s->pc <= 0x9fb8) {
-        static int _r9 = -1;
-        if (_r9 < 0) _r9 = calypso_gate("CALYPSO_WATCH_9F00_RD", 0);
-        if (_r9) {
-            /* WATCH-9F00-RD (gate CALYPSO_WATCH_9F00_RD): the demod stage at
-             * 0x9f00..0x9fb8 writes its result into the 0x2a00 workzone, so its
-             * input is whatever it reads. Logs every read on that path, with no
-             * exclusion, to locate the real source I/Q buffer. */
-            static unsigned _n9 = 0;
-            if (_n9++ < 200)
-                ;
-        }
-    }
-    /* Correlator read tracer (env-gated CALYPSO_CORRELATOR_TRACE=1): records
-     * addr only while PC is in [CORR_PC_LO..CORR_PC_HI), the FB-det range.
-     * Cost when OFF: one compare plus one branch. */
-    if (g_corr_trace_enabled > 0 && s->pc >= CORR_PC_LO && s->pc < CORR_PC_HI) {
-        corr_read_record(addr);
-    }
-    /* IQ-READ tracer: who reads the BSP DMA buffer [0x2a00..0x2b27]? Confirms
-     * that the FB correlator consumes the real I/Q the BSP wrote, and at which
-     * PC (the actual correlator site). Cap 60, ~zero cost outside the zone. */
-    if (addr >= 0x2a00 && addr < 0x2b28 && s->data[addr] != 0) {
-        static unsigned iqr = 0, iqseen = 0;
-        iqseen++;
-        /* Boot (first 60) plus 1-in-8000 past insn>50M, so the sample covers
-         * what the correlator reads at FB-det time (insn ~71M) and not just the
-         * stale boot buffer. */
-        if (iqr < 60 || (s->insn_count > 50000000u && (iqseen % 8000) == 0)) {
-            uint16_t val = s->data[addr];
-            /* A/B (complex correlation accumulators, 40-bit sign-extended)
-             * plus the values under the other pointers during the I/Q read. */
-            int64_t a = (s->a & 0x8000000000LL) ? (int64_t)(s->a | ~0xFFFFFFFFFFLL) : (int64_t)s->a;
-            int64_t b = (s->b & 0x8000000000LL) ? (int64_t)(s->b | ~0xFFFFFFFFFFLL) : (int64_t)s->b;
-            iqr++;
-        }
-        /* SPAN write-vs-read: at detection time, dump once the contiguous span
-         * data[0x2a00..0x2a1f] (what the correlator can read) and bsp_buf[0..31]
-         * (what the BSP wrote).
-         *   both waveform    -> buffer fine, bug is AR3/correlator (reads [0] only)
-         *   span [0] then DC -> PORTR delivery copies only [0] (stride/len)
-         *   bsp_buf DC       -> the BSP cs16 conversion truncates. */
-        static int span_done = 0;
-        if (!span_done && s->insn_count > 60000000u) {
-            span_done = 1;
-            for (int _i = 0; _i < 32; _i++) ;
-            for (int _i = 0; _i < 32 && _i < s->bsp_len; _i++) ;
-        }
-    }
-    /* MTTCG: guards DARAM access, since the DSP and ARM-OVLY can race.
-     * Without MTTCG the mutex is uncontended and costs almost nothing. */
-    qemu_mutex_lock(&calypso_pcb_daram_lock);
-    uint16_t v = data_read_locked(s, addr);
-    qemu_mutex_unlock(&calypso_pcb_daram_lock);
-    dio_note(s, "R", addr, v);
-    return v;
 }
 
 static void flow_log(const char *rw, uint16_t addr, uint16_t val, uint16_t pc, unsigned insn);
@@ -197,9 +52,8 @@ static void rmap_dump(void)
 static void rmap_note(uint16_t addr, uint16_t pc)
 {
     if (g_rmap_on < 0) {
-        const char *e = calypso_getenv("CALYPSO_RMAP");
-        g_rmap_on = (e && atoi(e) > 0) ? 1 : 0;
-        const char *lo = calypso_getenv("CALYPSO_RMAP_PCLO"), *hi = calypso_getenv("CALYPSO_RMAP_PCHI");
+        g_rmap_on = /*FIGE*/0;
+        const char *lo = /*FIGE*/NULL, *hi = /*FIGE*/NULL;
         g_rmap_pclo = lo ? (uint16_t)strtoul(lo, NULL, 0) : 0x9f00;
         g_rmap_pchi = hi ? (uint16_t)strtoul(hi, NULL, 0) : 0x9fff;
     }
@@ -313,7 +167,7 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
      *   0x28040/0x282d0) wiped it between the BSP write and the DSP sweep. */
     if (addr == 0x3fad && s->pc == 0x8753 && calypso_rxfb_fired) {  /* gated on RX-FBFLAGS having actually set 3fad bit15 */
         static int p3_en = -1; static unsigned p3_n = 0;
-        if (p3_en < 0) p3_en = calypso_gate("CALYPSO_PROBE_3FAD_GATE", 0);
+        if (p3_en < 0) p3_en = /*FIGE*/(0);
         if (p3_en && p3_n < 200) {
             p3_n++;
         }
@@ -328,7 +182,7 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
          *             without this gate.
          *   NB      : conditioned on calypso_rxfb_fired, set by CALYPSO_RX_FBFLAGS.
          */
-        { static int _fk = -1; if (_fk < 0) _fk = calypso_gate("CALYPSO_FORCE_3FAD_KERNEL", 0);
+        { static int _fk = -1; if (_fk < 0) _fk = /*FIGE*/(0);
           if (_fk && calypso_rxfb_fired) s->data[0x3fad] |= 0x8000; }
     }
 
@@ -347,7 +201,7 @@ unsigned g_stkw_idx  = 0;
 int      g_orphan_on = -1;
 static void stkw_rec(C54xState *s, uint16_t addr, uint16_t val)
 {
-    if (g_orphan_on < 0) g_orphan_on = calypso_gate("CALYPSO_ORPHAN", 0);  /* own env, outside CALYPSO_DEBUG: the master gate stays 0 */
+    if (g_orphan_on < 0) g_orphan_on = /*FIGE*/(0);  /* own env, outside CALYPSO_DEBUG: the master gate stays 0 */
     if (!g_orphan_on) return;
     if (addr < 0x1000 || addr > 0x6000) return;   /* stack area (SP drifts 0x1100 -> 0x56xx) */
     StkwEv *e = &g_stkw_ring[g_stkw_idx % STKW_RING_N];
@@ -356,13 +210,6 @@ static void stkw_rec(C54xState *s, uint16_t addr, uint16_t val)
     /* Track-value: names the CALL/push that lays down the orphan value (default
      * 0x3125, override with CALYPSO_TRACK_STKVAL=0xNNNN), to be correlated with
      * RCD at 0x765c and POPM at 0xf48b in insn order. */
-    {
-        static int tval = -2;
-        if (tval == -2) {
-            const char *te = calypso_getenv("CALYPSO_TRACK_STKVAL");
-            tval = (te && *te) ? (int)strtol(te, NULL, 0) : 0x3125;
-        }
-    }
 }
 
 /* SCRATCH-WR (CALYPSO_SCRATCH_WR, default OFF, read-only) - is the FIRS
@@ -376,11 +223,7 @@ static void stkw_rec(C54xState *s, uint16_t addr, uint16_t val)
  * summary so that "nothing written" cannot be read as "probe silent". */
 static int scratchwr_on(void)
 {
-    static int g = -1;
-    if (g < 0) {
-        g = calypso_gate("CALYPSO_SCRATCH_WR", 0);
-    }
-    return g;
+    return /*FIGE*/0;
 }
 
 void scratchwr_note(C54xState *s, uint16_t a, uint16_t v, const char *espace)
@@ -423,9 +266,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
      * (interrupt entry), c54x_exec.c (RETE). CALYPSO_C54X_PIEGE_PILE=0 disables. */
     {
         extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on;
-        static int on = -1;
-        if (on < 0) on = calypso_gate("CALYPSO_C54X_PIEGE_PILE", 1);
-        if (on && g_piege_pile_on && (uint16_t)(addr - g_piege_pile_sp) < 4u && s->insn_count > 3000000) {
+        if (/*FIGE*/(g_piege_pile_on != 0) && (uint16_t)(addr - g_piege_pile_sp) < 4u && s->insn_count > 3000000) {
             static unsigned n;
             if (n++ < 12) {
                 if (n <= 2) { extern void c54x_anneau_vider_stdout(const char *etiquette, unsigned n_max);
@@ -475,15 +316,13 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     {                     /* see calypso_c54x.h */
         /* the one functional substitution of the slow path: a_pm from the
          * measured downlink magnitude (CALYPSO_PM_RSSI, default 1) */
-        static int rssi_on = -1;
-        if (rssi_on < 0) rssi_on = calypso_gate("CALYPSO_PM_RSSI", 1);
         /* [2026-12-03] ONLY ONCE THE L1 OF THE ROM RUNS (an IDLE executed since the reset). The
          * power model stands in for the measurement that L1 stores in a_pm / D_PM. A boot loader
          * is not that L1: the osmocom-bb DSP dumper (bl_stage3.S, never idle) uses the whole API
          * RAM as its transfer buffer, through gadgets of the ROM, and six words of every block
          * came out as the model (0x0980) instead of the memory read. */
         const bool rom_ecrit = s->idle_vu;
-        if (rom_ecrit && rssi_on && ((addr >= 0x0834 && addr <= 0x0836) || (addr >= 0x0848 && addr <= 0x084A)))
+        if (/*FIGE*/(rom_ecrit != 0) && ((addr >= 0x0834 && addr <= 0x0836) || (addr >= 0x0848 && addr <= 0x084A)))
             val = calypso_bsp_rssi_apm_suivante(NULL);   /* next window, in order (calypso_bsp.c) */
         if (rom_ecrit && (addr == 0x0831 || addr == 0x0845)) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
         /* mailbox monitor also on the fast path (see data_read) */
@@ -492,28 +331,18 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         return;
     }
     scratchwr_note(s, addr, val, "data");
-    {   /* HANDLER-WATCH - CALYPSO_DISPATCH_PROBE=1, read-only.
-         *
-         * data[0x43d8] is the CURRENT handler slot; the dispatcher does
-         *     0xb01c  ld   *(0x43d8), A
-         *     0xb01e  cala A
-         * and [2026-08-03] it always calls 0xab38, the shared RET of empty slots.
-         * The whole RX chain therefore reduces to who writes this cell, and why
-         * never 0xa5cd.
-         *
-         * Watching the WRITE rather than a PC is deliberate: a PC watch is easy
-         * to aim at the operand instead of the instruction, and watching the cell
-         * also catches writers that have not been identified yet. */
-        static int _hw = -1;
-        if (_hw < 0) _hw = calypso_gate("CALYPSO_DISPATCH_PROBE", 0);
-        if (_hw && addr == 0x43d8) {
-            static unsigned long long _n = 0;
-            uint16_t old = s->data[addr];
-            if (old != val || _n < 8) {
-                _n++;
-            }
-        }
-    }
+    /* HANDLER-WATCH - CALYPSO_DISPATCH_PROBE=1, read-only.
+     *
+     * data[0x43d8] is the CURRENT handler slot; the dispatcher does
+     *     0xb01c  ld   *(0x43d8), A
+     *     0xb01e  cala A
+     * and [2026-08-03] it always calls 0xab38, the shared RET of empty slots.
+     * The whole RX chain therefore reduces to who writes this cell, and why
+     * never 0xa5cd.
+     *
+     * Watching the WRITE rather than a PC is deliberate: a PC watch is easy
+     * to aim at the operand instead of the instruction, and watching the cell
+     * also catches writers that have not been identified yet. */
     /* Mailbox monitor (calypso_mailbox.h). Must stay FIRST: s->data[addr] still
      * holds the old value here. Costs one inline int test when off, and
      * data_write is a hot path. */
@@ -524,53 +353,24 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
      * ungated and logs the first 500 writes; it is the reference, WATCH-ACD only
      * a targeted duplicate. */
     if (addr >= 0x09D0 && addr <= 0x09DE) {
-        static int _wac = -1;
-        if (_wac < 0) _wac = calypso_gate("CALYPSO_WATCH_ACD", 0);
-        if (_wac) { static unsigned _nac = 0;
-            if (_nac++ < 60)
-                ; }
     }
     /* WATCH-2A00 (gate CALYPSO_WATCH_2A00): traces every OPCODE write to the IQ
      * buffer 0x2a00..0x2a07. feed_iq writes s->data[] directly, bypassing
      * data_write, so anything seen here is a DSP opcode writer; s=%p lets the
      * pointer be compared with feed_iq's. */
     if (addr >= 0x2a00 && addr <= 0x2a07) {
-        static int _w2a = -1;
-        if (_w2a < 0) _w2a = calypso_gate("CALYPSO_WATCH_2A00", 0);
-        if (_w2a) {
-            static unsigned _n2a = 0;
-            if (_n2a++ < 80)
-                ;
-        }
     }
     /* WATCH-9200 (gate CALYPSO_WATCH_9200): the demod (0x9fab-0x9fb5) reads
      * 0x9210-0x9218 / 0x9260-0x9261 as its IQ source, but they stay constant
      * (0xff06/0x04a3), leaving workzone 0x2a00 flat. Traces every opcode write
      * to the region to find whether anything feeds it per frame, and from where. */
     if ((addr >= 0x9210 && addr <= 0x9220) || (addr >= 0x9260 && addr <= 0x9262)) {
-        static int _w92 = -1;
-        if (_w92 < 0) _w92 = calypso_gate("CALYPSO_WATCH_9200", 0);
-        if (_w92) {
-            static unsigned _n92 = 0;
-            if (_n92++ < 80)
-                ;
-        }
     }
     /* WATCH-RESULT (gate CALYPSO_WATCH_RESULT): traces OPCODE writes to the
      * native FB result cells, confirmed against the osmocom NDB layout -
      * d_fb_det 0x08F8, a_sync_demod TOA/PM/ANGLE/SNR 0x08FA..0x08FD. Shows what
      * the native correlator produces even while d_fb_det stays 0. */
     if (addr >= 0x08F8 && addr <= 0x08FD) {
-        static int _wr = -1;
-        if (_wr < 0) _wr = calypso_gate("CALYPSO_WATCH_RESULT", 0);
-        if (_wr) {
-            static unsigned _nr = 0;
-            const char *_nm = (addr==0x08F8)?"d_fb_det":(addr==0x08F9)?"d_fb_mode":
-                              (addr==0x08FA)?"TOA":(addr==0x08FB)?"PM":
-                              (addr==0x08FC)?"ANGLE":"SNR";
-            if (_nr++ < 120)
-                ;
-        }
     }
     /* WATCH-0810 (gate CALYPSO_WATCH_0810): traces every DSP-side write to
      * data[0x0810] (d_ctrl_system, B_TASK_ABORT is bit15) with the writing PC.
@@ -579,13 +379,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
      * bypassing data_write, so its absence here identifies it as the re-setter.
      * Cap 200. */
     if (addr == 0x0810) {
-        static int w810 = -1;
-        if (w810 < 0) w810 = calypso_gate("CALYPSO_WATCH_0810", 0);
-        if (w810) {
-            static unsigned n810 = 0;
-            if (n810++ < 200)
-                ;
-        }
     }
     /* WRITE-WATCH (read-only, cap 80): who writes 0x434f (FIFO write pointer),
      * 0x434e (FIFO read pointer) and 0x3f6d (go-live soft vector), and from which
@@ -638,9 +431,8 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
      *   ARM reads 0x0000 -> ARM<->DSP desync. */
     {
         static int sent = -1;
-        if (sent < 0) { const char *e = calypso_getenv("CALYPSO_FBDET_SENTINEL"); sent = e ? atoi(e) : 0;
-            if (sent==1) ;
-            else ; }
+        if (sent < 0) {sent = /*FIGE*/0;
+            ; }
         {
             /* Force a_pm (rxlev) on the array the ARM actually reads:
              * calypso_trx.c reads s->dsp->data[off/2+0x800], not api_ram. The
@@ -657,18 +449,13 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
                  * MAV_REF -> RF_REF anchor is frontend calibration, like the
                  * trf6151 gain, not a decreed value: two different signals give
                  * two different a_pm. */
-                static int rssi_on = -1;
-                if (rssi_on < 0) {
-                    rssi_on = calypso_gate("CALYPSO_PM_RSSI", 1);
-                }
                 /* db_r layout: d_task_ra(7), a_serv_demod[4](8..11),
                  * a_pm[3](12..14), a_sch[5](15..19). a_pm read page 0 = word 12
                  * = data[0x28+12+0x800] = data[0x834..0x836]; page 1 =
                  * data[0x3C+12+0x800] = data[0x848..0x84A]. 0x830/0x844 are
                  * a_serv_demod, not a_pm. */
                 const bool rom_ecrit = s->idle_vu;   /* see the fast path above */
-                if (rom_ecrit && rssi_on && ((addr >= 0x0834 && addr <= 0x0836) ||
-                            (addr >= 0x0848 && addr <= 0x084A))) {
+                if (/*FIGE*/(rom_ecrit != 0) && ((addr >= 0x0834 && addr <= 0x0836) || (addr >= 0x0848 && addr <= 0x084A))) {
                     val = calypso_bsp_rssi_apm_suivante(NULL);   /* next window, in order (calypso_bsp.c) */
                 }
                 if (rom_ecrit && (addr == 0x0831 || addr == 0x0845)) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
@@ -706,7 +493,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         }
     }
     /* FBWATCH (env CALYPSO_FBWATCH, resolved once, outside the master gate) */
-    if (g_fbwatch_on < 0) g_fbwatch_on = calypso_gate("CALYPSO_FBWATCH", 0);
+    if (g_fbwatch_on < 0) g_fbwatch_on = /*FIGE*/(0);
     if (g_fbwatch_on) {
         /* (1) who writes the FB dispatch flag (data[0x60..0x70] / 0x3dc0..2)? */
         if ((addr >= 0x0060 && addr <= 0x0070) || (addr >= 0x3dc0 && addr <= 0x3dc2)) {
@@ -785,11 +572,7 @@ int   g_flow_armed = 0;
 static void flow_log(const char *rw, uint16_t addr, uint16_t val, uint16_t pc, unsigned insn)
 {
     if (g_flow_budget == -2) {
-        const char *e = calypso_getenv("CALYPSO_FLOWTRACE");
-        g_flow_budget = (e && *e) ? atol(e) : -1;
-        if (g_flow_budget > 0) {
-            g_flow_f = fopen("/tmp/calypso_flow.txt", "w");
-        }
+        g_flow_budget = /*FIGE*/(-1);
     }
     if (g_flow_budget <= 0 || !g_flow_f || !g_flow_armed) return;
     if (addr < 0x2800 || addr >= 0x3000) return;
@@ -828,12 +611,11 @@ static void wmap_heartbeat(void)
 static void wmap_note(uint16_t addr, uint16_t val, uint16_t pc)
 {
     if (g_wmap_on < 0) {
-        const char *e = calypso_getenv("CALYPSO_WMAP");
-        g_wmap_on = (e && atoi(e) > 0) ? 1 : 0;
-        const char *lo = calypso_getenv("CALYPSO_WMAP_LO"), *hi = calypso_getenv("CALYPSO_WMAP_HI");
+        g_wmap_on = /*FIGE*/0;
+        const char *lo = /*FIGE*/NULL, *hi = /*FIGE*/NULL;
         g_wmap_lo = lo ? (uint16_t)strtoul(lo, NULL, 0) : 0x2c00;
         g_wmap_hi = hi ? (uint16_t)strtoul(hi, NULL, 0) : 0x2c1f;
-        const char *lo2 = calypso_getenv("CALYPSO_WMAP_LO2"), *hi2 = calypso_getenv("CALYPSO_WMAP_HI2");
+        const char *lo2 = /*FIGE*/NULL, *hi2 = /*FIGE*/NULL;
         g_wmap_lo2 = lo2 ? (uint16_t)strtoul(lo2, NULL, 0) : 0xffff;
         g_wmap_hi2 = hi2 ? (uint16_t)strtoul(hi2, NULL, 0) : 0x0000;
     }
@@ -874,11 +656,9 @@ uint16_t g_dio_pclo, g_dio_pchi;
 
 static void dio_init(void)
 {
-    const char *e = calypso_getenv("CALYPSO_DEMODIO");
-    g_dio_on = (e && atoi(e) > 0) ? 1 : 0;
-    const char *a = calypso_getenv("CALYPSO_DEMODIO_AFTER");
-    g_dio_after = a && *a ? strtoull(a, NULL, 0) : 40000000ULL;
-    const char *lo = calypso_getenv("CALYPSO_DEMODIO_PCLO"), *hi = calypso_getenv("CALYPSO_DEMODIO_PCHI");
+    g_dio_on = /*FIGE*/0;
+    g_dio_after = /*FIGE*/40000000ULL;
+    const char *lo = /*FIGE*/NULL, *hi = /*FIGE*/NULL;
     g_dio_pclo = lo ? (uint16_t)strtoul(lo, NULL, 0) : 0x9f95;
     g_dio_pchi = hi ? (uint16_t)strtoul(hi, NULL, 0) : 0x9fe2;
 }
@@ -985,28 +765,17 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
     /* Pure probes CRC-CELL .. DISPTAB-WR (including dio_note, wmap_note,
      * flow_log): behind the switch. */
        /* C54X_SONDES : CRC-CELL .. DISPTAB-WR */
-    {
-        /* @BEQUILLE - DEMOD_NOCLOBBER  (CALYPSO_DEMOD_NOCLOBBER, default OFF)
-         *   masque  : the emulated demod stage (PC 0x9fb8 = I, 0x9fe2 = Q) fills
-         *             the correlator input buffer [0x2a00,0x2b28) with constant
-         *             pairs (0000,52ed) and overwrites the real FCCH laid down
-         *             by feed_iq; the real branch is a demod that consumes the
-         *             RX I/Q instead of producing constants. Here the write is
-         *             DROPPED (return) instead of the producer being fixed.
-         *   retirer : as soon as the demod stage 0x9f95-0x9fe2 reads a real I/Q
-         *             source, or FB_IQ_OWNS=1 makes feed_iq the sole owner of
-         *             0x2a00.
-         */
-        static int _nc = -1;
-        if (_nc < 0) { const char *e = calypso_getenv("CALYPSO_DEMOD_NOCLOBBER"); _nc = (e && atoi(e) > 0) ? 1 : 0; }
-        if (_nc && addr >= 0x2a00 && addr < 0x2b28 &&
-            (s->pc == 0x9fb8 || s->pc == 0x9fe2)) {
-            static unsigned _ncn = 0;
-            if (_ncn++ < 8)
-                ;
-            return;
-        }
-    }
+    /* @BEQUILLE - DEMOD_NOCLOBBER  (CALYPSO_DEMOD_NOCLOBBER, default OFF)
+     *   masque  : the emulated demod stage (PC 0x9fb8 = I, 0x9fe2 = Q) fills
+     *             the correlator input buffer [0x2a00,0x2b28) with constant
+     *             pairs (0000,52ed) and overwrites the real FCCH laid down
+     *             by feed_iq; the real branch is a demod that consumes the
+     *             RX I/Q instead of producing constants. Here the write is
+     *             DROPPED (return) instead of the producer being fixed.
+     *   retirer : as soon as the demod stage 0x9f95-0x9fe2 reads a real I/Q
+     *             source, or FB_IQ_OWNS=1 makes feed_iq the sole owner of
+     *             0x2a00.
+     */
     /* [2026-09-23] Sondes pures B4 .. WATCH-VEC : derriere l'interrupteur. */
        /* C54X_SONDES : B4 .. WATCH-VEC */
 
@@ -1131,14 +900,12 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                 if (imr_log++ < 50 || to_zero) {
                 }
             }
-            {
-                /* The IMR bit9 toggle (0xddf9 ANDM / 0xde84 ORM) is driven by
-                 * the TPU - dynamic masking per burst window - and must not be
-                 * pinned statically: IMR stays whatever the firmware and TPU
-                 * write. The only re-arm kept is the dynamic bit5/BRINT0 fix
-                 * (KEEP-IMR in calypso_c54x.c), which restores bit5 only when it
-                 * drops. */
-            }
+            /* The IMR bit9 toggle (0xddf9 ANDM / 0xde84 ORM) is driven by
+             * the TPU - dynamic masking per burst window - and must not be
+             * pinned statically: IMR stays whatever the firmware and TPU
+             * write. The only re-arm kept is the dynamic bit5/BRINT0 fix
+             * (KEEP-IMR in calypso_c54x.c), which restores bit5 only when it
+             * drops. */
             /* [imr0] (stdout, 40 lines; the [c54x] traces of stderr are filtered by verbosite.c):
              * an IMR=0000 followed by IDLE leaves the DSP asleep forever. Logged: who zeroes the
              * IMR, from where, with which return stack. */
@@ -1158,9 +925,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
              * comes from the codec PDROM (0xe000..0xefff, XPC 0). CALYPSO_C54X_GARDE_IMR=0 lets
              * it through. */
             {
-                static int garde = -1;
-                if (garde < 0) garde = calypso_gate("CALYPSO_C54X_GARDE_IMR", 1);
-                if (garde && s->xpc == 0 && s->pc >= 0xe000 && s->pc <= 0xefff && s->insn_count > 1000000) {
+                if (/*FIGE*/s->xpc == 0 && s->pc >= 0xe000 && s->pc <= 0xefff && s->insn_count > 1000000) {
                     static unsigned ng;
                     if (ng++ < 40)
                         ;
@@ -1229,9 +994,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
              * the write is ignored when it comes from the PDROM (0xe000..0xffff, XPC 0).
              * CALYPSO_C54X_GARDE_SP=0 disables. */
             {
-                static int garde_sp = -1;
-                if (garde_sp < 0) garde_sp = calypso_gate("CALYPSO_C54X_GARDE_SP", 1);
-                if (garde_sp && val < 0x0060 && s->xpc == 0 && s->pc >= 0xe000 && s->insn_count > 1000000) {
+                if (/*FIGE*/val < 0x0060 && s->xpc == 0 && s->pc >= 0xe000 && s->insn_count > 1000000) {
                     static unsigned ngs;
                     if (ngs++ < 40)
                         ;
@@ -1390,8 +1153,8 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         {
             static int watch = -1, strict = -1;
             if (watch < 0) {
-                watch  = calypso_gate("CALYPSO_API_HOM_WATCH", 1);
-                strict = calypso_gate("CALYPSO_API_HOM_STRICT", 0);
+                watch  = /*FIGE*/1;
+                strict = /*FIGE*/0;
             }
             if ((watch || strict) && calypso_xio_api_hom()) {
                 static unsigned long long n_hom = 0;
@@ -1405,7 +1168,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             s->api_ram[woff] = val;
         {   /* FBDET-API, DSP side: api_ram writes to d_fb_det / a_sync_demod. */
             static int _fa = -1; static unsigned _fan = 0;
-            if (_fa < 0) _fa = calypso_gate("CALYPSO_FBDET_API", 0);
+            if (_fa < 0) _fa = /*FIGE*/(0);
             if (_fa && woff >= 0xF8 && woff <= 0xFD && _fan < 40) {
                 _fan++;
             }
@@ -1726,10 +1489,8 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
     if (addr == 0x43d8) {
         static int _dg = -1, _dgv = -1; static unsigned _dgn = 0;
         if (_dg < 0) {
-            const char *m = calypso_getenv("CALYPSO_DISPATCH_INSTALL_AT");
-            _dg = (m && strcmp(m, "init") == 0) ? 1 : 0;
-            const char *v = calypso_getenv("CALYPSO_DISPATCH_INSTALL");
-            _dgv = (v && *v) ? (int)strtoul(v, NULL, 0) : -1;
+            _dg = /*FIGE*/0;
+            _dgv = /*FIGE*/(-1);
         }
         if (_dg && _dgv >= 0 && val == 0xab38) {
             if (_dgn++ < 20)
@@ -1769,7 +1530,7 @@ int g_c54x_xpc_haut = -1;
 int c54x_xpc_haut_init(void)
 {
     if (g_c54x_xpc_haut < 0) {
-        g_c54x_xpc_haut = calypso_gate("CALYPSO_XPC_HAUT", 1);
+        g_c54x_xpc_haut = /*FIGE*/1;
     }
     return g_c54x_xpc_haut;
 }
@@ -1798,8 +1559,8 @@ uint16_t c54x_ovly_bas(void)
 {
     static int g = -1;
     if (g < 0) {
-        g = calypso_gate("CALYPSO_OVLY_SCRATCH", 1);
-        g_c54x_ovly_bas = g ? 0x0060 : 0x0080;
+        g = /*FIGE*/1;
+        g_c54x_ovly_bas = /*FIGE*/0x0060;
     }
     return g ? 0x0060 : 0x0080;
 }
@@ -1855,16 +1616,11 @@ uint16_t c54x_circ_ref(uint16_t ar, int step, uint16_t bk)
 {
     if (bk == 0) return (uint16_t)(ar + step);
 
-    static int _vieux = -1;
-    if (_vieux < 0) _vieux = calypso_gate("CALYPSO_CIRC_BASE_MOD", 0);
 
     uint16_t base, masque;
     int idx;
 
-    if (_vieux) {
-        base = (uint16_t)(ar - (ar % bk));
-        idx  = (int)(ar % bk) + step;
-    } else {
+    {
         unsigned n = 0;
         while ((1u << n) < (unsigned)bk) n++;   /* N such that 2^N >= BK */
         masque = (uint16_t)((1u << n) - 1u);

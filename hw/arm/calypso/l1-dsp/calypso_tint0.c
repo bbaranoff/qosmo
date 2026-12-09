@@ -52,17 +52,8 @@ static void tint0_tick_cb(void *opaque)
     /* Re-arm the timer, gated by CALYPSO_PCB_TICK_THREADS. When threading is
      * active the PCB spawns a self-pacing tint0 thread, so the QEMUTimer must
      * NOT be re-armed or every frame ticks twice. */
-    {
-        static int pcb_threaded = -1;
-        if (pcb_threaded < 0) {
-            const char *e = calypso_getenv("CALYPSO_PCB_TICK_THREADS");
-            pcb_threaded = (e && e[0] == '1') ? 1 : 0;
-        }
-        if (!pcb_threaded && tint0.running) {
-            timer_mod_ns(tint0.timer,
-                         qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TINT0_PERIOD_NS);
-        }
-    }
+    timer_mod_ns(tint0.timer,
+                 qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TINT0_PERIOD_NS);
 
     /* Kick ARM CPU to process pending IRQs */
 qemu_notify_event();

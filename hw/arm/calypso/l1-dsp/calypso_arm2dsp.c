@@ -116,8 +116,7 @@ static void a2d_resolve(void)
     if (a2d_on >= 0) {
         return;
     }
-    const char *e = calypso_getenv("CALYPSO_ARM2DSP");
-    a2d_on   = (e && atoi(e) > 0) ? 1 : 0;
+    a2d_on   = /*FIGE*/0;
     a2d_word = a2d_env_u16("CALYPSO_ARM2DSP_TASKWORD", 0x0fff);
     a2d_bit  = a2d_env_u16("CALYPSO_ARM2DSP_TASKBIT", 0x0002);
 
@@ -133,15 +132,13 @@ static void a2d_resolve(void)
      *   retirer : when the emulated ARM firmware writes 0x098a/0x098c into the API
      *             RAM itself (handshake ported to the ARM side).
      */
-    const char *eb = calypso_getenv("CALYPSO_ARM2DSP_BGEN");
-    a2d_bgen        = (eb && atoi(eb) > 0) ? 1 : 0;
+    a2d_bgen        = /*FIGE*/0;
     a2d_bgen_a      = a2d_env_u16("CALYPSO_ARM2DSP_BGEN_A",      0x098a);
     a2d_bgen_c      = a2d_env_u16("CALYPSO_ARM2DSP_BGEN_C",      0x098c);
     a2d_bgen_val    = a2d_env_u16("CALYPSO_ARM2DSP_BGEN_VAL",    0x0001);
     a2d_bgen_val_c  = a2d_env_u16("CALYPSO_ARM2DSP_BGEN_VAL_C",  a2d_bgen_val);
     a2d_bgen_pollpc = a2d_env_u16("CALYPSO_ARM2DSP_BGEN_POLLPC", 0xdddb);
-    const char *eo  = calypso_getenv("CALYPSO_ARM2DSP_BGEN_ONESHOT");
-    a2d_bgen_oneshot = (eo && *eo) ? (atoi(eo) > 0 ? 1 : 0) : 1;
+    a2d_bgen_oneshot = /*FIGE*/1;
 
     /* CTRLSYS wire (RANK1): model the ARM's l1s_reset() write of d_ctrl_system
      * bit15 so the DSP go-live gate 0xa53c (BITF data[0x0810],#0x8000) falls
@@ -161,8 +158,7 @@ static void a2d_resolve(void)
      *             B_TASK_ABORT and breaks the FB return - hence =0 in the native
      *             profiles.
      */
-    const char *ec  = calypso_getenv("CALYPSO_ARM2DSP_CTRLSYS");
-    a2d_ctrlsys        = (ec && atoi(ec) > 0) ? 1 : 0;
+    a2d_ctrlsys        = /*FIGE*/0;
     a2d_ctrlsys_cell   = a2d_env_u16("CALYPSO_ARM2DSP_CTRLSYS_CELL",   0x0810);
     a2d_ctrlsys_bit    = a2d_env_u16("CALYPSO_ARM2DSP_CTRLSYS_VAL",    0x8000);
     a2d_ctrlsys_pollpc = a2d_env_u16("CALYPSO_ARM2DSP_CTRLSYS_POLLPC", 0xa537);
@@ -263,7 +259,7 @@ void calypso_arm2dsp_on_dsp_step(C54xState *s, uint16_t exec_pc)
      *   retirer : as soon as on_arm_write() is called (a2d_pending becomes the
      *             trigger again).
      */
-    if (a2d_cont < 0) a2d_cont = calypso_gate("CALYPSO_ARM2DSP_CONT", 0);
+    if (a2d_cont < 0) a2d_cont = /*FIGE*/(0);
     /* CONT mode: re-post on every step while the ARM's B_GSM_TASK is asserted in
      * DSP memory (d_dsp_page word 0x08D4 bit1), so the task-ready bit is set when
      * the dispatcher checks it (b424) despite b419 clearing it. Non-CONT: one post

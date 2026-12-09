@@ -68,12 +68,7 @@ bool calypso_a5_dernier(uint32_t *fn)
 
 bool calypso_a5_on(void)
 {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("CALYPSO_A5");
-        on = !(e && *e == '0');
-    }
-    return on;
+    return /*FIGE*/1;
 }
 
 /* 114 bits 0/1 -> 8 words, bit 15 of the first word = first bit. */
@@ -104,8 +99,6 @@ static void a5_calculer(C54xState *s, unsigned algo)
      * stream would serve the following burst. CALYPSO_A5_RECALE=0 keeps the
      * raw COUNT. */
     {
-        static int recale = -1;
-        if (recale < 0) { const char *e = getenv("CALYPSO_A5_RECALE"); recale = !(e && *e == '0'); }
         extern unsigned calypso_daram_last_fn;
         /* ON THE SACCH ONLY. At offset 0 the traffic and FACCH frames carry
          * the right COUNT (speech bit-exact, FACCH identical when compared
@@ -114,7 +107,7 @@ static void a5_calculer(C54xState *s, unsigned algo)
          * speech into noise and break the FACCH. Only the SACCH/TF frame is
          * realigned (fn%26 == 12 on an even TN, 25 on an odd TN). */
         unsigned p26 = fn % 26u;
-        if (recale && fn == calypso_daram_last_fn && (p26 == 12u || p26 == 25u)) {
+        if (/*FIGE*/fn == calypso_daram_last_fn && (p26 == 12u || p26 == 25u)) {
             fn = (fn + 1u) % (2715648u);
             a5.n_recales++;
             t1 = fn / 1326u; t2 = fn % 26u; t3 = fn % 51u;
@@ -130,18 +123,14 @@ static void a5_calculer(C54xState *s, unsigned algo)
      * CALYPSO_A5_DL_BSP=0: use the firmware COUNT for the downlink too. */
     uint32_t fn_dl = fn;
     {
-        static int dl_bsp = -1;
-        if (dl_bsp < 0) { const char *e = getenv("CALYPSO_A5_DL_BSP"); dl_bsp = !(e && *e == '0'); }
         extern uint32_t calypso_trx_get_fn(void);
         extern int calypso_bsp_fn_bts_du_tick(uint32_t tick, uint32_t *fn);
         uint32_t ft;
-        if (dl_bsp && calypso_bsp_fn_bts_du_tick(calypso_trx_get_fn(), &ft)) {
+        if (/*FIGE*/(calypso_bsp_fn_bts_du_tick(calypso_trx_get_fn(), &ft) != 0)) {
             int32_t d = (int32_t)ft - (int32_t)fn;
             /* CALYPSO_A5_DL_DECAL: offset added to the BSP fn when a_a5fn differs from it (TCH
              * case; on SDCCH a_a5fn == BSP fn and nothing changes). */
-            static int dl_decal = 99;
-            if (dl_decal == 99) { const char *e = getenv("CALYPSO_A5_DL_DECAL"); dl_decal = (e && *e) ? atoi(e) : 0; }
-            if (d >= -3 && d <= 3 && d != 0) { fn_dl = (uint32_t)((int32_t)ft + dl_decal); a5.n_dl_bsp++; }
+            if (d >= -3 && d <= 3 && d != 0) { fn_dl = (uint32_t)((int32_t)ft + /*FIGE*/0); a5.n_dl_bsp++; }
             extern unsigned calypso_daram_last_fn;
             static unsigned n_sd;
             if (n_sd < 400 && ft != fn) {

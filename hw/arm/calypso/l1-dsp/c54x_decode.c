@@ -71,13 +71,7 @@ uint16_t resolve_smem(C54xState *s, uint16_t opcode, bool *indirect)
              *   remove : once AR2 stays inside [0x0800,0x2b28) over the whole FB kernel
              *            (AR2-FLOOR token counter at 0 on a full run).
              */
-            static int ar2_drop = -1;
-            if (ar2_drop < 0) {
-                const char *e = calypso_getenv("CALYPSO_AR2_FLOOR_DROP");
-                ar2_drop = (e && *e == '1') ? 1 : 0;
-            }
-            if (ar2_drop && addr < 0x0800)
-                addr = 0xFFFF;  /* scratch address: keeps the write out of MMR space */
+              /* scratch address: keeps the write out of MMR space */
         }
 
         /* Post-modify */
@@ -382,13 +376,6 @@ void c54x_ifr_clear(C54xState *s, uint16_t mask, const char *site)
     s->ifr &= (uint16_t)~mask;
     uint16_t perdus = (uint16_t)(before & ~s->ifr & s->imr);   /* unmasked bits only */
     if (!perdus) {
-        return;
-    }
-    static int en = -1;
-    if (en < 0) {
-        en = calypso_gate("CALYPSO_IFR_CLEAR_WHO", 1);
-    }
-    if (!en) {
         return;
     }
     static unsigned long long par_bit[16];

@@ -137,11 +137,7 @@ void calypso_rif_flush(void)
 
 bool calypso_rif_on(void)
 {
-    static int on = -1;
-    if (on < 0) {
-        on = calypso_gate("CALYPSO_RIF_XIO", 1);
-    }
-    return on != 0;
+    return /*FIGE*/1;
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -179,11 +175,7 @@ bool calypso_rif_on(void)
  * ═══════════════════════════════════════════════════════════════════════════ */
 static bool rif_backpressure_on(void)
 {
-    static int on = -1;
-    if (on < 0) {
-        on = calypso_gate("CALYPSO_RIF_BACKPRESSURE", 0);
-    }
-    return on != 0;
+    return /*FIGE*/0;
 }
 
 /* NUMERIC value: `calypso_gate` only returns 0/1, so it does not fit here.
@@ -192,8 +184,7 @@ static unsigned rif_bp_max_skip(void)
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = calypso_getenv("CALYPSO_RIF_BP_MAX_SKIP");
-        v = e ? atoi(e) : 200;
+        v = /*FIGE*/200;
         if (v <= 0)
             v = 200;   /* a valve at 0 would be a guaranteed stall */
     }
@@ -205,9 +196,7 @@ static unsigned rif_bp_max_skip(void)
  * the letter of §12.6 if a run needs it. */
 static bool rif_rrdy_unused(void)
 {
-    static int u = -1;
-    if (u < 0) u = calypso_gate("CALYPSO_RIF_RRDY_UNUSED", 0);
-    return u != 0;
+    return /*FIGE*/0;
 }
 
 static void rif_init(void)
@@ -398,7 +387,7 @@ void calypso_rif_rx_burst(C54xState *s, const uint16_t *w, int n)
      * the staging area. CALYPSO_RIF_REPLACE=1 restores the old
      * replace-and-backpressure behaviour for A/B. */
     static int remplace = -1;
-    if (remplace < 0) remplace = calypso_getenv("CALYPSO_RIF_REPLACE") ? 1 : 0;
+    if (remplace < 0) remplace = /*FIGE*/NULL ? 1 : 0;
     if (!remplace && !calypso_rhea_dma_rx_armed()) {
         /* [2026-09-20] No receive window open (DMA2 disabled, or its one-shot
          * window already filled): on silicon the radio is off between windows
