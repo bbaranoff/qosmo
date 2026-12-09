@@ -288,11 +288,11 @@ bool c54x_cond_true(C54xState *s, uint8_t cc)
     if (cc == 0x00) return true;                       /* UNC */
     if (cc & 0x40) {                                   /* CC1 : test accu */
         int64_t acc = (cc & 0x08) ? sext40(s->b) : sext40(s->a);
-        bool ov = (cc & 0x08) ? !!(s->st0 & (1 << 9))  /* OVB */
-                              : !!(s->st0 & (1 << 8));  /* OVA */
-        /* OVA/OVB are cleared once a conditional tests them */
-        if ((cc & 0x70) == 0x70) { s->st0 &= (cc & 0x08) ? ~(1 << 9) : ~(1 << 8); return ov; }    /* AOV/BOV  */
-        if ((cc & 0x70) == 0x60) { s->st0 &= (cc & 0x08) ? ~(1 << 9) : ~(1 << 8); return !ov; }   /* ANOV/BNOV */
+        /* ST0: OVA bit 10, OVB bit 9 (SPRU131G 4-3); bit 8 belongs to DP */
+        bool ov = (cc & 0x08) ? !!(s->st0 & ST0_OVB) : !!(s->st0 & ST0_OVA);
+        /* OVA/OVB are cleared once a conditional tests them (SPRU131G 4-12) */
+        if ((cc & 0x70) == 0x70) { s->st0 &= (cc & 0x08) ? ~ST0_OVB : ~ST0_OVA; return ov; }    /* AOV/BOV  */
+        if ((cc & 0x70) == 0x60) { s->st0 &= (cc & 0x08) ? ~ST0_OVB : ~ST0_OVA; return !ov; }   /* ANOV/BNOV */
         switch (cc & 0x07) {
         case 0x05: return acc == 0;                    /* EQ  */
         case 0x04: return acc != 0;                    /* NEQ */

@@ -132,6 +132,21 @@ void scratchwr_note(C54xState *s, uint16_t a, uint16_t v, const char *espace)
 int g_toa_grille = -1, g_toa_valeur = 0;
 unsigned g_toa_seq = 0;
 
+/* a_pm (R pages, 0834h-0836h / 0848h-084Ah): the core writes what the ROM writes. The one
+ * exception is the zero the PM task stores there (PROM0 0xb446, page zero-fill): on silicon an
+ * integrator then posts the measured power from a register of the RF side that is not
+ * modelled, so that zero becomes the power model. Any other value (the checksum task writes
+ * its version and sum here, PROM0 0xafb2 / 0xafed) and the zeros of the checksum task are
+ * stored as is. */
+static bool apm_modele(const C54xState *s, uint16_t addr, uint16_t val, bool rom_ecrit)
+{
+    if (!rom_ecrit || val != 0) return false;
+    if (!((addr >= 0x0834 && addr <= 0x0836) || (addr >= 0x0848 && addr <= 0x084A))) return false;
+    /* d_task_md of the two W pages (API 0x04 / 0x18): 33 = CHECKSUM_DSP_TASK */
+    if ((s->data[0x0804] & 0x7FFF) == 33 || (s->data[0x0818] & 0x7FFF) == 33) return false;
+    return true;
+}
+
 void data_write(C54xState *s, uint16_t addr, uint16_t val)
 {
     /* GUARD 0x3d89: write pointer of the 232-word circular buffer at 0x4d00
@@ -179,7 +194,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
          * RAM as its transfer buffer, through gadgets of the ROM, and six words of every block
          * came out as the model (0x0980) instead of the memory read. */
         const bool rom_ecrit = s->idle_vu;
-        if (/*FIGE*/(rom_ecrit != 0) && ((addr >= 0x0834 && addr <= 0x0836) || (addr >= 0x0848 && addr <= 0x084A)))
+        if (apm_modele(s, addr, val, rom_ecrit))
             val = calypso_bsp_rssi_apm_suivante(NULL);   /* next window, in order (calypso_bsp.c) */
         if (rom_ecrit && (addr == 0x0831 || addr == 0x0845)) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
         /* mailbox monitor also on the fast path (see data_read) */
@@ -275,9 +290,8 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
                  * data[0x3C+12+0x800] = data[0x848..0x84A]. 0x830/0x844 are
                  * a_serv_demod, not a_pm. */
                 const bool rom_ecrit = s->idle_vu;   /* see the fast path above */
-                if (/*FIGE*/(rom_ecrit != 0) && ((addr >= 0x0834 && addr <= 0x0836) || (addr >= 0x0848 && addr <= 0x084A))) {
+                if (apm_modele(s, addr, val, rom_ecrit))
                     val = calypso_bsp_rssi_apm_suivante(NULL);   /* next window, in order (calypso_bsp.c) */
-                }
                 if (rom_ecrit && (addr == 0x0831 || addr == 0x0845)) val = calypso_bsp_air_dpm(val);   /* D_PM, realistic air */
             }
         }

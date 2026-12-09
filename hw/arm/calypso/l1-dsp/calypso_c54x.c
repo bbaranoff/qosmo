@@ -752,6 +752,7 @@ C54xState *c54x_init(void)
 {
     C54xState *s = calloc(1, sizeof(C54xState));
     if (!s) return NULL;
+    s->cyc_tab = c54x_cycles_defaut;   /* cycle count on by default (SPRU172C tables) */
     return s;
 }
 

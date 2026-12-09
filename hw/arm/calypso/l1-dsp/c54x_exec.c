@@ -79,6 +79,22 @@ static inline void c54x_f4_srcdst(uint16_t op, int *src, int *dst)
     *dst = (op >> 8) & 1;
 }
 
+/* Saturation on store (PMST.SST, SPRU131G 4-8 / 4-9): after the shift, the 40-bit value is
+ * clamped to 32 bits before STH, STL, STLM, DST and the ST|| forms write it. SXM=1: signed
+ * (7FFF FFFFh / 8000 0000h); SXM=0: the value is taken as positive, FFFF FFFFh at most. */
+static inline int64_t st_sat(const C54xState *s, int64_t v)
+{
+    if (!(s->pmst & PMST_SST)) return v;
+    v = sext40(v);
+    if (s->st1 & ST1_SXM) {
+        if (v > 0x7FFFFFFFLL) return 0x7FFFFFFFLL;
+        if (v < -0x80000000LL) return -0x80000000LL;
+        return v;
+    }
+    uint64_t u = (uint64_t)v & 0xFFFFFFFFFFULL;
+    return u > 0xFFFFFFFFULL ? 0xFFFFFFFFLL : (int64_t)u;
+}
+
 /* [2026-10-15] NEG/ABS overflow, SPRU172C (NEG, ABS): "Affected by OVM,
  * affects OVdst". The generic post-instruction OVM pass (calypso_c54x.c,
  * CALYPSO_C54X_OVM) only looks at accumulators whose value CHANGED, so it
@@ -166,13 +182,18 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                 bool mac_ind;
                 uint16_t mac_addr = resolve_smem(s, op, &mac_ind);
                 int16_t mac_mem = (int16_t)data_read(s, mac_addr);
-                int32_t mac_prod = (int32_t)(int16_t)s->t * (int32_t)mac_mem;
+                /* 17 x 17 product on 64 bits: in fractional mode 8000h x 8000h is +2^31, which an
+                 * int32 turned into -2^31 (SPRU131G 4-19). SMUL=1 with OVM=1 and FRCT=1 saturates
+                 * that product to 7FFF FFFFh before the addition (4-23). */
+                int64_t mac_prod = (int64_t)(int16_t)s->t * (int64_t)mac_mem;
                 if (s->st1 & ST1_FRCT) mac_prod <<= 1;
+                if ((s->pmst & PMST_SMUL) && (s->st1 & ST1_OVM) && (s->st1 & ST1_FRCT) && mac_prod == 0x80000000LL)
+                    mac_prod = 0x7FFFFFFFLL;
                 /* 0x2800/FE00 encoding per tic54x-opc.c: bits 15..9 op family
                  * (mac/mas/macr/masr), bit 8 SRC (0=A, 1=B), bits 7..0 Smem. */
                 int mac_dst = (op >> 8) & 1;
                 int64_t *mac_acc = mac_dst ? &s->b : &s->a;
-                int64_t mac_term = (int64_t)(int32_t)mac_prod;
+                int64_t mac_term = mac_prod;
                 if (mac_sub) mac_term = -mac_term;
                 int64_t mac_new = sext40((*mac_acc + mac_term) & 0xFFFFFFFFFFULL);
                 *mac_acc = mac_new;
@@ -187,6 +208,8 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                 int16_t macr_mem = (int16_t)data_read(s, macr_addr);
                 int64_t macr_prod = (int64_t)(int16_t)s->t * (int64_t)macr_mem;
                 if (s->st1 & ST1_FRCT) macr_prod <<= 1;
+                if ((s->pmst & PMST_SMUL) && (s->st1 & ST1_OVM) && (s->st1 & ST1_FRCT) && macr_prod == 0x80000000LL)
+                    macr_prod = 0x7FFFFFFFLL;   /* SMUL, SPRU131G 4-23 */
                 int macr_dst = (op >> 8) & 1;
                 int64_t *macr_acc = macr_dst ? &s->b : &s->a;
                 if (c54x_mac_ancien()) {
@@ -632,6 +655,7 @@ int c54x_exec_one(C54xState *s)
              * high word AT the address, low word at address ^ 1 (SPRU172C DST
              * example, AR3 = 0101h: data[0101h] = hi, data[0100h] = lo). */
             uint16_t a = resolve_lmem(s, op);
+            v = st_sat(s, v);
             data_write(s, a,                 (uint16_t)((v >> 16) & 0xFFFF));
             data_write(s, (uint16_t)(a ^ 1), (uint16_t)(v & 0xFFFF));
             return 1 + s->lk_used;
@@ -674,6 +698,7 @@ int c54x_exec_one(C54xState *s)
             int shift = asm_shift(s);
             int64_t v = s->b;
             if (shift >= 0) v <<= shift; else v >>= (-shift);
+            v = st_sat(s, v);
             data_write(s, a, (uint16_t)(v & 0xFFFF));
             return 1 + s->lk_used;
         }
@@ -2348,16 +2373,13 @@ int c54x_exec_one(C54xState *s)
                 s->pc = op2;
                 return 0;
             }
-            /* F86x/F87x: BANZ *ARn, pmad — branch if ARn != 0 (2 words) */
+            /* F86x/F87x: BC pmad, ANOV/AOV/BNOV/BOV (2 words; tic54x-opc.c bc = F800 mask FF00,
+             * cond 60h/70h, +08h for B). Not BANZ, which is 6Cxx. The tested OV flag is cleared
+             * (SPRU131G 4-12), see c54x_cond_true. */
             if (sub == 0x6 || sub == 0x7) {
                 op2 = prog_fetch(s, s->pc + 1);
-                int ar_idx = op & 0x07;
-                if (s->ar[ar_idx] != 0) {
-                    s->ar[ar_idx]--;
-                    s->pc = op2;
-                    return 0;
-                }
-                return 2;  /* skip 2 words, fall through */
+                if (c54x_cond_true(s, (uint8_t)(op & 0x7F))) { s->pc = op2; return 0; }
+                return 2;
             }
             /* F84x/F85x: BC pmad with an ACC condition (2 words). These are BC, NOT
              * BANZ: BANZ is 0x6Cxx, a disjoint encoding (SPRU172C). The low byte is
@@ -3062,9 +3084,9 @@ int c54x_exec_one(C54xState *s)
                 /* Accumulator condition */
                 int64_t acc = (cc & 0x08) ? sext40(s->b) : sext40(s->a);
                 uint8_t test = cc & 0x07;
-                bool ov = (cc & 0x08) ? (s->st0 & (1<<9)/*OVB*/) : (s->st0 & (1<<8)/*OVA*/);
-                if ((cc & 0x70) == 0x70) cond = ov;        /* AOV/BOV */
-                else if ((cc & 0x70) == 0x60) cond = !ov;  /* ANOV/BNOV */
+                bool ov = (cc & 0x08) ? (s->st0 & ST0_OVB) : (s->st0 & ST0_OVA);   /* OVA bit 10, OVB bit 9 */
+                if ((cc & 0x70) == 0x70) { cond = ov; s->st0 &= (cc & 0x08) ? ~ST0_OVB : ~ST0_OVA; }    /* AOV/BOV, cleared once tested */
+                else if ((cc & 0x70) == 0x60) { cond = !ov; s->st0 &= (cc & 0x08) ? ~ST0_OVB : ~ST0_OVA; }  /* ANOV/BNOV */
                 else {
                     switch (test) {
                     case 0x05: cond = (acc == 0); break;  /* EQ */
@@ -3120,9 +3142,9 @@ int c54x_exec_one(C54xState *s)
                 /* Accumulator condition */
                 int64_t acc = (cc & 0x08) ? sext40(s->b) : sext40(s->a);
                 uint8_t test = cc & 0x07;
-                bool ov = (cc & 0x08) ? (s->st0 & (1<<9)/*OVB*/) : (s->st0 & (1<<8)/*OVA*/);
-                if ((cc & 0x70) == 0x70) cond = ov;        /* AOV/BOV */
-                else if ((cc & 0x70) == 0x60) cond = !ov;  /* ANOV/BNOV */
+                bool ov = (cc & 0x08) ? (s->st0 & ST0_OVB) : (s->st0 & ST0_OVA);   /* OVA bit 10, OVB bit 9 */
+                if ((cc & 0x70) == 0x70) { cond = ov; s->st0 &= (cc & 0x08) ? ~ST0_OVB : ~ST0_OVA; }    /* AOV/BOV, cleared once tested */
+                else if ((cc & 0x70) == 0x60) { cond = !ov; s->st0 &= (cc & 0x08) ? ~ST0_OVB : ~ST0_OVA; }  /* ANOV/BNOV */
                 else {
                     switch (test) {
                     case 0x05: cond = (acc == 0); break;  /* EQ */
@@ -3361,7 +3383,7 @@ int c54x_exec_one(C54xState *s)
             uint16_t xval  = data_read(s, s->ar[xar]);
             int64_t  sv    = s_acc ? s->b : s->a;
             int      ash   = asm_shift(s);
-            int64_t  sh    = (ash >= 0) ? (sv << ash) : (sv >> (-ash));
+            int64_t  sh    = st_sat(s, (ash >= 0) ? (sv << ash) : (sv >> (-ash)));
 
             data_write(s, yaddr, (uint16_t)((sh >> 16) & 0xFFFF));
             s->t = xval;                      /* LD Xmem, T */
@@ -3923,7 +3945,7 @@ int c54x_exec_one(C54xState *s)
             /* 70xx: STL src, Smem */
             int src_acc = (op >> 9) & 1;
             addr = resolve_smem(s, op, &ind);
-            int64_t acc = src_acc ? s->b : s->a;
+            int64_t acc = st_sat(s, src_acc ? s->b : s->a);
             data_write(s, addr, (uint16_t)(acc & 0xFFFF));
             return consumed + s->lk_used;
         }
@@ -3958,7 +3980,7 @@ int c54x_exec_one(C54xState *s)
              * via F84x (BANZ with condition) in the F8xx group. */
             int src_acc = (op >> 9) & 1;
             addr = resolve_smem(s, op, &ind);
-            int64_t acc = src_acc ? s->b : s->a;
+            int64_t acc = st_sat(s, src_acc ? s->b : s->a);
             data_write(s, addr, (uint16_t)((acc >> 16) & 0xFFFF));
             return consumed + s->lk_used;
         }
@@ -4204,7 +4226,7 @@ int c54x_exec_one(C54xState *s)
             }
             case 4: { /* STL SRC1,SHIFT,Smem: data[Smem] = (SRC1 low) << shift */
                 int64_t src = dst_b ? s->b : s->a;
-                int64_t shifted = (shift >= 0) ? (src << shift) : (src >> (-shift));
+                int64_t shifted = st_sat(s, (shift >= 0) ? (src << shift) : (src >> (-shift)));
                 data_write(s, addr, (uint16_t)(shifted & 0xFFFF));
                 break;
             }
@@ -4695,7 +4717,7 @@ int c54x_exec_one(C54xState *s)
                 /* DST src, Lmem — store accumulator to long memory.
                  * Lmem = even-aligned 32-bit pair: mem[L]=high, mem[L+1]=low */
                 addr = resolve_smem(s, op, &ind) & 0xFFFE;
-                int64_t v = *acc_dst;
+                int64_t v = st_sat(s, *acc_dst);
                 data_write(s, addr,         (uint16_t)((v >> 16) & 0xFFFF));
                 data_write(s, (addr+1)&0xFFFF, (uint16_t)(v & 0xFFFF));
                 return consumed + s->lk_used;
@@ -4899,7 +4921,7 @@ int c54x_exec_one(C54xState *s)
              * SP to 0. */
             addr = resolve_xmem(s, op);
             int src = hi8 & 1;
-            int64_t acc = src ? s->b : s->a;
+            int64_t acc = st_sat(s, src ? s->b : s->a);
             data_write(s, addr, (uint16_t)(acc & 0xFFFF));
             return consumed + s->lk_used;
         }
@@ -4908,7 +4930,7 @@ int c54x_exec_one(C54xState *s)
              * resolve_xmem, as for STL above. */
             addr = resolve_xmem(s, op);
             int src = hi8 & 1;
-            int64_t acc = src ? s->b : s->a;
+            int64_t acc = st_sat(s, src ? s->b : s->a);
             data_write(s, addr, (uint16_t)((acc >> 16) & 0xFFFF));
             return consumed + s->lk_used;
         }
@@ -4985,8 +5007,7 @@ int c54x_exec_one(C54xState *s)
         if (hi8 == 0x88 || hi8 == 0x89) {
             int src = (op >> 8) & 1;  /* 0 = A, 1 = B */
             int mmr = resolve_mmr(s, op);   /* direct or *ARx / *ARx- / *ARx+ */
-            uint16_t val = src ? (uint16_t)(s->b & 0xFFFF)
-                               : (uint16_t)(s->a & 0xFFFF);
+            uint16_t val = (uint16_t)(st_sat(s, src ? s->b : s->a) & 0xFFFF);
             data_write(s, (uint16_t)mmr, val);  /* MMRs alias addr 0x00..0x1F */
             return consumed + s->lk_used;
         }
@@ -5013,7 +5034,7 @@ int c54x_exec_one(C54xState *s)
              * every STL A in the firmware and leaves the DARAM variables it should
              * write at stale values. */
             addr = resolve_smem(s, op, &ind);
-            data_write(s, addr, (uint16_t)(s->a & 0xFFFF));
+            data_write(s, addr, (uint16_t)(st_sat(s, s->a) & 0xFFFF));
             return consumed + s->lk_used;
         }
         if (hi8 == 0x8C) {
@@ -5096,6 +5117,7 @@ int c54x_exec_one(C54xState *s)
             int src = hi8 & 1;            /* 0x86→A, 0x87→B */
             int64_t v = src ? s->b : s->a;
             if (shift >= 0) v <<= shift; else v >>= (-shift);
+            v = st_sat(s, v);
             data_write(s, addr, (uint16_t)((v >> 16) & 0xFFFF));  /* STH = high word */
             return consumed + s->lk_used;
         }
@@ -5115,13 +5137,13 @@ int c54x_exec_one(C54xState *s)
         /* 0x81xx: STL B, Smem  (src=B, no shift) */
         if (hi8 == 0x81) {
             addr = resolve_smem(s, op, &ind);
-            data_write(s, addr, (uint16_t)(s->b & 0xFFFF));
+            data_write(s, addr, (uint16_t)(st_sat(s, s->b) & 0xFFFF));
             return consumed + s->lk_used;
         }
         /* 0x82xx: STH A, Smem  (src=A, no shift) */
         if (hi8 == 0x82) {
             addr = resolve_smem(s, op, &ind);
-            data_write(s, addr, (uint16_t)((s->a >> 16) & 0xFFFF));
+            data_write(s, addr, (uint16_t)((st_sat(s, s->a) >> 16) & 0xFFFF));
             return consumed + s->lk_used;
         }
         /* 89xx: ST src, Smem with shift or MVDK variants */
@@ -5150,7 +5172,7 @@ int c54x_exec_one(C54xState *s)
         /* 0x83xx: STH B, Smem  (src=B, no shift) */
         if (hi8 == 0x83) {
             addr = resolve_smem(s, op, &ind);
-            data_write(s, addr, (uint16_t)((s->b >> 16) & 0xFFFF));
+            data_write(s, addr, (uint16_t)((st_sat(s, s->b) >> 16) & 0xFFFF));
             return consumed + s->lk_used;
         }
         /* 0x84xx: STL A, ASM, Smem (src=A, with ASM shift). The 0x85 (STL B) and
@@ -5160,6 +5182,7 @@ int c54x_exec_one(C54xState *s)
             int shift = asm_shift(s);
             int64_t v = s->a;
             if (shift >= 0) v <<= shift; else v >>= (-shift);
+            v = st_sat(s, v);
             data_write(s, addr, (uint16_t)(v & 0xFFFF));
             return consumed + s->lk_used;
         }
@@ -5586,7 +5609,7 @@ ba_handler:
             int64_t  sv    = s_acc ? s->b : s->a;
             int64_t *dstp  = d_acc ? &s->b : &s->a;
             int      ash   = asm_shift(s);
-            int64_t  sh    = (ash >= 0) ? (sv << ash) : (sv >> (-ash));
+            int64_t  sh    = st_sat(s, (ash >= 0) ? (sv << ash) : (sv >> (-ash)));
             int64_t  xs    = (int64_t)(int16_t)xval;
             int64_t  prod;
 

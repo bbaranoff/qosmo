@@ -10,6 +10,7 @@ arm_ss.add(when: 'CONFIG_CALYPSO', if_true: [
     'calypso_c54x.c',
     'c54x_exec.c',
     'c54x_decode.c',
+    'c54x_cycles_tab.c',
     'c54x_mem.c',
     'c54x_irq.c',
     'calypso_mailbox.c',

@@ -282,8 +282,8 @@ typedef struct C54xState {
                            * via the reset-time PROM→DARAM auto-copy. */
     uint64_t cycles;
     uint32_t insn_count;
-    /* Optional cycle count (c54x_cycles_table): cycles of the executed instructions per the
-     * manuals, NULL table = off. The idle-loop fast-forward and the IDLE state are not counted. */
+    /* Cycle count: cycles of the executed instructions per the manuals; c54x_init installs
+     * c54x_cycles_defaut, c54x_cycles_table(s, NULL) turns it off. The idle-loop fast-forward and the IDLE state are not counted. */
     const uint16_t *cyc_tab;
     uint64_t cyc_compte;
     bool     cyc_rpt_suite;
@@ -345,6 +345,9 @@ int c54x_run(C54xState *s, int n_insns);
  * bits 0-4 cycles when the PC follows on, bits 5-9 when the instruction sets the PC, bit 10 one
  * cycle per repetition after the first under RPT. NULL turns the count off. Adds to cyc_compte. */
 void c54x_cycles_table(C54xState *s, const uint16_t *tab);
+/* default table (c54x_cycles_tab.c), installed by c54x_init: the count is on unless
+ * c54x_cycles_table(s, NULL) turns it off */
+extern const uint16_t c54x_cycles_defaut[65536];
 
 /* Raise an interrupt */
 /* Send interrupt: vec = vector number (for PC), imr_bit = bit in IMR/IFR */
