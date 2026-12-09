@@ -462,7 +462,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
     /* MVPD overlay occupancy : count writes to [0x0080..0x27FF] during
      * boot phase. Env-gated CALYPSO_MVPD_TRACE=1. */
     if (g_mvpd_trace_enabled > 0) {
-        mvpd_trace_record(addr);
     }
     /* FBMODE-WR: who writes d_fb_mode (0x08f9) and with which value (wide vs
      * narrow search)? Switching to narrow after the boot reject means no more
@@ -933,10 +932,8 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         case MMR_ST0:  s->st0 = val;
             /* Whole-ST0 restore (POPM ST0 / STLM): the non-LDP path that
              * changes DP. This is where DP becomes 0x087. */
-            g_last_st0w_pc = s->pc; g_last_st0w_val = val;
-            g_last_st0w_op = prog_fetch(s, s->pc); g_last_st0w_xpc = s->xpc;
-            g_last_st0w_prev = g_prev_pc;
-            st0_ring_rec(s, val, 'p'); /* pop/write ST0 */
+            prog_fetch(s, s->pc); 
+             /* pop/write ST0 */
             return;
         case MMR_ST1:  s->st1 = val; return;
         case MMR_AL:   s->a = (s->a & ~0xFFFF) | val; return;
@@ -949,7 +946,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         case MMR_TRN:  s->trn = val; return;
         case MMR_AR0: case MMR_AR1: case MMR_AR2: case MMR_AR3:
         case MMR_AR4: case MMR_AR5: case MMR_AR6: case MMR_AR7:
-            ar_write_track(s, addr - MMR_AR0, val);  /* unified probe AR0..AR7 */
             s->ar[addr - MMR_AR0] = val; return;
         case MMR_SP:
             if (val >= 0x0800 && val < 0x0900) {
@@ -969,7 +965,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
                     return;
                 }
             }
-            sp_abs_track(s, val, 0);  /* site 0: MMR_SP via STL/STM/STLM */
+              /* site 0: MMR_SP via STL/STM/STLM */
             s->sp = val;
             return;
         case MMR_BK:

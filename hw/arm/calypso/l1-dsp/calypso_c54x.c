@@ -13,6 +13,9 @@
 #include "c54x_internal.h"
 #include "hw/arm/calypso/calypso_debug.h"
 
+int      g_last_intr_vec = -1;   /* vector being serviced, -1 = none */
+uint16_t g_prev_op, g_prev2_op;  /* the two previous opcodes: TC of BC after CMPM/BITF */
+
 /* Provided by QEMU (calypso_trx.c, calypso_inth.c) or by the c54x_exe shims
  * (src/main.c). */
 extern uint32_t calypso_trx_get_fn(void);
@@ -554,8 +557,8 @@ int c54x_run(C54xState *s, int n_insns)
                 /* Set g_last_intr_* here too, otherwise the HIGHVEC and DISP
                  * probes miss replayed interrupts. fg_pc is captured BEFORE
                  * s->pc is overwritten by the vector. */
-                g_last_intr_insn = s->insn_count; g_last_intr_vec = vec; { extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on; if (!g_piege_pile_on) { g_piege_pile_sp = (uint16_t)(s->sp + 2); g_piege_pile_on = 1; } }
-                g_last_intr_fg_pc = (uint16_t)s->pc; g_last_intr_fg_dp = dp(s);
+                 g_last_intr_vec = vec; { extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on; if (!g_piege_pile_on) { g_piege_pile_sp = (uint16_t)(s->sp + 2); g_piege_pile_on = 1; } }
+                 dp(s);
                 g_c54x_it_prises++;   /* [2026-09-23] diagnostic ANNEAU-EXEC */
                 s->xpc = 0;
                 uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
@@ -701,7 +704,6 @@ int c54x_run(C54xState *s, int n_insns)
              * iteration. */
             static uint16_t s_last_run_pc = 0;
             static uint16_t s_last_run_op = 0;
-            g_prev_pc = s_last_run_pc;
             g_prev2_op = g_prev_op;     /* second to last (BC after cmpm/bitf ; st) */
             g_prev_op = s_last_run_op;
             /* Reliable TC: set by CMPM/BITF, kept across ANDM/ORM/XORM/ADDM #lk and ST/STM #k
@@ -903,8 +905,6 @@ int c54x_run(C54xState *s, int n_insns)
          * no timing impact. Feeds the BLACKHOLE-CALA probe (self-CALA at
          * 0x70c3). */
         if (s->pc == 0x834d) {
-            g_disp_lut_ea  = (uint16_t)(((s->st0 & 0x1FF) << 7) | 0x07);
-            g_disp_lut_val = s->data[g_disp_lut_ea];
         }
         uint16_t ds_before = s->delay_slots;  /* delay slots are counted in WORDS */
         /* SHADOW-DADST pre-capture (read-only). Gated on the DADST/DSADT
@@ -2246,8 +2246,8 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
             g_sp_ledger.net_words += 2;  /* PC and XPC pushed here, outside the exec ring */
             s->st1 |= ST1_INTM;
             /* Capture the preempted context; the foreground DP is unchanged. */
-            g_last_intr_insn = s->insn_count; g_last_intr_vec = vec; { extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on; if (!g_piege_pile_on) { g_piege_pile_sp = (uint16_t)(s->sp + 2); g_piege_pile_on = 1; } }
-            g_last_intr_fg_pc = (uint16_t)(s->pc + 1); g_last_intr_fg_dp = dp(s);
+             g_last_intr_vec = vec; { extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on; if (!g_piege_pile_on) { g_piege_pile_sp = (uint16_t)(s->sp + 2); g_piege_pile_on = 1; } }
+             dp(s);
             s->xpc = 0;                            /* fetch the vector from page 0 */
             uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
             s->pc = (iptr * 0x80) + vec * 4;
@@ -2307,8 +2307,8 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
         g_sp_ledger.net_words += 2;  /* PC and XPC pushed here, outside the exec ring */
         s->st1 |= ST1_INTM;
         /* Capture the preempted context; the foreground DP is unchanged. */
-        g_last_intr_insn = s->insn_count; g_last_intr_vec = vec; { extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on; if (!g_piege_pile_on) { g_piege_pile_sp = (uint16_t)(s->sp + 2); g_piege_pile_on = 1; } }
-        g_last_intr_fg_pc = (uint16_t)s->pc; g_last_intr_fg_dp = dp(s);
+         g_last_intr_vec = vec; { extern uint16_t g_piege_pile_sp; extern int g_piege_pile_on; if (!g_piege_pile_on) { g_piege_pile_sp = (uint16_t)(s->sp + 2); g_piege_pile_on = 1; } }
+         dp(s);
         s->xpc = 0;                                /* fetch the vector from page 0 */
         uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
         s->pc = (iptr * 0x80) + vec * 4;
@@ -2329,7 +2329,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
         }
         /* Start the cycle trace on the frame interrupt (vec 28). */
         if (vec == C54X_IT_TPU_FRAME_VEC) {
-            int3_cycle_start(s, s->pc);
         }
     }
 

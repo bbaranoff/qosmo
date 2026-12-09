@@ -2716,7 +2716,7 @@ _fbe = /*FIGE*/0;
                 /* F6Bx: RSBX -- reset bit in ST1 (bit 9=1, bit 8=0).
                  * Per tic54x-opc.c: RSBX 0xF4B0 mask 0xFDF0 covers F6Bx. */
                 int bit = op & 0x0F;
-                rsbx_intm_check(s, op);  /* INTM-clear probe */
+                  /* INTM-clear probe */
                 s->st1 &= ~(1 << bit);
                 return consumed + s->lk_used;
             }
@@ -2991,7 +2991,6 @@ _fbe = /*FIGE*/0;
                 s->t = (s->st1 & ST1_SXM) ? (uint16_t)(int8_t)k : k; break;
             case 0x9: /* F79x: LD #k8, DP */
                 s->st0 = (s->st0 & ~ST0_DP_MASK) | (k & ST0_DP_MASK);
-                g_last_ldp_pc = s->pc; g_last_ldp_val = (k & ST0_DP_MASK); g_last_ldp_kind = 1;
                 break;
             case 0xA: /* F7Ax: LD #k8, ARP */
                 s->st0 = (s->st0 & ~ST0_ARP_MASK) | ((k & 7) << ST0_ARP_SHIFT); break;
@@ -3007,7 +3006,7 @@ _fbe = /*FIGE*/0;
                     }
                 }
                 s->bk = k; break;
-            case 0xD: sp_abs_track(s, k, 1); s->sp = k; break;  /* LD #k8u, SP */
+            case 0xD: s->sp = k; break;  /* LD #k8u, SP */
             }
             return consumed + s->lk_used;
         }
@@ -3466,7 +3465,6 @@ _fbe = /*FIGE*/0;
              * Per tic54x-opc.c: ld 0xEA00 mask 0xFE00, 1 word. */
             uint16_t k9 = op & 0x01FF;
             s->st0 = (s->st0 & ~ST0_DP_MASK) | k9;
-            g_last_ldp_pc = s->pc; g_last_ldp_val = k9; g_last_ldp_kind = 2;
             {
                 static uint64_t dpc;
                 dpc++;
@@ -3562,7 +3560,7 @@ _fbe = /*FIGE*/0;
             else if (src == 8) val = s->sp;
             else val = data_read(s, src + 0x10);
             if (dst <= 7) s->ar[dst] = val;
-            else if (dst == 8) { sp_abs_track(s, val, 2); s->sp = val; }  /* MVMM SP-dest */
+            else if (dst == 8) {  s->sp = val; }  /* MVMM SP-dest */
             else data_write(s, dst + 0x10, val);
             return consumed + s->lk_used;
         }
@@ -4865,7 +4863,6 @@ _fbe = /*FIGE*/0;
                 addr = resolve_smem(s, op, &ind);
                 uint16_t val = data_read(s, addr);
                 s->st0 = (s->st0 & ~ST0_DP_MASK) | (val & ST0_DP_MASK);
-                g_last_ldp_pc = s->pc; g_last_ldp_val = (val & ST0_DP_MASK); g_last_ldp_kind = 3;
                 return consumed + s->lk_used;
             }
             if (op8 == 0x47) {
@@ -4907,7 +4904,7 @@ _fbe = /*FIGE*/0;
                 /* PSHM MMR — push memory-mapped reg onto stack */
                 int mmr = op & 0x7F;
                 uint16_t val = data_read(s, mmr);
-                if (mmr == MMR_ST0) st0_ring_rec(s, val, 'P'); /* push ST0 (C-sweep) */
+                if (mmr == MMR_ST0) ; /* push ST0 (C-sweep) */
                 s->sp = (s->sp - 1) & 0xFFFF;
                 data_write(s, s->sp, val);
                 return consumed + s->lk_used;
