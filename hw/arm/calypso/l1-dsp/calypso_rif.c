@@ -135,10 +135,6 @@ void calypso_rif_flush(void)
     rif.stage_pos = rif.stage_n = 0;
 }
 
-bool calypso_rif_on(void)
-{
-    return /*FIGE*/1;
-}
 
 /* ═══════════════════════════════════════════════════════════════════════════
  * @BEQUILLE — RIF_BACKPRESSURE  (CALYPSO_RIF_BACKPRESSURE, default 0)
@@ -173,10 +169,6 @@ bool calypso_rif_on(void)
  * reception forever. After CALYPSO_RIF_BP_MAX_SKIP consecutive refusals
  * (default 200) the next burst is forced through and logged.
  * ═══════════════════════════════════════════════════════════════════════════ */
-static bool rif_backpressure_on(void)
-{
-    return /*FIGE*/0;
-}
 
 /* NUMERIC value: `calypso_gate` only returns 0/1, so it does not fit here.
  * getenv+atoi idiom, like the other thresholds of this model. */
@@ -194,10 +186,6 @@ static unsigned rif_bp_max_skip(void)
 /* §12.6 marks bit 2 "Unused" while §12.3 relies on it. RRDY is exposed as "data
  * is available", the only reading that makes §12.3 consistent; the gate restores
  * the letter of §12.6 if a run needs it. */
-static bool rif_rrdy_unused(void)
-{
-    return /*FIGE*/0;
-}
 
 static void rif_init(void)
 {
@@ -235,7 +223,7 @@ static uint16_t rif_spcr_read(void)
         v |= SPCR_FIFO_FULL;
     if (rif.rsrfull)
         v |= SPCR_RSRFULL;
-    if (!rif_rrdy_unused() && rif.fifo_n > 0)
+    if (/*FIGE*/rif.fifo_n > 0)
         v |= SPCR_RRDY;
     return v;
 }
@@ -243,8 +231,6 @@ static uint16_t rif_spcr_read(void)
 bool calypso_rif_portr(C54xState *s, uint16_t pa, uint16_t *out)
 {
     (void)s;
-    if (!calypso_rif_on())
-        return false;
     rif_init();
 
     switch (pa) {
@@ -287,8 +273,6 @@ bool calypso_rif_portr(C54xState *s, uint16_t pa, uint16_t *out)
 
 bool calypso_rif_portw(C54xState *s, uint16_t pa, uint16_t val)
 {
-    if (!calypso_rif_on())
-        return false;
     rif_init();
 
     switch (pa) {
@@ -339,7 +323,6 @@ bool calypso_rif_portw(C54xState *s, uint16_t pa, uint16_t val)
  * in steps of 48 samples (= one 96-word DMA page) measured on this bench. */
 int calypso_rif_level(void)
 {
-    if (!calypso_rif_on()) return 0;
     rif_init();
     int reste = rif.stage_n - rif.stage_pos;
     if (reste < 0) reste = 0;
@@ -348,7 +331,7 @@ int calypso_rif_level(void)
 
 int calypso_rif_drain(uint16_t *dst, int max)
 {
-    if (!calypso_rif_on() || !dst || max <= 0)
+    if (/*FIGE*/!dst || max <= 0)
         return 0;
     rif_init();
 
@@ -372,7 +355,7 @@ int calypso_rif_drain(uint16_t *dst, int max)
 
 void calypso_rif_rx_burst(C54xState *s, const uint16_t *w, int n)
 {
-    if (!calypso_rif_on() || !w || n <= 0)
+    if (/*FIGE*/!w || n <= 0)
         return;
     rif_init();
 
@@ -434,23 +417,6 @@ void calypso_rif_rx_burst(C54xState *s, const uint16_t *w, int n)
          * BP-FORCE, with `292/296 mots encore a lire` unchanged after 200
          * refusals). With nothing armed, the hardware behaviour — overwrite —
          * is the right one. */
-        bool drain_arme = !(rif.spcr & SPCR_RDMA_MASK) ||
-                          !(rif.spcr & SPCR_RINT_MASK);
-        if (rif_backpressure_on() && drain_arme) {
-            if (++rif.bp_run <= rif_bp_max_skip()) {
-                rif.n_bp_skip++;
-                if (rif.n_bp_skip <= 10 || (rif.n_bp_skip % 2000) == 0)
-                    fprintf(stderr, "[rif] BP-SKIP #%u: burst refused, %d/%d words "
-                            "of the previous one still to read (consecutive refusals %u/%u)\n",
-                            rif.n_bp_skip, rif.stage_n - rif.stage_pos,
-                            rif.stage_n, rif.bp_run, rif_bp_max_skip());
-                return;          /* no delivery, hence no notification */
-            }
-            /* Valve: the DSP has stopped consuming, so force the burst
-             * through rather than freeze reception. A non-zero counter here
-             * CONTRADICTS any claim of progress. */
-            rif.n_bp_force++;
-        }
     }
     rif.bp_run = 0;
 
@@ -477,6 +443,4 @@ void calypso_rif_rx_burst(C54xState *s, const uint16_t *w, int n)
     }
 
 
-    if (rif_backpressure_on() && (rif.n_burst <= 10 || (rif.n_burst % 500) == 0))
-        ;
 }

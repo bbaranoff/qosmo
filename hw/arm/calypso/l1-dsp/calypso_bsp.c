@@ -182,7 +182,6 @@ static unsigned g_pm_dette;
  * with the gain programmed for that window. */
 static uint16_t g_pm_der_mav; static int g_pm_der_gain = -999, g_pm_der_ok;                   /* predicted PMs: their windows, delivered later, do not go in the queue */     /* MAV of a cell burst (see calypso_bsp_rssi_apm_suivante) */
 static int faux_air_arfcn(uint32_t tick, int limite);
-static int faux_air_cellule(void);
 static uint16_t g_pm_fifo[BSP_PM_FIFO_N];
 static int16_t g_pm_fifo_gain[BSP_PM_FIFO_N];
 static uint32_t g_pm_fifo_tick[BSP_PM_FIFO_N];  /* delivery tick: past 3 frames the entry is stale */   /* RX gain of the window (faux_air_gain), -999 unknown */
@@ -242,7 +241,6 @@ static void bsp_pm_mav_noter(const int16_t *iq, int n, double k_air)
     if (g_pm_fifo_w - g_pm_fifo_r > BSP_PM_FIFO_N) g_pm_fifo_r = g_pm_fifo_w - BSP_PM_FIFO_N;
 }
 static uint16_t bsp_apm_de_mav(double mav, int gain_db);
-static int air_niveaux_on(void);
 /* AGC of the realistic air (CALYPSO_AIR_AGC=1, default): the level of a cell burst (dBm)
  * does not change its I/Q amplitude -- a real receiver brings it back to full scale through
  * its AGC, and at amplitude 3000 the DSP does not decode the BCCH. The level only affects
@@ -268,8 +266,7 @@ uint16_t calypso_bsp_air_dpm(uint16_t val)
      * and a plain 20 log k offset is off by more than 10 dB. The a_pm model
      * (bsp_apm_de_mav, programmed gain of the window) gives the same scale as the
      * spectrum view. */
-    if (!air_niveaux_on() || g_air_dpm < 0 || val == 0) return val;
-    return (uint16_t)g_air_dpm;
+    return val;
 }
 static double air_env_dbm(const char *nom, double defaut);
 /* [apm] probe (pont.c): the per-window MAVs of the current and previous frame */
@@ -326,16 +323,6 @@ static uint16_t bsp_apm_de_mav(double mav, int gain_db)
     static int init;
     if (!init) {
         init = 1;
-        if (air_niveaux_on()) {
-            /* Realistic air: a single scale. mav_ref is the MAV of a burst modulated at 30000,
-             * which the realistic air places at CALYPSO_AIR_REF_DBM (-40); the reference level
-             * must be the same here, otherwise a cell played at -60 dBm comes out at a
-             * different level in the model and in the rssi app. */
-            rf_ref = /*FIGE*/-40.0;
-            /* Measured MAV of a GMSK burst modulated at 30000 (mean of |I|,|Q|: 1330..1400 at
-             * amplitude 3000); 20929 would leave the cell 4 dB under its setpoint. */
-            mav_ref = 13700.0;
-        }
         if (mav_ref < 1.0) {
             mav_ref = 1.0;
         }
@@ -864,10 +851,6 @@ void calypso_bsp_set_dedie_ti(int actif)
  * the block is, which directly tells by how much the stream is shifted. The SCH must not
  * be delivered early: on resync the L1 arms TWO SB windows in a row and sets its clock
  * on the second. */
-static int sb_fin_trame(void)
-{
-    return /*FIGE*/0;
-}
 /* Fake air (CALYPSO_FAUX_AIR=<cell ARFCN>, Magnetite). Without it the BTS bursts are
  * delivered whatever frequency the phone is tuned to, and the TI L1 sees the cell
  * (BSIC 7) on 65, 81, 265... QEMU publishes every synthesizer programming
@@ -877,10 +860,6 @@ static int sb_fin_trame(void)
 #include "hw/arm/calypso/calypso_rf_arfcn.h"
 #include <sys/mman.h>
 #include <fcntl.h>
-static int faux_air_cellule(void)
-{
-    return /*FIGE*/(-1);
-}
 /* ARFCN of the window of the tick: last programming done before `limite` qbits in frame tick. */
 static int faux_air_arfcn(uint32_t tick, int limite)
 {
@@ -939,7 +918,7 @@ static int faux_air_gain(uint32_t tick, int limite)
         int32_t d = (int32_t)(e->fn - tick);
         if (d < 0 || (d == 0 && e->qbit <= limite)) return e->gain_db;
     }
-    return air_niveaux_on() ? recent : -999;
+    return /*FIGE*/(-999);
 }
 static void faux_air_bruit(int16_t *iq, int n_ech)
 {
@@ -966,10 +945,6 @@ static void faux_air_bruit(int16_t *iq, int n_ech)
  *     CALYPSO_AIR_REF_DBM (-40): calibrate against the display.
  * Cell: CALYPSO_FAUX_AIR (otherwise every frequency is the cell). Without the QEMU flags:
  * nothing changes. */
-static int air_niveaux_on(void)
-{
-    return /*FIGE*/0;
-}
 static double air_env_dbm(const char *nom, double defaut)
 {
     const char *e = calypso_getenv(nom);
@@ -1073,27 +1048,7 @@ static unsigned air_pos_fenetre(uint32_t tick)
  * unknown tuning: dl as is. */
 static const uint8_t *air_choisir(uint32_t tick, int limite, uint32_t fn, unsigned pos, const uint8_t *dl, int *amp)
 {
-    if (!air_niveaux_on()) return dl;
-    int a, ul, q;
-    if (!air_accord(tick, limite, &a, &ul, &q)) return dl;
-    int cell = faux_air_cellule();
-    static unsigned long n_dl, n_ul, n_bruit;
-    const uint8_t *b = NULL;
-    double dbm = 0;
-    if (cell < 0 || a == cell) {
-        if (!ul) { b = dl; dbm = /*FIGE*/-60.0 - calypso_bsp_get_last_att(); }
-        else     { b = air_ul_bits(fn, (pos + 5) & 7); dbm = /*FIGE*/-75.0; }
-    }
-    typeof(g_air_pm[0][0]) *pm = &g_air_pm[fn % AIR_PM_RING][pos & 7];
-    pm->fn = fn; pm->k = 1.0f;
-    if (b) {
-        double r = /*FIGE*/*amp * pow(10.0, (dbm - -40.0) / 20.0);
-        if (r > 32000.0) r = 32000.0;
-        if (r < 1.0) r = 1.0;
-        pm->k = (float)(r / *amp);
-        if (ul) n_ul++; else n_dl++;
-    } else n_bruit++;
-    return b;
+    return dl;
 }
 /* Background noise (CALYPSO_BSP_BRUIT_FOND=1, Magnetite). Slots without a burst are filled
  * with noise rather than zeros: the TI L1 takes its power measurements there, and 100 PMs
@@ -1615,10 +1570,6 @@ static struct { uint32_t fn; uint32_t tick; uint8_t bits[148]; int livre_sb; int
 static uint32_t g_sb_trace_jusqua;     /* tick up to which EVERY SCH is traced ([sbwin]) */
 static unsigned long g_sb_relivres, g_sb_expires;
 static uint32_t g_tick_courant;        /* current tick (bsp_ts0_service), to date the redelivery */
-static int sb_fenetre_on(void)
-{
-    return /*FIGE*/1;
-}
 /* Frames the SB burst in `iq` for the one-shot window as programmed at this
  * instant (191 samples, burst at 21: TOA 23); returns the number of samples
  * of the block, 0 if it is not an SB window. */
@@ -1715,7 +1666,7 @@ int calypso_bsp_sb_retenter(void)
     g_dernier_sch.livre_sb = 1;
     /* The SCH is delivered at this tick: it is the one that sets the ARM-tick
      * offset, exactly like the native delivery in an SB window (bsp_ts0_livrer). */
-    int64_t off = (int64_t)g_dernier_sch.fn - (int64_t)g_tick_courant - sb_fin_trame();
+    int64_t off = /*FIGE*/(int64_t)g_dernier_sch.fn - (int64_t)g_tick_courant - 0;
     /* Not after a RA_C: the mobile does not realign its fn on those SBs (RA_C offset 752, SB 758 at
      * the same moment); the SDCCHs would be delivered six frames off (a_cd FIRE KO). */
     if (!g_off_rac_vu) g_off_mobile = (int64_t)g_dernier_sch.fn - (int64_t)g_tick_courant;   /* what the mobile just learnt */
@@ -1826,7 +1777,7 @@ static int pm_servir(int nwin)
                    g_tick_courant, nwin, k_rec >= 0 ? "yes" : "no",
                    k_rec >= 0 ? g_nb_garde[k_rec].fn : 0u,
                    k_rec >= 0 ? (int)(g_tick_courant - g_nb_garde[k_rec].tick) : -1,
-                   faux_air_arfcn(g_tick_courant, 5000), faux_air_cellule(),
+                   faux_air_arfcn(g_tick_courant, 5000), /*FIGE*/((-1)),
                    src == iq ? "burst" : "filler", n, n_sans_garde, n_hors);
     }
     calypso_rif_flush();
@@ -1839,10 +1790,7 @@ static int pm_servir(int nwin)
  * c54x_exe (verbosite.c) swallows them. Shows what the ROM arms on the TCH (TS1). 3000 lines. */
 static int pm_sur_cellule(void)
 {
-    int cell = faux_air_cellule();
-    if (cell < 0) return 1;
-    int a = faux_air_arfcn(g_tick_courant, pm_limite_qbit(pm_rang_fenetre()));   /* see pm_rang_fenetre() */
-    return a < 0 || a == cell;
+    return 1;
 }
 static void dma_trace(const char *ou)
 {
@@ -2172,28 +2120,14 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
     /* fake air: NB window (start of frame) -> synthesizer programmed before 1250 qbits;
      * SB window (end of frame), PM or continuous -> last programming of the frame. */
     bool hors_freq = false;
-    if (faux_air_cellule() >= 0) {
-        int a = faux_air_arfcn(tick_fn, (nwin >= 150 && nwin < 190) ? 1250 : 5000);
-        hors_freq = (a >= 0 && a != faux_air_cellule());
-        static unsigned n_hors, n_dans;
-        if (hors_freq) n_hors++; else if (a >= 0) n_dans++;
-        if (hors_freq) sb = fcch = 0;
-    }
     /* realistic air: which burst (downlink of this timeslot, uplink of the mobile, or noise) and at which
      * level. A measurement window (< 150) targets the timeslot derived from the synth setting; NB/SB: TS0. */
     int amp_ts0 = (one_shot && nwin >= 150 && nwin < 190) ? nb_amp(tick_fn) : 30000;
     const uint8_t *bits_mod = bits;
-    if (air_niveaux_on() && !hors_freq) {
-        unsigned pos = (one_shot && nwin > 0 && nwin < 150) ? air_pos_fenetre(tick_fn) : 0;
-        const uint8_t *dl = pos ? bsp_autres_bits(g_ts0[i].fn, pos) : bits;
-        bits_mod = air_choisir(tick_fn, (nwin >= 150 && nwin < 190) ? 1250 : 5000, g_ts0[i].fn, pos, dl, &amp_ts0);
-        if (!bits_mod) { hors_freq = true; bits_mod = bits; }
-        if (bits_mod != bits || hors_freq) sb = fcch = 0;
-    }
     /* An SCH is memorised here (g_dernier_sch); if the SB window only arms
      * after this deposit, calypso_bsp_sb_retenter() will deliver it there. */
     const char *sb_action = "framed like a normal burst";
-    if (sb && sb_fenetre_on()) {
+    if (/*FIGE*/(sb != 0)) {
         g_dernier_sch.fn = g_ts0[i].fn; g_dernier_sch.tick = tick_fn;
         memcpy(g_dernier_sch.bits, bits, 148);
         g_dernier_sch.livre_sb = (one_shot && nwin >= 190);
@@ -2221,10 +2155,10 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
         if (one_shot && nwin > 0 && nwin < 150) pm_servir(nwin);
         devie = true;
     }
-    if (hors_freq) { if (air_niveaux_on()) air_bruit(iq + 2 * marge, 148); else faux_air_bruit(iq + 2 * marge, 148); }
+    if (hors_freq) { faux_air_bruit(iq + 2 * marge, 148); }
     else if (sb) {
         sb_moduler(bits, iq + 2 * marge, g_ts0[i].fn);   /* see sb_moduler() */
-        if (air_niveaux_on()) air_echelle(iq + 2 * marge, 148, amp_ts0);   /* same level as the cell */
+           /* same level as the cell */
     }
     else    gmsk_moduler(bits_mod, 148, amp_ts0, 0.0, 0.5, iq + 2 * marge);
     if (!sb && !fcch && !hors_freq) {
@@ -2246,7 +2180,7 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
          * every resync. */
     }
     if (sb && one_shot && nwin >= 190) {
-        int64_t off = (int64_t)g_ts0[i].fn - (int64_t)tick_fn - sb_fin_trame();
+        int64_t off = /*FIGE*/(int64_t)g_ts0[i].fn - (int64_t)tick_fn - 0;
         if (!g_off_rac_vu) g_off_mobile = (int64_t)g_ts0[i].fn - (int64_t)tick_fn;   /* [2026-10-22] voir sb_retenter */
         if (!g_trx_cale && !g_bcch_verrou) g_ts0_offset = off;
     }
@@ -2269,10 +2203,6 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
       /* The first 400 normal BCCH frames (p51 2..5) tell which DMA window the ROM had
        * armed when the burst arrived (diagnoses an SB decoded with every BCCH block in
        * CRC KO, BS_I error_flag=1). */
-      if (sb_fin_trame() && g_dedie_tn <= 0)
-          bsp_bcch_calage(tick_fn, g_ts0[i].fn % 51u, nwin >= 150 && nwin < 190);
-      if (sb_fin_trame() && g_dedie_tn <= 0 && !g_dedie_ti)
-          bsp_ccch_calage(tick_fn, g_ts0[i].fn % 51u, nwin >= 150 && nwin < 190);
       { static unsigned nbcch;
         const unsigned p = g_ts0[i].fn % 51u;
         if (p >= 2 && p <= 5 && nbcch < 400) { trace = true; nbcch++; } }
@@ -2296,15 +2226,6 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
         for (int tn = 1; tn < 8; tn++) {
             const uint8_t *b = bsp_autres_bits(g_ts0[i].fn, (unsigned)tn);
             int amp_autre = 30000;
-            if (air_niveaux_on()) {   /* [2026-10-23] air realiste, voir air_choisir() */
-                b = air_choisir(tick_fn, 5000, g_ts0[i].fn, (unsigned)tn, b, &amp_autre);
-                if (!b) {
-                    static int16_t bruit_autre[2 * 148];
-                    air_bruit(bruit_autre, 148);
-                    calypso_bsp_rx_burst((uint8_t)tn, g_ts0[i].fn, bruit_autre, 2 * 148);
-                    continue;
-                }
-            }
             if (!b) {
                 calypso_bsp_rx_burst((uint8_t)tn, g_ts0[i].fn, bsp_remplissage(), 2 * 148);
                 continue;
@@ -2438,7 +2359,7 @@ static void bsp_ts0_service(uint32_t tick_fn)
     if (g_sc.actif) {
         if (tick_fn == g_sc.tick + 1) {
             if (sc_rom_a_decode()) {
-                int64_t off = (int64_t)g_sc.fn_sch - (int64_t)g_sc.tick - sb_fin_trame();
+                int64_t off = /*FIGE*/(int64_t)g_sc.fn_sch - (int64_t)g_sc.tick - 0;
                 if (off < 0) off += BSP_FN_MAX;
                 g_sc.ok++; if (!g_trx_cale && !g_bcch_verrou) g_ts0_offset = off;
             } else {
@@ -2511,20 +2432,6 @@ static void bsp_ts0_service(uint32_t tick_fn)
          * NET_I 0 -> cell abandoned). An SB window armed during frame w therefore receives SCH
          * w+1, without realignment (lock). Outside the lock (resync), reading ahead would skew
          * the alignment. */
-        if (sb_fin_trame() && g_bcch_verrou && g_dedie_tn <= 0 && calypso_rhea_dma_rx_armed() &&
-            calypso_rhea_dma_one_shot() && calypso_rhea_dma_get_len_words() / 2 >= 190) {
-            uint32_t fn1 = (uint32_t)((w + 1) % BSP_FN_MAX);
-            unsigned j = fn1 % BSP_TS0_RING;
-            if (g_ts0[j].valid && g_ts0[j].fn == fn1 && bsp_ts0_est_sb(g_ts0[j].bits)) {
-                static unsigned n_avance;
-                if (++n_avance <= 20 || n_avance % 500 == 0)
-                    ;
-                bsp_ts0_livrer(tick_fn, j);
-                g_dernier_sch.valide = 0;
-                g_ts0[i].joue = 1;
-                return;
-            }
-        }
         if (g_ts0[i].valid && g_ts0[i].fn == (uint32_t)w && sb_double_on() && g_dedie_tn <= 0 &&
             bsp_ts0_est_fcch(g_ts0[i].bits) && calypso_rhea_dma_rx_armed() && calypso_rhea_dma_one_shot() &&
             calypso_rhea_dma_get_len_words() / 2 >= 190) {
@@ -3321,12 +3228,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
         return;
     }
     if (n_int16 <= 0 || iq == NULL) return;
-    g_air_k_der = air_niveaux_on() ? air_pm_k(fn, tn) : 1.0;
-    if (air_niveaux_on()) {
-        uint64_t acc = 0;
-        for (int i = 0; i < n_int16; i++) { int v = iq[i]; acc += (v < 0) ? (uint32_t)(-v) : (uint32_t)v; }
-        g_air_dpm = bsp_apm_de_mav((double)acc / n_int16 * g_air_k_der, faux_air_gain(g_tick_courant, 5000));
-    }
+    g_air_k_der = /*FIGE*/1.0;
     if (calypso_bsp_dma_trace_on())
         printf("  [dma-dep] tick=%u insn=%u fn=%u tn=%u n=%d armed=%d one_shot=%d window=%d\n", g_tick_courant,
                bsp.dsp->insn_count, (unsigned)fn, (unsigned)tn, n_int16 / 2, (int)calypso_rhea_dma_rx_armed(),

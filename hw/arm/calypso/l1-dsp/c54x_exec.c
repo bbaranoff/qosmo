@@ -40,10 +40,6 @@ static void bctc_sonde_note(uint16_t pc, uint16_t prev, bool diverge)
  * keep base 0xde57 at every fn%26 = 0: same table overrun. g_tc_fiable follows the chain
  * (calypso_c54x.c). */
 int g_tc_fiable;
-static int c54x_tc_par_rmw(void)
-{
-    return /*FIGE*/(g_tc_fiable != 0);
-}
 static void bctc_sonde_resume(void)
 {
     for (int i = 0; i < bctc_nsites; i++)
@@ -66,19 +62,10 @@ static uint16_t c54x_banz_value(uint16_t op, uint16_t pre, uint16_t ea)
  * TOP, as in the interrupt entry frame (calypso_c54x.c pushes PC then XPC) and
  * as FRETD/FRETED (F6E4/F6E5) already popped. The legacy order (PC on top,
  * popped first by FRET) was symmetric for FCALL/FRET pairs only; =0 restores it. */
-static int c54x_far_spru(void)
-{
-    return /*FIGE*/1;
-}
 static void c54x_far_push(C54xState *s, uint16_t ret_pc)
 {
-    if (c54x_far_spru()) {
-        s->sp = (s->sp - 1) & 0xFFFF; data_write(s, s->sp, ret_pc);
-        s->sp = (s->sp - 1) & 0xFFFF; data_write(s, s->sp, s->xpc);
-    } else {
-        s->sp = (s->sp - 1) & 0xFFFF; data_write(s, s->sp, s->xpc);
-        s->sp = (s->sp - 1) & 0xFFFF; data_write(s, s->sp, ret_pc);
-    }
+    s->sp = (s->sp - 1) & 0xFFFF; data_write(s, s->sp, ret_pc);
+    s->sp = (s->sp - 1) & 0xFFFF; data_write(s, s->sp, s->xpc);
 }
 
 static void norm_tc(C54xState *s, int bit39, int bit38)
@@ -453,13 +440,8 @@ static void c54x_sftl_exec(C54xState *s, uint16_t op)
  * second coded word of a block with data bit 28 set is 0xC000, as the standard encoder gives, instead
  * of 0x4000. A first attempt that also dropped the guard bits (32-bit shift) broke FB detection : the
  * guard byte takes part. CALYPSO_LOGIC40=1 restores the old arithmetic behaviour. */
-static inline int c54x_logic40(void)
-{
-    return /*FIGE*/0;
-}
 static inline int64_t c54x_logic_shifted(int64_t acc, int shift)
 {
-    if (c54x_logic40()) return (shift >= 0) ? (acc << shift) : (acc >> (-shift));
     const uint64_t M = 0xFFFFFFFFFFULL;
     uint64_t v = (uint64_t)acc & M;
     uint64_t r = (shift >= 0) ? ((shift >= 40) ? 0 : (v << shift) & M) : ((-shift >= 40) ? 0 : v >> (-shift));
@@ -1096,13 +1078,8 @@ _fbe = /*FIGE*/0;
             /* F4E5 = FRETE: same pop, plus 0 -> INTM (SPRU172C). It used to fall
              * into the F4E0-F4FF NOP catch-all; no PROM0..3 site uses it. */
             uint16_t ra, nx;
-            if (c54x_far_spru()) {
-                nx = data_read(s, s->sp); s->sp++;   /* TOS -> XPC */
-                ra = data_read(s, s->sp); s->sp++;   /* TOS -> PC  */
-            } else {
-                ra = data_read(s, s->sp); s->sp++;
-                nx = data_read(s, s->sp); s->sp++;
-            }
+            nx = data_read(s, s->sp); s->sp++;   /* TOS -> XPC */
+            ra = data_read(s, s->sp); s->sp++;   /* TOS -> PC  */
             if (op == 0xF4E5) s->st1 &= ~ST1_INTM;
                 if (g_vec28_tracing) {
                     g_vec28_trace_pops++;
@@ -2408,7 +2385,7 @@ _fbe = /*FIGE*/0;
                 /* CALYPSO_C54X_BCTC_ETENDU=1: strict TC also after the other instructions that
                  * SET TC on silicon -- CMPR (0xF4A8/0xFCF8, 234 sites followed by a bc tc/ntc in
                  * the ROM), BIT Xmem (0x96xx, 34), BITT (0x34xx). */
-                bool tc_strict = /*FIGE*/((g_prev_op & 0xFE00) == 0x6000) || c54x_tc_par_rmw() || ((g_prev_op & 0xFCFF) == 0xF48F) || (((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 || (g_prev_op & 0xFF00) == 0x3400 || (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)) != 0);
+                bool tc_strict = /*FIGE*/((g_prev_op & 0xFE00) == 0x6000) || (g_tc_fiable != 0) || ((g_prev_op & 0xFCFF) == 0xF48F) || (((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 || (g_prev_op & 0xFF00) == 0x3400 || (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)) != 0);
                 /* CALYPSO_C54X_BCTC_COMBO=1: strict TC when the condition combines
                  * TC/NTC with C/NC and/or BIO/NBIO (low nibble != 0, e.g. f83b =
                  * BC pmad,TC,NC,BIO). The ACC heuristic only targets f820/f830; ROM:
@@ -3092,11 +3069,7 @@ _fbe = /*FIGE*/0;
                     static int fa_norm = -1, fa_etendu = -1;
                     if (fa_norm < 0) fa_norm = /*FIGE*/1;
                     if (fa_etendu < 0) fa_etendu = /*FIGE*/1;
-                    bool fa_tc_strict = (g_prev_op & 0xFE00) == 0x6000 || c54x_tc_par_rmw() ||
-                        (fa_norm && (g_prev_op & 0xFCFF) == 0xF48F) ||
-                        (fa_etendu && ((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 ||
-                                       (g_prev_op & 0xFF00) == 0x3400 ||
-                                       (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)));
+                    bool fa_tc_strict = /*FIGE*/(g_prev_op & 0xFE00) == 0x6000 || (g_tc_fiable != 0) || (fa_norm && (g_prev_op & 0xFCFF) == 0xF48F) || (fa_etendu && ((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 || (g_prev_op & 0xFF00) == 0x3400 || (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)));
                     /* CALYPSO_C54X_BCD_TC=1: real TC on ALL BCD TC/NTC (12 sites in the ROM). The
                      * FR codec tests the sign of P[1] with `bit *ar2,0` then, nine instructions
                      * later (after rpt subc), `bcd ...,tc` chooses whether to negate the reflection
@@ -4897,7 +4870,7 @@ _fbe = /*FIGE*/0;
                 int mmr = op & 0x7F;
                 uint16_t val = data_read(s, mmr);
                 /* SPRU172C LDM : (MMR) -> dst(15-0), 0 -> dst(39-16) : zero-extended, whatever SXM says. */
-                *acc_dst = c54x_logic40() ? sext40((int16_t)val) : (int64_t)(uint16_t)val;
+                *acc_dst = /*FIGE*/(int64_t)(uint16_t)val;
                 return consumed + s->lk_used;
             }
             if (op8 == 0x4A) {

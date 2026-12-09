@@ -134,10 +134,6 @@ static int arm_skip_words(void)
     return v;
 }
 
-static bool rhea_dma_on(void)
-{
-    return /*FIGE*/1;
-}
 
 static void rhea_dma_init(void)
 {
@@ -162,8 +158,6 @@ static void log_ctrl(int n, uint16_t v)
 uint64_t calypso_rhea_dma_read(void *opaque, hwaddr off, unsigned size)
 {
     (void)opaque; (void)size;
-    if (!rhea_dma_on())
-        return 0;
     rhea_dma_init();
 
     uint16_t v = 0;
@@ -215,8 +209,6 @@ uint64_t calypso_rhea_dma_read(void *opaque, hwaddr off, unsigned size)
 void calypso_rhea_dma_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
 {
     (void)opaque; (void)size;
-    if (!rhea_dma_on())
-        return;
     rhea_dma_init();
 
     uint16_t v = (uint16_t)val;
@@ -354,7 +346,7 @@ uint16_t calypso_rhea_dma_get_len_words(void)
  * IRQ_STATE. */
 bool calypso_rhea_dma_irq_level(void)
 {
-    if (!rhea_dma_on() || !rd.init)
+    if (/*FIGE*/!rd.init)
         return false;
     for (int i = 0; i < 4; i++)
         if (rd.ch[i].ctrl & CTRL_IRQ_STATE)
@@ -364,8 +356,6 @@ bool calypso_rhea_dma_irq_level(void)
 
 void calypso_rhea_dma_rx_request(C54xState *s)
 {
-    if (!rhea_dma_on())
-        return;
     rhea_dma_init();
 
     const int n = 1;                 /* DMA2 = RIF RX channel (§6 Table 2) */
@@ -659,7 +649,7 @@ void calypso_rhea_dma_rx_request(C54xState *s)
 
 bool calypso_rhea_dma_rx_armed(void)
 {
-    if (!rhea_dma_on()) return true;      /* no DMA model: legacy path, keep everything */
+          /* no DMA model: legacy path, keep everything */
     rhea_dma_init();
     uint16_t ctrl = rd.ch[1].ctrl;
     return (ctrl & CTRL_ENABLE) && (ctrl & CTRL_DIRECTION);
@@ -667,7 +657,6 @@ bool calypso_rhea_dma_rx_armed(void)
 
 bool calypso_rhea_dma_one_shot(void)
 {
-    if (!rhea_dma_on()) return false;
     rhea_dma_init();
     uint16_t ctrl = rd.ch[1].ctrl;
     return (ctrl & CTRL_ENABLE) && (ctrl & CTRL_ONE_SHOT);
@@ -679,7 +668,6 @@ bool calypso_rhea_dma_one_shot(void)
  * its ISR has consumed the previous pair. Returns 1 when a transfer happened. */
 int calypso_rhea_dma_pump(C54xState *s)
 {
-    if (!rhea_dma_on()) return 0;
     rhea_dma_init();
     if (s) rd_dsp = s; else s = rd_dsp;
     uint16_t ctrl = rd.ch[1].ctrl;
@@ -702,8 +690,6 @@ int calypso_rhea_dma_pump(C54xState *s)
 bool calypso_rhea_dma_xio(bool write, uint16_t pa, uint16_t *val, uint16_t pc)
 {
     if (pa < 0xFC00 || pa > 0xFCFF)
-        return false;
-    if (!rhea_dma_on())
         return false;
     hwaddr off = pa - 0xFC00;
     /* Dedupe, do not cap. The CTRL polling loop (a640/a646/a652) saturates a

@@ -816,7 +816,6 @@ int c54x_run(C54xState *s, int n_insns)
                     ;
             }
         }
-        calypso_arm2dsp_on_dsp_step(s, exec_pc);
 
 
         /* CALA-71DA (CALYPSO_CALA_71DA, read-only): the generic
@@ -2175,7 +2174,7 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
     if (vec < 0 || vec >= 32) return;
     if (imr_bit < 0 || imr_bit >= 16) return;
     s->ifr |= (1 << imr_bit);
-    if (imr_bit == 12 && frame_it_level_on()) g_frame_it_level = true;  /* arm the frame LEVEL hold */
+      /* arm the frame LEVEL hold */
 
     /* Frame interrupt rate probe: each dispatch of the frame interrupt with
      * the insn delta since the previous one. A delta near 130 means
@@ -2286,14 +2285,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
          * stays pending and is served on the next edge. This drains a starved
          * frame interrupt (measured 5908 times pending against 1 taken) into
          * vec 28 -> scheduler 0x7234 -> dispatcher -> FB kernel. */
-        if (vec != 28 && frame_it_prio_on() &&
-            (s->ifr & (1u << 12)) && (s->imr & (1u << 12))) {
-            static unsigned _fp = 0;
-            if (_fp++ < 30)
-                ;
-            vec = 28; imr_bit = 12;
-            g_frame_it_level = false;   /* release the LEVEL hold, otherwise bit 12 re-asserts and vec 28 over-fires 7x per frame (139k INTM transitions) */
-        }
         c54x_ifr_clear(s, (uint16_t)(1 << imr_bit), "vector-ex");
         s->sp--;
         data_write(s, s->sp, (uint16_t)s->pc);

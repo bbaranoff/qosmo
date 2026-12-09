@@ -20,7 +20,6 @@
 #define RIF_XIO_SPCR   0x0003   /* Control Register (RX)   - 15b, reset 0x3CA2 */
 
 /* True when the module is enabled (CALYPSO_RIF_XIO, default 1). */
-bool calypso_rif_on(void);
 
 /* PORTR PA,Smem / PORTW Smem,PA: return true when PA belongs to the RIF.
  * portr stores the value read in *out. */

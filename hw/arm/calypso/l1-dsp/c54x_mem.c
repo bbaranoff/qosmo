@@ -218,35 +218,10 @@ static void stkw_rec(C54xState *s, uint16_t addr, uint16_t val)
  *   late write -> an ordering problem
  * Every write in BOTH spaces is stamped with insn and PC, with a periodic
  * summary so that "nothing written" cannot be read as "probe silent". */
-static int scratchwr_on(void)
-{
-    return /*FIGE*/0;
-}
 
 void scratchwr_note(C54xState *s, uint16_t a, uint16_t v, const char *espace)
 {
-    if (!scratchwr_on()) return;
-    /* The cap is PER ADDRESS, never global: a global 40-line cap is consumed by
-     * data[0x74] around insn 5000-10000, so the coefficient writes (MVDD at insn
-     * ~1376674) never print and the cap reads as an absence. */
-    int zone = -1;
-    if (a >= 0x0060 && a <= 0x007F)      zone = 0;   /* destination */
-    else if (a >= 0x2CB0 && a <= 0x2CBF) zone = 1;   /* table SOURCE */
-    if (zone < 0) return;
-
-    static unsigned long long cum[2] = {0, 0};
-    static unsigned long long cum_coef = 0;   /* 0x0061..0x0066 only */
-    static unsigned long long cum_src  = 0;   /* 0x2CB9..0x2CBF only */
-    static unsigned char shown[2][0x20];
-
-    cum[zone]++;
-    if (a >= 0x0061 && a <= 0x0066) cum_coef++;
-    if (a >= 0x2CB9 && a <= 0x2CBF) cum_src++;
-
-    unsigned idx = (zone == 0) ? (unsigned)(a - 0x0060) : (unsigned)(a - 0x2CB0);
-    if (idx < 0x20 && shown[zone][idx] < 3) {
-        shown[zone][idx]++;
-    }
+    return;
 }
 
 /* origin of the last TOA written by the ROM (see the probe on 0x08fa) */
@@ -1039,14 +1014,6 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         }
     }
 
-    /* DMA controller (calypso_dma.c): intercepts before the older decoding below
-     * and returns true when it has handled the write. Off by default
-     * (CALYPSO_DMA), in which case it returns false and nothing changes.
-     * Warning: the two decodings disagree on the mapping - SPRU131 puts DMPREC at
-     * 0x54, the older code puts DMSA there. See calypso_dma.h. */
-    if (calypso_dma_mmr_write(s, addr, val)) {
-        return;
-    }
 
     /* DMA sub-register bank (C54x DMA controller).
      * DMSA (0x0054): sets the sub-register address.

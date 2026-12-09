@@ -47,8 +47,6 @@ extern unsigned g_c54x_it_prises;
 #include "calypso_rhea_dma.h"
 #include "hw/arm/calypso/calypso_xio.h"   /* SAM/HOM arbitration */
 #include "calypso_mailbox.h"
-#include "calypso_dma.h"
-#include "calypso_arm2dsp.h"
 #include "hw/arm/calypso/calypso_invariants.h"
 #include "calypso_bsp.h"
 #include "hw/arm/calypso/calypso_trf6151.h"
@@ -473,8 +471,6 @@ uint16_t data_read(C54xState *s, uint16_t addr);
 void data_write(C54xState *s, uint16_t addr, uint16_t val);
 void fbdb_probe_check_pc(uint16_t pc, void *s_void);
 void force_intm_oneshot_check(C54xState *s);
-bool frame_it_level_on(void);
-bool frame_it_prio_on(void);
 void int3_cycle_end_good(C54xState *s, uint16_t return_addr);
 void int3_cycle_start(C54xState *s, uint16_t target_pc);
 void int3_cycle_track_branch(C54xState *s, uint16_t exec_pc, uint16_t exec_op, int consumed);

@@ -60,16 +60,12 @@ static struct {
  * computed an A5/1 or A5/2 stream, *fn = the frame of that stream. */
 bool calypso_a5_dernier(uint32_t *fn)
 {
-    if (!calypso_a5_on() || !a5.dernier_algo)
+    if (/*FIGE*/!a5.dernier_algo)
         return false;
     *fn = a5.dernier_fn;
     return true;
 }
 
-bool calypso_a5_on(void)
-{
-    return /*FIGE*/1;
-}
 
 /* 114 bits 0/1 -> 8 words, bit 15 of the first word = first bit. */
 static void empaqueter(const ubit_t *b, uint16_t *w)
@@ -186,7 +182,7 @@ static void a5_calculer(C54xState *s, unsigned algo)
 
 bool calypso_a5_portw(C54xState *s, uint16_t pa, uint16_t val)
 {
-    if (!calypso_a5_on() || pa < A5_PA_CTRL || pa > A5_PA_CNT1)
+    if (/*FIGE*/pa < A5_PA_CTRL || pa > A5_PA_CNT1)
         return false;
     switch (pa) {
     case A5_PA_CTRL: {
@@ -220,7 +216,7 @@ bool calypso_a5_portw(C54xState *s, uint16_t pa, uint16_t val)
 bool calypso_a5_portr(C54xState *s, uint16_t pa, uint16_t *out)
 {
     (void)s;
-    if (!calypso_a5_on() || pa < A5_PA_CTRL || pa >= A5_PA_FLUX0 + A5_N_FLUX)
+    if (/*FIGE*/pa < A5_PA_CTRL || pa >= A5_PA_FLUX0 + A5_N_FLUX)
         return false;
     if (pa >= A5_PA_FLUX0)
         *out = a5.flux[pa - A5_PA_FLUX0];

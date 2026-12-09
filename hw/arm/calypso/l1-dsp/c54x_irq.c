@@ -16,10 +16,6 @@ void calypso_inth_arm_ack(void);
  *   retirer : once the firmware's INTM duty cycle is wide enough to catch the
  *             IT as it comes.
  */
-bool frame_it_level_on(void)
-{
-    return /*FIGE*/0;
-}
 /* @BEQUILLE - FRAME_IT_PRIO  (CALYPSO_FRAME_IT_PRIO, EQ1, default OFF)
  *   masque  : interrupt priority. Forces b=12 instead of ctz(pend) so the frame
  *             IT wins over BRINT0/bit 5; on the c54x, priority is fixed by the
@@ -27,18 +23,11 @@ bool frame_it_level_on(void)
  *   retirer : once BRINT0 and the frame IT no longer compete for the same
  *             window (BSP delivery at the right rate).
  */
-bool frame_it_prio_on(void)
-{
-    return /*FIGE*/0;
-}
 
 bool c54x_irq_level_check(C54xState *s)
 {
     /* Level hold: keep bit 12 pending in the IFR until the frame IT has been
      * vectored (vec 28), so the next INTM=0 window picks it up. */
-    if (g_frame_it_level && frame_it_level_on()) {
-        s->ifr |= (1u << 12);
-    }
     /* [2026-08-04] INT10n (bit 14) is a LEVEL line: the DMA line.
      *
      * CAL000 5.1 gives the sense of each line:
@@ -73,9 +62,6 @@ bool c54x_irq_level_check(C54xState *s)
     int b = __builtin_ctz(pend);          /* lowest set bit = highest priority */
     /* Priority: the frame IT (bit 12 / vec 28) outranks lower bits such as
      * BRINT0 (bit 5), which would steal the rare window and re-mask INTM. */
-    if (frame_it_prio_on() && (pend & (1u << 12))) {
-        b = 12;
-    }
     int vec = b + 16;                     /* C54x: maskable IMR bit b -> vector b+16 */
     /* Bit 3 is the DSP timer: the frame IT is raised on bit 12 / vector 28 at
      * the source, so vec = b + 16 holds with no exception. */
