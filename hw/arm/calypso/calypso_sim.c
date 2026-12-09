@@ -313,23 +313,30 @@ static void update_irq(CalypsoSim *s)
     else        qemu_irq_lower(s->irq);
 }
 
-#define RESP_DELAY_NS 1500000   /* ~1.5 ms: one byte at 9600 baud + margin */
+#define RESP_DELAY_NS 1500000   /* floor of a response: about one byte + margin */
 /* Delay proportional to the response size. With a fixed 1.5 ms per response, the whole
  * Magnetite SMS initialisation (4 x 176 bytes of EF_SMS, SMSP, CBMI) finishes before the
  * idle screen subscribes to E_SMS_READY (smsidle_start, end of power-on): the event is
  * lost, sms_initialised stays FALSE and the Messages menu stays on "Please wait"
- * (SmsRead_R_exec_cb). A real card at 9600 baud delivers ~1.04 ms per byte.
- * CALYPSO_SIM_US_OCTET (default 1040, 0 = fixed delay RESP_DELAY_NS). */
-static long us_octet(void)
+ * (SmsRead_R_exec_cb).
+ * Byte time from the clock the firmware programs in CONF1 (osmocom-bb calypso/sim.h):
+ * SCLK = 13 MHz / 4 (CONFSCLKDIV = 0) or / 8 (= 1); ETU = F / SCLK with F = 372 (ISO 7816-3
+ * default, CONFETUPERIOD = 0) or 512 (= 1); a character is 12 ETU (start, 8 data, parity,
+ * 2 guard). At 3.25 MHz and F = 372: 8737 bit/s, 1373.5 us per byte.
+ * CALYPSO_SIM_US_OCTET=N forces N us per byte (0 = fixed delay RESP_DELAY_NS). */
+static int64_t ns_octet(const CalypsoSim *s)
 {
-    static long us = -1;
-    if (us < 0) { const char *e = getenv("CALYPSO_SIM_US_OCTET"); us = (e && *e) ? atol(e) : 1040; }
-    return us;
+    static long force = -2;
+    if (force == -2) { const char *e = getenv("CALYPSO_SIM_US_OCTET"); force = (e && *e) ? atol(e) : -1; }
+    if (force >= 0) return (int64_t)force * 1000;
+    int64_t sclk = 13000000LL / ((s->conf1 & (1 << 5)) ? 8 : 4);
+    int64_t f = (s->conf1 & (1 << 7)) ? 512 : 372;
+    return 12 * f * 1000000000LL / sclk;
 }
 
-static int64_t resp_delai_ns(int n)
+static int64_t resp_delai_ns(const CalypsoSim *s, int n)
 {
-    int64_t d = (int64_t)n * us_octet() * 1000;
+    int64_t d = (int64_t)n * ns_octet(s);
     return d > RESP_DELAY_NS ? d : RESP_DELAY_NS;
 }
 
@@ -360,7 +367,7 @@ static void resp_fire(void *opaque)
 static void raise_rx_irq(CalypsoSim *s)
 {
     if (s->defer) {
-        timer_mod_ns(s->resp_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + resp_delai_ns(s->pend_len));
+        timer_mod_ns(s->resp_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + resp_delai_ns(s, s->pend_len));
         return;
     }
     update_irq(s);
@@ -719,7 +726,7 @@ static void apdu_tx_byte(CalypsoSim *s, uint8_t b)
     apdu_tx_byte_inner(s, b);
     s->defer = false;
     if (s->pend_len) {
-        timer_mod_ns(s->resp_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + resp_delai_ns(s->pend_len));
+        timer_mod_ns(s->resp_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + resp_delai_ns(s, s->pend_len));
     }
 }
 
@@ -902,9 +909,9 @@ void calypso_sim_reg_write(CalypsoSim *s, hwaddr off, uint16_t val)
          * and only then sets moderx to 6 (waiting for the ACK): a SIM task preempted
          * 1.5 ms between the two would receive the ACK in moderx 5 (stored as SW1), wait
          * for an ACK that no longer comes, SIM_ERR_WAIT, header resent -> loss of
-         * synchronisation (see APDU_ABANDON_NS). At 9600 baud a byte lasts ~1 ms
-         * (CALYPSO_SIM_US_OCTET), the header ~5 ms as on a real card. */
-        timer_mod_ns(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + (int64_t)us_octet() * 1000);
+         * synchronisation (see APDU_ABANDON_NS). A byte lasts 12 ETU (ns_octet, 1.37 ms
+         * at 3.25 MHz), the header ~7 ms as on a real card. */
+        timer_mod_ns(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + ns_octet(s));
         break;
     case CALYPSO_SIM_REG_MASKIT: {
 
