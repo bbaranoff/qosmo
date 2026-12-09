@@ -776,7 +776,11 @@ void calypso_bsp_off_mobile_a5fn(uint32_t tick, uint32_t fn)
      * frame off. RA_C (calypso_bsp_off_mobile_rac) is authoritative; a_a5fn only keeps the
      * dedicated alignment alive. CALYPSO_BSP_OFF_A5FN=1: a_a5fn also sets the offset. */
     g_a5fn_tick = tick; g_a5fn_vu = 1;
-    return;
+    if (g_off_mobile != INT64_MIN) return;
+    int64_t off = (int64_t)fn - (int64_t)tick;
+    if (off != g_off_mobile) {
+        g_off_mobile = off;
+    }
 }
 /* ... and the mobile's own truth: RA_C (TI L1 trace in rvinterf.log) gives the fn at which
  * IT sent its RACH. The trace only carries fn % 42432, so the multiple of 42432 of the
@@ -922,12 +926,11 @@ static int faux_air_gain(uint32_t tick, int limite)
 }
 static void faux_air_bruit(int16_t *iq, int n_ech)
 {
-    static double sigma = -1; static uint32_t x = 0x12345678u;
-    if (sigma < 0) {sigma = /*FIGE*/200.0; }
+static uint32_t x = 0x12345678u;
     for (int k = 0; k < 2 * n_ech; k++) {
         double u = 0;
         for (int j = 0; j < 4; j++) { x = x * 1664525u + 1013904223u; u += (double)(x >> 8) / 16777216.0; }
-        iq[k] = (int16_t)lrint((u - 2.0) * 1.732 * sigma);   /* sum of 4 uniforms ~ gaussian */
+        iq[k] = (int16_t)lrint((u - 2.0) * 1.732 * /*FIGE*/200.0);   /* sum of 4 uniforms ~ gaussian */
     }
 }
 /* Realistic air (CALYPSO_AIR_NIVEAUX=1, banc-rssi). Without it, every received burst is
@@ -1123,9 +1126,8 @@ static void trx_ul_ecrire(uint16_t *d, const uint8_t *bits, int *justes)
 }
 int calypso_bsp_trx_ul_prothese(uint16_t *dspdata, uint32_t tick, int w_page)
 {
-    static int actif = -1; static unsigned n_ok, n_pages, n_justes, n_ts1;
-    if (actif < 0) {actif = /*FIGE*/1; }
-    if (!actif || !g_trx_cale) return 0;
+static unsigned n_ok, n_pages, n_justes, n_ts1;
+    if (/*FIGE*/!g_trx_cale) return 0;
     (void)w_page;
     /* The page is selected by the parity of fn, not by d_dsp_page. The ARM W page (index
      * 0/1, toggles every frame) and the DSP page bit each start from 0 at their own reset:
@@ -1790,21 +1792,13 @@ static int pm_sur_cellule(void)
 }
 static void dma_trace(const char *ou)
 {
-    static int on = -1; static unsigned n; static int armee_p = -1, os_p = -1, len_p = -1;
-    if (on < 0) {on = /*FIGE*/0; }
-    if (!on || !g_dedie_ti || n >= 3000) return;
-    int armee = calypso_rhea_dma_rx_armed(), os = calypso_rhea_dma_one_shot(), len = calypso_rhea_dma_get_len_words() / 2;
-    if (armee == armee_p && os == os_p && len == len_p) return;
-    armee_p = armee; os_p = os; len_p = len; n++;
-    printf("  [dma] tick=%u %s: armed=%d one_shot=%d window=%d rif=%d\n", g_tick_courant, ou, armee, os, len, calypso_rif_level());
+    return;
 }
 void calypso_bsp_dma_trace(const char *ou) { dma_trace(ou); }
 /* trace of the armings and deposits in TI dedicated mode (calypso_rhea_dma.c [dma-arm], rx_burst [dma-dep]) */
 int calypso_bsp_dma_trace_on(void)
 {
-    static int on = -1; static unsigned n;
-    if (on < 0) {on = /*FIGE*/0; }
-    return on && g_dedie_ti && n++ < 20000;
+    return /*FIGE*/0;
 }
 unsigned long calypso_bsp_routeur_bilan(char *buf, size_t n)
 {
@@ -1826,10 +1820,9 @@ int calypso_bsp_nb_retenter(void)
          * TS2 burst of that frame falls into it (64 samples, never delivered as NB): one NB in two lost,
          * FACCH UA and SACCH lost -> Assignment Failure. The measurement is served (no NB redelivered),
          * one per tick, never on a pending DMA interrupt. CALYPSO_BSP_PM_TCH=0 disables. */
-        {
-            static int pm_tch = -1; static uint32_t t_pm = 0xffffffffu;
-            if (pm_tch < 0) {pm_tch = /*FIGE*/1; }
-            if (!pm_tch || t_pm == g_tick_courant) return 0;
+        if (g_dedie_tn > 0 && g_dedie_genre == BSP_DEDIE_TCH) {
+            static uint32_t t_pm = 0xffffffffu;
+            if (/*FIGE*/t_pm == g_tick_courant) return 0;
             if (!calypso_rhea_dma_rx_armed() || !calypso_rhea_dma_one_shot()) return 0;
             int nw = calypso_rhea_dma_get_len_words() / 2;
             if (nw <= 0 || nw >= 150) return 0;
@@ -1906,9 +1899,7 @@ static void bsp_bcch_calage(uint32_t tick, unsigned p, bool nb)
      * release; bsp_ccch_calage(), no longer held by the lock, then moved it by one frame and the
      * phone lost the cell it had just registered on. A gap between two calls is time spent outside
      * idle mode: the watchdog skips it. CALYPSO_BSP_BCCH_GARDE_DEDIE=0: old behaviour. */
-    {   static uint32_t prec; static int garde = -1;
-        if (garde < 0) {garde = /*FIGE*/1; }
-        if (garde && g_bcch_verrou && (uint32_t)(tick - prec) > 51u) g_bcch_vu_tick += tick - prec;
+    {   static uint32_t prec;        if (/*FIGE*/(g_bcch_verrou != 0) && (uint32_t)(tick - prec) > 51u) g_bcch_vu_tick += tick - prec;
         prec = tick;
     }
     if (p >= 1 && p <= 6) {
@@ -2182,15 +2173,12 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
      * continuously). Behind CALYPSO_BSP_TS0_DEBUG=1; by default, the first 20
      * deliveries then one in 5000, enough to see that the stream runs without
      * flooding the console. */
-    { static int ts0_dbg = -1;
-      if (ts0_dbg < 0) {ts0_dbg = /*FIGE*/0; }
-      static unsigned nl, nd;
+    {      static unsigned nl, nd;
       /* The frames of the dedicated channel are rare (4 in 51, plus the SACCH)
        * and only last for a connection: ALL of them are traced, up to 300,
        * independently of CALYPSO_BSP_TS0_DEBUG. It is the only way to compare
        * their window and margin with those of a BCCH block. */
-      bool trace = ts0_dbg ? (nl < 400 || nl % 5000 == 0 || fcch || sb || nwin > 0)
-                           : (nl < 20 || nl % 5000 == 0);
+      bool trace = /*FIGE*/(nl < 20 || nl % 5000 == 0);
       nl++;
       if (trame_dediee && nd < 300) { trace = true; nd++; }
       /* The first 400 normal BCCH frames (p51 2..5) tell which DMA window the ROM had
@@ -3366,17 +3354,13 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
      *   retirer : once calypso_iota_take_bdl_pulse() is fed by the TPU RX window
      *             and consumed on the live path (see TPU_RX_WIRE).
      */
-    { static int _db = -1; if (_db < 0) _db = /*FIGE*/0;
+    {
       /* MISSION-GATE: raise BRINT0 only while the DSP is actually on the FB/SB
        * mission (d_task_md), so the correlator wakeup lands at the right moment,
        * like the real "buffer received" on silicon.
        * FB=5 SB=6 TCH_FB=8 TCH_SB=9 (osmocom l1_environment.h). */
-      uint16_t _md = c54x_task_md(bsp.dsp);
-      int _fbsb = (_md == 5 || _md == 6 || _md == 8 || _md == 9);
-      if (_db && _fbsb && bsp.dsp && bsp.dsp->running && !(bsp.dsp->ifr & (1 << 5))) {
-        calypso_bsp_deliver(bsp.dsp, 21, 5);
-        if (bsp.dsp->idle) bsp.dsp->idle = false;
-      } }
+      c54x_task_md(bsp.dsp);
+       }
 
     /* RX-FBFLAGS on the LIVE path (rx_burst). The dispatcher at
      * 0x8d00 -> 0xa076 is PURE POLLING (BITF/BC on RAM), so no interrupt or INTM
@@ -3393,56 +3377,9 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
      *             so remove that one first.
      *   NB      : encloses POKE_TASK_MD and POKE_DISPATCH below.
      */
-    { static int _fbf = -1; if (_fbf < 0) _fbf = /*FIGE*/0;
-      uint16_t _mdf = c54x_task_md(bsp.dsp);
-      int _fbsbf = (_mdf == 5 || _mdf == 6 || _mdf == 8 || _mdf == 9);
-      if (_fbf && _fbsbf && bsp.dsp) {
-          { static unsigned _n; if (_n++ == 0) ; }
-          bsp.dsp->data[0x3fad] |= 0x8000;   /* master kernel gate  @0x8754 */
-          calypso_rxfb_fired = 1;   /* arms the 0x8753 probe on the c54x side */
-          bsp.dsp->data[0x3faa] |= 0x0104;   /* bit2+bit8           @0x886b/85/98 */
-          bsp.dsp->data[0x3fab] |= 0x0100;   /* bit8 (FBEN)         @0x888d */
-          bsp.dsp->data[0x3fae] |= 0x0100;   /* bit8                @0x90c8/ed/28 */
-          /* @BEQUILLE — POKE_TASK_MD (+ POKE_DISPATCH below)  (CALYPSO_POKE_TASK_MD,
-           *              atoi>0, but DEFAULT 1 WHEN THE VARIABLE IS ABSENT)
-           *   masque  : the task descriptor (d_task_md, API-RAM pages 0x0804/0x0818)
-           *             is never published to the DSP, so the CALA enters the
-           *             correlator with task_md=0, i.e. NO mission, and spins on
-           *             nothing. We write the FB/SB mission by hand into the two
-           *             API-RAM pages the DSP dispatcher reads; d_dsp_page already
-           *             has bit1 (task-ready) set, only task_md was missing.
-           *             POKE_DISPATCH goes further and replicates dsp_end_scenario.
-           *   retirer : once the write-page DMA reaches the DSP (task_md read from
-           *             0x0586+DB_W_D_TASK_MD); both pokes then become no-ops.
-           *   NB      : default ON, but nested inside the RX_FBFLAGS block, so it is
-           *             never reached without CALYPSO_RX_FBFLAGS.
-           */
-          { static int _pt = -1; if (_pt < 0) {_pt = /*FIGE*/1; }  /* default ON, =0 to disable */
-            if (_pt) { static unsigned _n;
-                       if (_n++ == 0) ;
-                       bsp.dsp->data[0x0804] = _mdf;   /* task_md page0 = mission (5=FB 6=SB) */
-                       bsp.dsp->data[0x0818] = _mdf; } /* task_md page1 */ }
-          /* POKE_DISPATCH replicates osmocom dsp_end_scenario (dsp.c:480):
-           * d_task_md on the current WRITE page plus d_dsp_page =
-           * B_GSM_TASK(0x0002)|w_page, ALTERNATING 2<->3 (native stays at 2, so
-           * w_page never flips). */
-          { static int _pd = -1; static uint16_t _wp = 0;
-            if (_pd < 0) {_pd = /*FIGE*/0; }
-            if (_pd) {
-                bsp.dsp->data[_wp ? 0x0818 : 0x0804] = _mdf;      /* d_task_md on the write page */
-                /* d_dsp_page is 0x08D4, not 0x08E2 (that is d_dsp_state), and the
-                 * ROM reads the API RAM, not data[]: calypso_c54x.c serves the
-                 * 0x0800+ range from api_ram. */
-                if (bsp.dsp->api_ram)
-                    bsp.dsp->api_ram[0x08D4 - 0x0800] = (uint16_t)(0x0002 | _wp);
-                else
-                    bsp.dsp->data[0x08D4] = (uint16_t)(0x0002 | _wp);
-                _wp ^= 1;                                         /* flip w_page (2<->3) */
-            } }
-          static unsigned _fbfn = 0;
-          if (_fbfn++ < 8)
-              ;
-      } }
+    {
+      c54x_task_md(bsp.dsp);
+       }
 
     /* @BEQUILLE — BSP_DISPATCH_FB (+ _TGT, _NOIMR, _ONESHOT)  (CALYPSO_BSP_DISPATCH_FB,
      *              EXISTS, default OFF ; calypso_wire.env:=1)

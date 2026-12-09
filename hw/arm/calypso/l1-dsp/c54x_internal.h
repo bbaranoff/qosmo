@@ -35,9 +35,6 @@ extern int c54x_rapide;   /* fast path, see calypso_c54x.h */
  * IRQ) and whatever feeds other processes (/dev/shm, side-bands) stays OUTSIDE
  * this switch, executed as is and in the same order. With CALYPSO_SONDES=1 the
  * output is identical to the unswitched one. */
-extern int c54x_sondes;
-void c54x_sondes_resoudre(void);
-#define C54X_SONDES (__builtin_expect(c54x_sondes > 0, 0))
 /* Counter of TAKEN (vectored) interrupts, all paths: replay at the top of
  * c54x_run, c54x_irq_level_check, c54x_interrupt_ex. Pure diagnostic counter,
  * always maintained (one increment per taken interrupt); it tells the

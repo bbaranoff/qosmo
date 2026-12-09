@@ -887,10 +887,8 @@ int c54x_exec_one(C54xState *s)
             if (is_call && src_pc == 0xb01e) {
                 /* CALA-FB: the dispatcher's NATIVE target plus d_task_md, logged
                  * BEFORE any reroute. */
-                { static int _cf = -1; static unsigned _cfn = 0;
-                  if (_cf < 0) _cf = /*FIGE*/0;
-                  if (_cf && _cfn < 40) { _cfn++;
-                       } }
+                {static unsigned _cfn = 0;
+                   }
                 static int _fbe = -1; static uint16_t _fbentry = 0x94f5;
                 if (_fbe < 0) {
                     /* @BEQUILLE — FB_ENERGY + FB_CORR_ENTRY  (CALYPSO_FB_ENERGY,
@@ -3976,12 +3974,9 @@ _fbe = /*FIGE*/0;
              * (PROM0 0x9aaa, TCH Viterbi metrics history read by the CHED 0x9ad3) copy data[0x2c00]
              * 16 times. Same mechanism as READA/MVPD/MACP (rpt_fresh, mvpd_src).
              * CALYPSO_MVK_RPT_ANCIEN=1 = dmad re-read at every repetition (MVKD and MVDK). */
-            {   static int mvk_ancien = -1;
-                if (mvk_ancien < 0) {mvk_ancien = /*FIGE*/0; }
-                if (!mvk_ancien && s->rpt_active) {
-                    if (s->rpt_fresh) s->rpt_fresh = false; else dmad = s->mvpd_src;
-                    s->mvpd_src = (uint16_t)(dmad + 1);
-                }
+            if (s->rpt_active) {
+                if (s->rpt_fresh) s->rpt_fresh = false; else dmad = s->mvpd_src;
+                s->mvpd_src = (uint16_t)(dmad + 1);
             }
             data_write(s, smem_addr, data_read(s, dmad));
             consumed = 2;
@@ -4033,12 +4028,9 @@ _fbe = /*FIGE*/0;
                 smem_addr = resolve_smem(s, op, &ind);  /* +post-modify AR */
             }
             /* SPRU172C MVDK: same DAR incrementing under RPT (see MVKD). */
-            {   static int mvk_ancien = -1;
-                if (mvk_ancien < 0) {mvk_ancien = /*FIGE*/0; }
-                if (!mvk_ancien && s->rpt_active) {
-                    if (s->rpt_fresh) s->rpt_fresh = false; else dmad = s->mvpd_src;
-                    s->mvpd_src = (uint16_t)(dmad + 1);
-                }
+            if (s->rpt_active) {
+                if (s->rpt_fresh) s->rpt_fresh = false; else dmad = s->mvpd_src;
+                s->mvpd_src = (uint16_t)(dmad + 1);
             }
             data_write(s, dmad, data_read(s, smem_addr));   /* MVDK : dmad <- Smem */
             consumed = 2;
@@ -4447,11 +4439,7 @@ _fbe = /*FIGE*/0;
              * sign extension); a different addr means resolve_smem after all. */
             uint16_t _pc = s->last_exec_pc;
             if (_pc >= 0xb05f && _pc <= 0xb078) {
-                static int _lt = -1; static unsigned _ltn = 0;
-                if (_lt < 0) _lt = /*FIGE*/0;
-                if (_lt && _ltn < 60) {
-                    _ltn++;
-                }
+static unsigned _ltn = 0;
             }
         }
         int64_t v;
@@ -4681,7 +4669,7 @@ _fbe = /*FIGE*/0;
              * calypso_c54x.c) and, with MVKD/MVDK under RPT, gives a correct speech BFI (replay:
              * 147/2875 instead of 2875/2875; bench: 200/3000, all on really bad frames or frames
              * stolen by the FACCH). CALYPSO_SQURS_MAC=1 forces the MAC decoding. */
-            {
+            if ((op & 0xFE00) == 0x3A00) {
                 int64_t sq = (int64_t)(int16_t)val * (int64_t)(int16_t)val;
                 if (s->st1 & ST1_FRCT) sq <<= 1;
                 if ((op >> 8) & 1) s->b = sext40(s->b - sq);
@@ -4689,9 +4677,7 @@ _fbe = /*FIGE*/0;
                 s->t = val;
                 return consumed + s->lk_used;
             }
-            static int poly_mac = -1;   /* CALYPSO_POLY_MAC=1: MAC decoding of POLY alone */
-            if (poly_mac < 0) {poly_mac = /*FIGE*/0; }
-            if (!poly_mac && (op & 0xFF00) == 0x3600) {
+            if ((op & 0xFF00) == 0x3600) {
                 int64_t ahi = (sext40(s->a) >> 16) & 0x1FFFF;          /* A(32-16), 17-bit operand */
                 if (ahi & 0x10000) ahi -= 0x20000;
                 int64_t prod = ahi * (int64_t)(int16_t)s->t;
@@ -4750,8 +4736,6 @@ _fbe = /*FIGE*/0;
                  * quantiser table is indexed at 0: every soft bit is stored +1.
                  * Shifting the product by k here says whether a k-bit larger
                  * scale is all that separates the decoder from the SI. */
-                { static int hk = -1; if (hk < 0) {hk = /*FIGE*/0; }
-                  if (hk && (s->pc == 0x8166 || s->pc == 0x816c || s->pc == 0x8175)) product <<= hk; }
                 product = (product + 0x8000) & ~0xFFFFLL;   /* [2026-09-21] rnd(): +2^15 then bits 15-0 cleared (isa_test 132: MPYR 0,B -> 0x6260000) */
                 if (sub & 1) s->b = sext40(product);
                 else         s->a = sext40(product);
@@ -5440,11 +5424,7 @@ _fbe = /*FIGE*/0;
                  * correlator at the dual MAC around PC=0xf170, showing Xmem (AR5,
                  * I/Q) and Ymem (AR3, reference), their addresses and values, plus
                  * T. Tells a DC reference (AR3) from an unfed I/Q buffer (AR5). */
-                static int _mp = -1; static unsigned _mpn = 0;
-                if (_mp < 0) _mp = /*FIGE*/0;
-                if (_mp && s->pc >= 0xf150 && s->pc <= 0xf190 && _mpn < 80) {
-                    _mpn++;
-                }
+static unsigned _mpn = 0;
             }
             /* Post-modify (SPRU131G Table 5-8) */
             switch (xmod_d) {

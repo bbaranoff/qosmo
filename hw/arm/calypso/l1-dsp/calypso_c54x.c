@@ -25,12 +25,6 @@ int c54x_rapide = 0;
 
 /* Switch of the pure probes, see c54x_internal.h. Resolved once; a caller
  * (main.c of c54x_exe, -vvvv) may have set it beforehand. */
-int c54x_sondes = -1;
-void c54x_sondes_resoudre(void)
-{
-    if (c54x_sondes >= 0) return;
-    c54x_sondes = /*FIGE*/0;
-}
 
 /* ANNEAU-EXEC + dump on SP-CORRUPT (e.g. "SP-CORRUPT pc=0xeac9 op=0xe58b sp
  * 0x5ac0 -> 0x0004", PDROM 0xeac6 STM #0x2ba3,AR2 ; 0xeac8 RPT #16 ; 0xeac9
@@ -467,7 +461,6 @@ int c54x_run(C54xState *s, int n_insns)
     /* Head probes (one pass per call, but the bench and the replay call
      * c54x_run in slices of 1 to 64 instructions): all pure, behind the
      * switch. */
-    if (__builtin_expect(c54x_sondes < 0, 0)) c54x_sondes_resoudre();
        /* C54X_SONDES : sondes de tete */
 
     while (executed < n_insns && s->running && !s->idle) {
@@ -585,7 +578,7 @@ int c54x_run(C54xState *s, int n_insns)
          * loop: no prog_fetch when that block is off. Under C54X_SONDES it is
          * kept, so that the OVLY-SCRATCH arming message (first call of
          * c54x_ovly_bas) comes out at the same place. */
-        (c54x_rapide && !C54X_SONDES) ? 0 : prog_fetch(s, s->pc);
+        (/*FIGE*/(c54x_rapide != 0)) ? 0 : prog_fetch(s, s->pc);
 
         /* [2026-09-23] Sondes pures EB04 .. BOOT trace, derriere l'interrupteur. */
            /* C54X_SONDES : EB04 .. BOOT trace */
@@ -604,8 +597,6 @@ int c54x_run(C54xState *s, int n_insns)
          * TEST_3FCD crutch it contains stays active. */
         if (exec_pc >= 0x0100 && exec_pc <= 0x0160) {
             static unsigned ot = 0; 
-            if (C54X_SONDES && ot++ < 90)
-                ;
         }
         if (exec_pc == 0xa4e4) {
             /* @BEQUILLE - INIT_435B (+ SEED_52FD)  (CALYPSO_INIT_435B_OFF=0 => ACTIVE;
@@ -779,9 +770,6 @@ int c54x_run(C54xState *s, int n_insns)
              *   remove  : as soon as the ARM handshake (ARM2DSP_BGEN) gets the flow past
              *             0xddf5 and the native setter 0xde9c runs.
              */
-            { static int fg = -1; if (fg < 0) {fg = /*FIGE*/0; }
-              if (fg && !(fl & 0x0002)) { s->data[0x3f70] = (uint16_t)(fl | 0x0002); fl = s->data[0x3f70];
-                static unsigned fgc = 0; if (fgc++ < 8) ; } }
             /* WAIT-TEST (probe) behind the switch; FORCE_GOLIVE above stays
              * active. */
         }
@@ -912,12 +900,7 @@ int c54x_run(C54xState *s, int n_insns)
          * where it actually runs. */
         uint16_t sd_lhi = 0, sd_llo = 0;
         uint8_t  sd_sub = (exec_op >> 8) & 0xFF;
-        int sd_armed = C54X_SONDES && (sd_sub == 0x5a || sd_sub == 0x5b
-                        || sd_sub == 0x5e || sd_sub == 0x5f);   /* [2026-09-23] sonde */
-        if (sd_armed) {
-            sd_lhi = s->data[s->ar[5]];
-            sd_llo = s->data[(uint16_t)(s->ar[5] + 1)];
-        }
+/* [2026-09-23] sonde */
         /* PISTE-PC: step-by-step trace of a PC RANGE, with the real opcode as
          * the core sees it and the registers BEFORE execution. Env:
          * CALYPSO_PISTE_LO / CALYPSO_PISTE_HI / CALYPSO_PISTE_N (default 400).
@@ -1192,10 +1175,7 @@ int c54x_run(C54xState *s, int n_insns)
              * 20 log lines.
              */
             if (exec_pc == 0xb01c) {
-                static int _ft = -2; static unsigned _ftn = 0;
-                if (_ft == -2) {
-                    _ft = /*FIGE*/(-1);
-                }
+static unsigned _ftn = 0;
                 /* A reception command is never a single word. osmocom-bb
                  * calypso/dsp.c:479 has three fields:
                  *     void dsp_load_rx_task(task, burst_id, tsc) {
@@ -1221,68 +1201,6 @@ int c54x_run(C54xState *s, int n_insns)
                  * HardwareCalypsoDSP). TSC: CALYPSO_FORCE_TASK_TSC, default 7 (the
                  * BCC measured on this network).
                  */
-                if (_ft >= 0 && s->data[0x0800] == 0 && s->data[0x0814] == 0 &&
-                    s->data[0x0804] == 0 && s->data[0x0818] == 0) {
-                    static unsigned _fbid = 0;
-                    /* Keep our OWN page counter: d_dsp_page is reset to 0 by
-                     * every L1-RESET (30 times per minute, measured), so
-                     * reading it back would always yield page 0. The firmware
-                     * keeps w_page in ARM RAM and flips it at the end of each
-                     * scenario; do the same. */
-                    static unsigned _fpg = 0;
-                    unsigned pg   = _fpg & 1u;
-                    uint16_t base = pg ? 0x0814 : 0x0800;
-                    uint16_t ctrl = pg ? 0x0824 : 0x0810;
-                    uint16_t bid  = (uint16_t)(_fbid++ & 3u);
-
-                    /* These three writes must hit BOTH data[] and api_ram[]:
-                     * for any address inside the API window the DSP reads
-                     * api_ram[], not data[]:
-                     *     data_read_locked():
-                     *       if (addr >= C54X_API_BASE && addr < ...+C54X_API_SIZE)
-                     *           v = s->api_ram[addr - C54X_API_BASE];
-                     * Writing data[] alone lands the forced task in an array
-                     * nobody reads. Measured (LD-TRACE probe):
-                     *     pc=0xb05f addr=0x0814 data[addr]=0x0018 val_lue=0x0000
-                     * The resolved address is right and data[] does hold 24
-                     * (ALLC), yet the read returns 0. The whole measured chain
-                     * follows: the dispatcher compares 0 against the constants
-                     * 12/30/34, bails out at the first branch to 0xb077, the
-                     * index resolution is never reached, index 41 (RX arming,
-                     * 0xa5cd) is never requested, and A_CD-WR stays 0.
-                     *
-                     * This makes the FORCE_TASK crutch above EFFECTIVE; it does
-                     * not make it legitimate. */
-                    s->data[base + 0] = (uint16_t)_ft;         /* d_task_d      */
-                    s->data[base + 1] = bid;                   /* d_burst_d     */
-                    s->data[ctrl]    |= (uint16_t)(/*FIGE*/7); /* d_ctrl_system */
-                    if (s->api_ram) {
-                        s->api_ram[base + 0 - C54X_API_BASE] = (uint16_t)_ft;
-                        s->api_ram[base + 1 - C54X_API_BASE] = bid;
-                        s->api_ram[ctrl - C54X_API_BASE]    |= (uint16_t)(/*FIGE*/7);
-                    }
-
-                    /* End of scenario. Without it, a page is filled that
-                     * nobody opens. Exact port of dsp_end_scenario()
-                     * (osmocom-bb calypso/dsp.c:466):
-                     *     ndb->d_dsp_page = B_GSM_TASK | w_page;   // announce
-                     *     w_page ^= 1;                             // flip
-                     *     tpu_dsp_frameirq_enable(); tpu_frame_irq_en(1,1);
-                     * B_GSM_TASK = (1 << 1) = 0x0002 (l1_environment.h:249) and
-                     * the page is bit 0, so d_dsp_page is 0x0002 or 0x0003.
-                     * The third part, the frame interrupt, is already faithful
-                     * here: calypso_tpu.c tests TPU_CTRL_DSP_EN then
-                     * ICTRL_DSP_FRAME active-low, exactly what the firmware
-                     * sets. */
-                    s->data[0x08D4] = (uint16_t)(0x0002u | pg);
-                    if (s->api_ram) {
-                        s->api_ram[0x08D4 - 0x0800] = (uint16_t)(0x0002u | pg);
-                    }
-                    _fpg ^= 1u;                                /* w_page ^= 1 */
-
-                    if (_ftn++ < 20)
-                        ;
-                }
             }
 
             /* Mutual exclusion: in "init" mode the graft in
@@ -1321,72 +1239,14 @@ int c54x_run(C54xState *s, int n_insns)
             /* DARAM-DUMP (CALYPSO_DARAM_DUMP): writes the correlator input
              * buffer as binary IQ16, so tools/corr_iq.py --src bursts can
              * measure coherence and dphi instead of judging by eye. */
-            static int _dd = -1; static FILE *_ddf = NULL; static unsigned _ddn = 0;
+static FILE *_ddf = NULL; static unsigned _ddn = 0;
             static uint16_t _ddpc = 0x9ac0; static unsigned _ddmax = 200;
             static uint16_t _ddaddr = 0x2a00;   /* recorded base, see CALYPSO_DARAM_DUMP_ADDR */
-            if (_dd < 0) {
-                _dd = /*FIGE*/0;
-            }
             /* Record only the passes that are searching for FCCH. Without
              * this guard the _ddmax budget is spent during boot, while
              * d_fb_mode (0x08f9) is 0, so the dump never shows the FB phase and
              * reads as "the buffer never contains FCCH".
              * CALYPSO_DARAM_DUMP_ANYMODE=1 records everything. */
-            if (_dd && _ddf && exec_pc == _ddpc && _ddn < _ddmax &&
-                (/*FIGE*/s->data[0x08f9] != 0)) {
-                unsigned char hdr[12];
-                unsigned nw = 296;   /* 296 words = 148 I/Q pairs */
-                hdr[0]='I'; hdr[1]='Q'; hdr[2]='1'; hdr[3]='6';
-                unsigned _fnv = calypso_daram_last_fn;   /* real GSM fn of the last deposit */
-                hdr[4]=(unsigned char)(_fnv & 0xff); hdr[5]=(unsigned char)((_fnv >> 8) & 0xff);
-                hdr[6]=(unsigned char)((_fnv >> 16) & 0xff); hdr[7]=(unsigned char)((_fnv >> 24) & 0xff);
-                hdr[8]=0;
-                hdr[9]=(unsigned char)(nw & 0xff); hdr[10]=(unsigned char)((nw >> 8) & 0xff);
-                hdr[11]=0;
-                fwrite(hdr, 1, 12, _ddf);
-                for (unsigned _k = 0; _k < nw; _k++) {
-                    uint16_t _v = s->data[_ddaddr + _k];
-                    unsigned char _b[2]; _b[0]=(unsigned char)(_v & 0xff); _b[1]=(unsigned char)(_v >> 8);
-                    fwrite(_b, 1, 2, _ddf);
-                }
-                /* DARAM-SANITY: in-run verdict on what was just dumped.
-                 * coh = |Sum z[k+1].conj(z[k])| / Sum |z[k+1]||z[k]|;
-                 * dphi = arg(Sum ...). The FB kernel wants FCCH at 1 SPS, so
-                 * dphi = +pi/2 (+1.571); +0.393 means 4 SPS undecimated, and
-                 * the verdict string names the remedy. */
-                if (_ddn == 0 || (_ddn % 50) == 0) {
-                    double ar = 0, ai = 0, dn = 0, en = 0;
-                    unsigned np = nw / 2;
-                    for (unsigned _k = 1; _k < np; _k++) {
-                        double i0 = (int16_t)s->data[_ddaddr + 2*(_k-1)];
-                        double q0 = (int16_t)s->data[_ddaddr + 2*(_k-1) + 1];
-                        double i1 = (int16_t)s->data[_ddaddr + 2*_k];
-                        double q1 = (int16_t)s->data[_ddaddr + 2*_k + 1];
-                        ar += i1*i0 + q1*q0; ai += q1*i0 - i1*q0;
-                        dn += sqrt((i0*i0 + q0*q0) * (i1*i1 + q1*q1));
-                        en += i1*i1 + q1*q1;
-                    }
-                    double coh  = dn > 0 ? sqrt(ar*ar + ai*ai) / dn : 0.0;
-                    double dphi = atan2(ai, ar);
-                    double rms  = np > 1 ? sqrt(en / (double)(np - 1)) : 0.0;
-                    double ad   = fabs(dphi);
-                    const char *v;
-                    if (rms < 1.0)                        v = "EMPTY (buffer not fed)";
-                    else if (coh > 0.90 && ad > 1.37 && ad < 1.77)
-                        v = (dphi > 0) ? "FCCH @1SPS OK -- this is what the kernel looks for"
-                                       : "FCCH @1SPS MIRROR -> CALYPSO_DL_IQ_CONJ=1";
-                    else if (coh > 0.90 && ad > 0.29 && ad < 0.49)
-                        v = "4 SPS NOT DECIMATED -> CALYPSO_BSP_IQ_DECIM=4 (and FB_IQ_OWNS=0)";
-                    else if (coh > 0.90 && ad < 0.29)
-                        v = "oversampled (>4 SPS) or not a tone -> check the source";
-                    else                                  v = "NOISE/DATA -- not an FCCH tone";
-                    static unsigned _prevwr = 0;
-                    _prevwr = calypso_daram_wr_count;
-                }
-                if (++_ddn >= _ddmax) {
-                     fclose(_ddf); _ddf = NULL;
-                } else ;
-            }
         }
         /* [2026-09-23] Sondes pures DETECTOR-RUN .. BOOT-BRANCH. */
            /* C54X_SONDES : DETECTOR-RUN .. BOOT-BRANCH */
@@ -1543,20 +1403,13 @@ int c54x_run(C54xState *s, int n_insns)
          * A/B, on by default. The firmware starts the timer (clearing TSS) and
          * configures PRD/TDDR. */
         {
-            {
-                /* @BEQUILLE - TINT0_PERINSN  (CALYPSO_TINT0_PERINSN, EXISTS, default OFF)
-                 *   masks   : the absence of a DSP time base. Fires TINT every 2000
-                 *             insns, unrelated to the TDMA cadence.
-                 *   remove  : superseded by the faithful TIMER0 tick just below.
-                 *   TRAP    : this code IS executed; only the absence of the environment
-                 *             variable keeps it quiet.
-                 */
-                static int _t0pi = -1; if (_t0pi < 0) _t0pi = /*FIGE*/0;
-        if (_t0pi) {
-                    static unsigned _t0c = 0;
-                    if (++_t0c >= 2000) { _t0c = 0; c54x_fire_tint(s); }
-                }
-            }
+            /* @BEQUILLE - TINT0_PERINSN  (CALYPSO_TINT0_PERINSN, EXISTS, default OFF)
+             *   masks   : the absence of a DSP time base. Fires TINT every 2000
+             *             insns, unrelated to the TDMA cadence.
+             *   remove  : superseded by the faithful TIMER0 tick just below.
+             *   TRAP    : this code IS executed; only the absence of the environment
+             *             variable keeps it quiet.
+             */
             /* @BEQUILLE - TINT0_MASTER  (CALYPSO_TINT0_MASTER, EXISTS, default OFF
              *              outside the WIRE profile - calypso.env/wire.env only set it
              *              under CALYPSO_WIRE=1)
@@ -1781,7 +1634,6 @@ C54xState *c54x_init(void)
 {
     C54xState *s = calloc(1, sizeof(C54xState));
     if (!s) return NULL;
-    c54x_sondes_resoudre();   /* switch of the pure probes */
     return s;
 }
 

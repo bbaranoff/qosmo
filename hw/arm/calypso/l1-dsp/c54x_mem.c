@@ -162,26 +162,6 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
      *   val & 0x8000 == 0 while RX-FBFLAGS set it -> a per-frame clearer
      *   (76f8 3fad 0000, XPC=0 at 0xace8/0xad04/0xad24 or XPC=2 overlay at
      *   0x28040/0x282d0) wiped it between the BSP write and the DSP sweep. */
-    if (addr == 0x3fad && s->pc == 0x8753 && calypso_rxfb_fired) {  /* gated on RX-FBFLAGS having actually set 3fad bit15 */
-        static int p3_en = -1; static unsigned p3_n = 0;
-        if (p3_en < 0) p3_en = /*FIGE*/0;
-        if (p3_en && p3_n < 200) {
-            p3_n++;
-        }
-        /* @BEQUILLE - FORCE_3FAD_KERNEL  (CALYPSO_FORCE_3FAD_KERNEL, default OFF)
-         *   masque  : the producer of the "burst ready" flag data[0x3fad] bit15.
-         *             A per-frame clearer (76f8 3fad 0000) wipes it between the
-         *             BSP write and the DSP sweep; this re-sets it on the read
-         *             path at 0x8753 so the BITF sees TC=1 -> CC 0xa0a0 ->
-         *             kernel 0xa076.
-         *   retirer : once the native setter (RX/BRINT0 chain) holds bit15 until
-         *             the BITF at 0x8753, i.e. when PROBE_3FAD_GATE sees bit15=1
-         *             without this gate.
-         *   NB      : conditioned on calypso_rxfb_fired, set by CALYPSO_RX_FBFLAGS.
-         */
-        { static int _fk = -1; if (_fk < 0) _fk = /*FIGE*/0;
-          if (_fk && calypso_rxfb_fired) s->data[0x3fad] |= 0x8000; }
-    }
 
     return s->data[addr];
 }
@@ -1085,11 +1065,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
         if (s->api_ram)
             s->api_ram[woff] = val;
         {   /* FBDET-API, DSP side: api_ram writes to d_fb_det / a_sync_demod. */
-            static int _fa = -1; static unsigned _fan = 0;
-            if (_fa < 0) _fa = /*FIGE*/0;
-            if (_fa && woff >= 0xF8 && woff <= 0xFD && _fan < 40) {
-                _fan++;
-            }
+static unsigned _fan = 0;
         }
         /* === DSP->ARM STATUS / DEMOD probe (CCCH chain tracing) ===
          * Track DSP writes to the four critical mailbox regions :
