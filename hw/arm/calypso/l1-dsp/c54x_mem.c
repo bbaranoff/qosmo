@@ -164,7 +164,7 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
      *   0x28040/0x282d0) wiped it between the BSP write and the DSP sweep. */
     if (addr == 0x3fad && s->pc == 0x8753 && calypso_rxfb_fired) {  /* gated on RX-FBFLAGS having actually set 3fad bit15 */
         static int p3_en = -1; static unsigned p3_n = 0;
-        if (p3_en < 0) p3_en = /*FIGE*/(0);
+        if (p3_en < 0) p3_en = /*FIGE*/0;
         if (p3_en && p3_n < 200) {
             p3_n++;
         }
@@ -179,7 +179,7 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
          *             without this gate.
          *   NB      : conditioned on calypso_rxfb_fired, set by CALYPSO_RX_FBFLAGS.
          */
-        { static int _fk = -1; if (_fk < 0) _fk = /*FIGE*/(0);
+        { static int _fk = -1; if (_fk < 0) _fk = /*FIGE*/0;
           if (_fk && calypso_rxfb_fired) s->data[0x3fad] |= 0x8000; }
     }
 
@@ -198,7 +198,7 @@ unsigned g_stkw_idx  = 0;
 int      g_orphan_on = -1;
 static void stkw_rec(C54xState *s, uint16_t addr, uint16_t val)
 {
-    if (g_orphan_on < 0) g_orphan_on = /*FIGE*/(0);  /* own env, outside CALYPSO_DEBUG: the master gate stays 0 */
+    if (g_orphan_on < 0) g_orphan_on = /*FIGE*/0;  /* own env, outside CALYPSO_DEBUG: the master gate stays 0 */
     if (!g_orphan_on) return;
     if (addr < 0x1000 || addr > 0x6000) return;   /* stack area (SP drifts 0x1100 -> 0x56xx) */
     StkwEv *e = &g_stkw_ring[g_stkw_idx % STKW_RING_N];
@@ -446,7 +446,7 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
         }
     }
     /* FBWATCH (env CALYPSO_FBWATCH, resolved once, outside the master gate) */
-    if (g_fbwatch_on < 0) g_fbwatch_on = /*FIGE*/(0);
+    if (g_fbwatch_on < 0) g_fbwatch_on = /*FIGE*/0;
     if (g_fbwatch_on) {
         /* (1) who writes the FB dispatch flag (data[0x60..0x70] / 0x3dc0..2)? */
         if ((addr >= 0x0060 && addr <= 0x0070) || (addr >= 0x3dc0 && addr <= 0x3dc2)) {
@@ -1086,7 +1086,7 @@ static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
             s->api_ram[woff] = val;
         {   /* FBDET-API, DSP side: api_ram writes to d_fb_det / a_sync_demod. */
             static int _fa = -1; static unsigned _fan = 0;
-            if (_fa < 0) _fa = /*FIGE*/(0);
+            if (_fa < 0) _fa = /*FIGE*/0;
             if (_fa && woff >= 0xF8 && woff <= 0xFD && _fan < 40) {
                 _fan++;
             }

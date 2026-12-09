@@ -177,8 +177,7 @@ static unsigned rif_bp_max_skip(void)
     static int v = -1;
     if (v < 0) {
         v = /*FIGE*/200;
-        if (v <= 0)
-            v = 200;   /* a valve at 0 would be a guaranteed stall */
+           /* a valve at 0 would be a guaranteed stall */
     }
     return (unsigned)v;
 }
@@ -369,9 +368,7 @@ void calypso_rif_rx_burst(C54xState *s, const uint16_t *w, int n)
      * symbols per frame across frame boundaries. Overrun is a real overflow of
      * the staging area. CALYPSO_RIF_REPLACE=1 restores the old
      * replace-and-backpressure behaviour for A/B. */
-    static int remplace = -1;
-    if (remplace < 0) remplace = /*FIGE*/NULL ? 1 : 0;
-    if (!remplace && !calypso_rhea_dma_rx_armed()) {
+    if (/*FIGE*/!calypso_rhea_dma_rx_armed()) {
         /* [2026-09-20] No receive window open (DMA2 disabled, or its one-shot
          * window already filled): on silicon the radio is off between windows
          * and those samples never exist. Queueing them would put a stale
@@ -379,7 +376,7 @@ void calypso_rif_rx_burst(C54xState *s, const uint16_t *w, int n)
         rif.n_muets++;
         return;
     }
-    if (!remplace) {
+    {
         int reste = rif.stage_n - rif.stage_pos;
         if (reste < 0) reste = 0;
         if (reste && rif.stage_pos)
@@ -397,35 +394,6 @@ void calypso_rif_rx_burst(C54xState *s, const uint16_t *w, int n)
         rif.stage_n += n;
         rif_refill();
         rif.n_burst++;
-    } else {
-    /* The previous burst was not fully consumed: a real receiver overrun,
-     * counted rather than hidden. */
-    if (rif.stage_pos < rif.stage_n) {
-        rif.rsrfull = true;
-        if (rif.n_overrun++ < 10)
-            ;
-
-        /* @BEQUILLE RIF_BACKPRESSURE — see rif_backpressure_on() above.
-         * REFUSE the new burst instead of overwriting, so the DSP has time to
-         * consume the 296 words instead of the ~4 it otherwise drains. RSRFULL
-         * stays set: the firmware keeps the trace of the problem.
-         * [2026-08-04] Apply back-pressure ONLY when a drain path is armed.
-         * Measured: `RDMA_MASK=1` on 36 of the 52 sampled `[rif] burst #`
-         * lines, so the receiver is unarmed half of the time. Refusing a burst
-         * then is HARMFUL: the stale staging buffer is never drained, so fresh
-         * bursts are dropped until the valve forces one through (measured: 38
-         * BP-FORCE, with `292/296 mots encore a lire` unchanged after 200
-         * refusals). With nothing armed, the hardware behaviour — overwrite —
-         * is the right one. */
-    }
-    rif.bp_run = 0;
-
-    memcpy(rif.stage, w, (size_t)n * sizeof(uint16_t));
-    rif.stage_n = n;
-    rif.stage_pos = 0;
-    rif.fifo_n = 0;
-    rif_refill();
-    rif.n_burst++;
     }   /* CALYPSO_RIF_REPLACE */
 
     /* §12.6 bits 11/13: the FIRMWARE picked the mode, not this model. */

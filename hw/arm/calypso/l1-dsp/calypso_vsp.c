@@ -105,7 +105,7 @@ long calypso_vsp_trame(C54xState *dsp, calypso_vsp_courir_fn courir, uint32_t fn
              * that lag: beyond it the read position jumps to half of it, and the jump
              * is counted. */
             static uint32_t ul_max_ech;
-            if (!ul_max_ech) {                ul_max_ech = /*FIGE*/960; if (ul_max_ech < 160) ul_max_ech = 160; }
+            if (!ul_max_ech) {                ul_max_ech = /*FIGE*/960;  }
             uint32_t file = ecrit - v.lu_ul;
             if (file > v.file_ul_max) v.file_ul_max = file;
             if (file > ul_max_ech) { v.lu_ul = ecrit - ul_max_ech / 2; v.saut_ul++; }

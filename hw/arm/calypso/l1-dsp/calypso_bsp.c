@@ -794,7 +794,7 @@ void calypso_bsp_dfn_observe(uint32_t tick, uint16_t dfn, uint16_t task_d)
 {
     static int on = -1, k = 0, d_prec = 99, n_meme; static unsigned n_log;
     if (on < 0) { const char *e = /*FIGE*/NULL; on = !(e && *e == '0');
-                  e = /*FIGE*/NULL; k = (e && *e) ? atoi(e) : 0; }
+                  e = /*FIGE*/NULL; k = /*FIGE*/0; }
     if (!on || dfn == 0 || !(task_d & 0x7fff) || g_ts0_offset == INT64_MIN) return;
     unsigned f104 = (unsigned)(dfn >> 8);
     if (f104 >= 104) return;
@@ -1022,7 +1022,7 @@ static const uint8_t *air_ul_bits(uint32_t fn, unsigned tn)
 static void air_bruit(int16_t *iq, int n_ech)
 {
     static double sigma = -1; static uint32_t x = 0x9e3779b9u;
-    if (sigma < 0) sigma = 30000.0 * pow(10.0, (/*FIGE*/-70.0) / 20.0);
+    if (sigma < 0) sigma = /*FIGE*/30000.0 * pow(10.0, -3.5);
     for (int k = 0; k < 2 * n_ech; k++) {
         double u = 0;
         for (int j = 0; j < 4; j++) { x = x * 1664525u + 1013904223u; u += (double)(x >> 8) / 16777216.0; }
@@ -1219,7 +1219,7 @@ int calypso_bsp_trx_calage(uint32_t fn_sb, uint32_t tick)
     static int actif = -1, delta = -3;   /* -3: BTS_RX_LAG 4 of the patched trx firmware (prim_bts.c); -1 for the original firmware */
     if (actif < 0) {
         const char *e = /*FIGE*/NULL; actif = (e && *e == '1') ? 1 : 0;
-        e = /*FIGE*/NULL; if (e && *e) delta = atoi(e);
+        e = /*FIGE*/NULL; 
     }
     if (!actif) return 0;
     int64_t off = ((int64_t)fn_sb + delta - (int64_t)tick) % (int64_t)BSP_FN_MAX; if (off < 0) off += BSP_FN_MAX;
@@ -1595,10 +1595,9 @@ static void sb_moduler(const uint8_t *bits, int16_t *dst, uint32_t fn)
     static double sym = -2, dec = -2, sigma = -2;
     if (sym == -2) {
         const char *e;
-        e = /*FIGE*/NULL;   sym   = (e && *e) ? atof(e) : 1.0;
-        e = /*FIGE*/NULL;   dec   = (e && *e) ? atof(e) : 0.35;
-        e = /*FIGE*/NULL; sigma = (e && *e) ? atof(e) : 3000.0;
-        if (dec < 0 || dec >= 1.0) dec = 0.5;
+        e = /*FIGE*/NULL;   sym   = /*FIGE*/1.0;
+        e = /*FIGE*/NULL;   dec   = /*FIGE*/0.35;
+        e = /*FIGE*/NULL; sigma = /*FIGE*/3000.0;
     }
     gmsk_moduler(bits, 148, 30000, 0.0, dec, dst);
     if (sym != 0.0) gmsk_elargir(dst, 148, sym);
@@ -1724,7 +1723,7 @@ static int nb_amp(uint32_t tick)
     static int on = -1; static double ref;
     static unsigned long n, n_ecrete; static int g_min = 999, g_max = -999;
     if (on < 0) { const char *e = /*FIGE*/NULL; on = !(e && *e == '0');
-                  e = /*FIGE*/NULL; ref = (e && *e) ? atof(e) : 148.0; }
+                  e = /*FIGE*/NULL; ref = /*FIGE*/148.0; }
     if (!on) return 30000;
     int g = faux_air_gain(tick, 1250);
     if (g == -999) return 30000;
@@ -1745,10 +1744,7 @@ static void nb_moduler(const uint8_t *bits, int16_t *iq, int marge)
 }
 static int nb_marge_ti(void)
 {
-    static int nb_marge = -1;
-    if (nb_marge < 0) {nb_marge = /*FIGE*/2;
-                        if (nb_marge < 0 || nb_marge > 3) nb_marge = 3; }
-    return nb_marge;
+    return /*FIGE*/2;
 }
 /* the armed measurement window receives enough to complete (the ROM then arms the next one): the head of
  * the last kept burst if the measurement targets the cell (its power is the right one), filler otherwise */
@@ -2113,10 +2109,7 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
     /* CALYPSO_BSP_NB_MARGE: the TI L1 aims at an NB TOA of 3 (l1ctl_toa_update: ISH =
      * estimated_TOA - 16 qbits); with margin 3 the DSP measures 5, hence +8 qbits of tpu_offset
      * every period without end (the bench does not move the burst). Magnetite: 1. */
-    static int nb_marge = -1;
-    if (nb_marge < 0) {nb_marge = /*FIGE*/2;
-                        if (nb_marge < 0 || nb_marge > 3) nb_marge = 3; }
-    int marge = nwin >= 190 ? 21 : nwin >= 150 ? nb_marge : 0;
+    int marge = nwin >= 190 ? 21 : nwin >= 150 ? /*FIGE*/2 : 0;
     /* fake air: NB window (start of frame) -> synthesizer programmed before 1250 qbits;
      * SB window (end of frame), PM or continuous -> last programming of the frame. */
     bool hors_freq = false;
@@ -2387,8 +2380,8 @@ static void bsp_ts0_service(uint32_t tick_fn)
              * and are never played. */
             static int rattrape = -1, marge_r = 2, seuil_r = 30;
             if (rattrape < 0) { const char *e = /*FIGE*/NULL; rattrape = (e && *e == '1');
-                                e = /*FIGE*/NULL; if (e && *e) marge_r = atoi(e);
-                                e = /*FIGE*/NULL; if (e && *e) seuil_r = atoi(e);
+                                e = /*FIGE*/NULL; 
+                                e = /*FIGE*/NULL; 
                                 if (seuil_r <= marge_r) seuil_r = marge_r + 1; }
             int32_t retard = (int32_t)(g_ts0_fn_max - (uint32_t)w);
             /* [2026-12-03] TI FIRMWARE: NEVER IN DEDICATED MODE (CALYPSO_BSP_RATTRAPE_DEDIE=1 to
@@ -3235,7 +3228,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
                (int)calypso_rhea_dma_one_shot(), calypso_rhea_dma_get_len_words() / 2);
     if (calypso_rhea_dma_one_shot() && calypso_rhea_dma_get_len_words() / 2 > 0 &&
         calypso_rhea_dma_get_len_words() / 2 < 150)
-        bsp_pm_mav_noter(iq, n_int16, g_air_k_der);   /* measurement window: see calypso_bsp_rssi_apm_k() */
+        bsp_pm_mav_noter(iq, n_int16, /*FIGE*/1.0);   /* measurement window: see calypso_bsp_rssi_apm_k() */
 
     /* [2026-09-20] FULL TIMESLOT. A bare 148-symbol burst (296 words) is padded
      * with the 8.25 guard symbols of its timeslot (156 symbols, 157 on
@@ -3373,7 +3366,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
      *   retirer : once calypso_iota_take_bdl_pulse() is fed by the TPU RX window
      *             and consumed on the live path (see TPU_RX_WIRE).
      */
-    { static int _db = -1; if (_db < 0) _db = /*FIGE*/(0);
+    { static int _db = -1; if (_db < 0) _db = /*FIGE*/0;
       /* MISSION-GATE: raise BRINT0 only while the DSP is actually on the FB/SB
        * mission (d_task_md), so the correlator wakeup lands at the right moment,
        * like the real "buffer received" on silicon.
@@ -3400,7 +3393,7 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
      *             so remove that one first.
      *   NB      : encloses POKE_TASK_MD and POKE_DISPATCH below.
      */
-    { static int _fbf = -1; if (_fbf < 0) _fbf = /*FIGE*/(0);
+    { static int _fbf = -1; if (_fbf < 0) _fbf = /*FIGE*/0;
       uint16_t _mdf = c54x_task_md(bsp.dsp);
       int _fbsbf = (_mdf == 5 || _mdf == 6 || _mdf == 8 || _mdf == 9);
       if (_fbf && _fbsbf && bsp.dsp) {

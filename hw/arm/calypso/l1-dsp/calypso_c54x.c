@@ -839,7 +839,7 @@ int c54x_run(C54xState *s, int n_insns)
              *             itself.
              */
             static int fimr = -1; static uint16_t fimrv = 0;
-            if (fimr < 0) {                fimrv = /*FIGE*/0; fimr = fimrv ? 1 : 0; }
+            if (fimr < 0) {                fimrv = /*FIGE*/0; fimr = /*FIGE*/0; }
             if (fimr && (s->imr & fimrv) != fimrv) {
                 static unsigned fic = 0;
                 if (fic++ < 8)
@@ -875,7 +875,7 @@ int c54x_run(C54xState *s, int n_insns)
              *             declares the replacement.
              */
             static int f98 = -1; static uint16_t f98v = 0;
-            if (f98 < 0) {                f98v = /*FIGE*/0; f98 = f98v ? 1 : 0; }
+            if (f98 < 0) {                f98v = /*FIGE*/0; f98 = /*FIGE*/0; }
             if (f98 && (exec_pc == 0xde86 || exec_pc == 0xde94 || exec_pc == 0xb3e4 ||
                         exec_pc == 0xa5bd)) {
                 s->data[0x098a] = f98v; s->data[0x098c] = f98v;
@@ -963,7 +963,7 @@ int c54x_run(C54xState *s, int n_insns)
                          * +0x7fc0 instead of -64 (scaling of the SCH soft values, PROM0 0x7e6f mpyr /
                          * 0x7e70 sfta a,3 / 0x7e71 sth a,asm -> wrong SB as soon as the soft values
                          * saturate). CALYPSO_SAT_NEG_ANCIEN=1 = positive int64 variant. */
-                        if (s->st1 & ST1_OVM) *acc = (v < 0) ? (/*FIGE*/(-2147483648)) : 0x7FFFFFFFLL;
+                        if (s->st1 & ST1_OVM) *acc = /*FIGE*/(v < 0) ? (-2147483648) : 0x7FFFFFFFLL;
                     }
                 }
             }
@@ -1041,7 +1041,6 @@ int c54x_run(C54xState *s, int n_insns)
                     _idsp   = /*FIGE*/1;
                     _idpage = /*FIGE*/0;
                       _idpage_every = /*FIGE*/65536u;
-                      if (_idpage_every < 1) _idpage_every = 65536u;
                 }
                 if (_ia && !_busy) {
                     _busy = 1;
@@ -1552,14 +1551,12 @@ int c54x_run(C54xState *s, int n_insns)
                  *   TRAP    : this code IS executed; only the absence of the environment
                  *             variable keeps it quiet.
                  */
-                static int _t0pi = -1; if (_t0pi < 0) _t0pi = /*FIGE*/NULL ? 1 : 0;
+                static int _t0pi = -1; if (_t0pi < 0) _t0pi = /*FIGE*/0;
         if (_t0pi) {
                     static unsigned _t0c = 0;
                     if (++_t0c >= 2000) { _t0c = 0; c54x_fire_tint(s); }
                 }
             }
-            static int _tmr = -1;
-            if (_tmr < 0) _tmr = /*FIGE*/NULL ? 0 : 1;
             /* @BEQUILLE - TINT0_MASTER  (CALYPSO_TINT0_MASTER, EXISTS, default OFF
              *              outside the WIRE profile - calypso.env/wire.env only set it
              *              under CALYPSO_WIRE=1)
@@ -1575,7 +1572,7 @@ int c54x_run(C54xState *s, int n_insns)
              * reset value the underflow comes every ~65536 insns, which is
              * about one TDMA frame at 13 MHz. The underflow fires TINT through
              * c54x_fire_tint(), which HONOURS the IMR - nothing is forced. */
-            if (_tmr && (/*FIGE*/!(s->data[TCR_ADDR] & TCR_TSS))) {
+            if (/*FIGE*/((!(s->data[TCR_ADDR] & TCR_TSS)) != 0)) {
                 if (s->timer_psc == 0) {
                     s->timer_psc = s->data[TCR_ADDR] & TCR_TDDR_MASK;
                     if (s->data[TIM_ADDR] == 0) {
@@ -1735,7 +1732,6 @@ int c54x_run(C54xState *s, int n_insns)
                  * interrupt cadence, on by default. Only an explicit
                  * CALYPSO_DSP_YIELD=0 turns it off. */
                 dsp_yield = /*FIGE*/32768;
-                if (dsp_yield < 0) dsp_yield = 0;
             }
             /* Yield only at an INTERRUPTIBLE point. The yield hands control to
              * the main loop, which delivers the interrupt to the DSP, and on a
@@ -2252,16 +2248,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
             if (vec == 28) {
                 if (g_vec28_trace_en < 0)
                     g_vec28_trace_en = /*FIGE*/0;
-                if (g_vec28_trace_en && !g_vec28_tracing) {
-                    g_vec28_tracing = true;
-                    g_vec28_sp_entry = s->sp;
-                    g_vec28_trace_pops = 0;
-                    fprintf(stderr, "[c54x] VEC28-STACK-TRACE ARMED (idle-wake) "
-                            "SP_entry=0x%04x data[SP]=0x%04x(expect XPC) "
-                            "data[SP+1]=0x%04x(expect return PC) PC=0x%04x insn=%u\n",
-                            s->sp, data_read(s, s->sp), data_read(s, (uint16_t)(s->sp + 1)),
-                            s->pc, s->insn_count);
-                }
             }
         }
         /* If masked: just wake, advance PC past IDLE */
@@ -2305,16 +2291,6 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
         if (vec == 28) {
             if (g_vec28_trace_en < 0)
                 g_vec28_trace_en = /*FIGE*/0;
-            if (g_vec28_trace_en && !g_vec28_tracing) {
-                g_vec28_tracing = true;
-                g_vec28_sp_entry = s->sp;
-                g_vec28_trace_pops = 0;
-                fprintf(stderr, "[c54x] VEC28-STACK-TRACE ARMED (normal) "
-                        "SP_entry=0x%04x data[SP]=0x%04x(expect XPC) "
-                        "data[SP+1]=0x%04x(expect return PC) PC=0x%04x insn=%u\n",
-                        s->sp, data_read(s, s->sp), data_read(s, (uint16_t)(s->sp + 1)),
-                        s->pc, s->insn_count);
-            }
         }
         /* Start the cycle trace on the frame interrupt (vec 28). */
     }
@@ -2371,16 +2347,11 @@ void c54x_bsp_load(C54xState *s, const uint16_t *samples, int n)
      * output ALWAYS 1SPS, every path uniform (like shunt_legit).
      * DECIM = CALYPSO_BSP_IQ_DECIM (default 4). */
     {
-        static int decim = -1;
-        if (decim < 0) {
-            decim = /*FIGE*/4;
-            if (decim < 1) decim = 1;
-        }
-        if (decim > 1 && n > 2 * 296) {          /* 4SPS detected (n ~1184) */
+        if (/*FIGE*/n > 592) {          /* 4SPS detected (n ~1184) */
             int oc = 0;
-            for (int k = 0; (k * decim) * 2 + 1 < n; k++) {
-                s->bsp_buf[2 * oc]     = s->bsp_buf[2 * (k * decim)];
-                s->bsp_buf[2 * oc + 1] = s->bsp_buf[2 * (k * decim) + 1];
+            for (int k = 0; (k * /*FIGE*/4) * 2 + 1 < n; k++) {
+                s->bsp_buf[2 * oc]     = s->bsp_buf[2 * (k * /*FIGE*/4)];
+                s->bsp_buf[2 * oc + 1] = s->bsp_buf[2 * (k * /*FIGE*/4) + 1];
                 oc++;
             }
             n = oc * 2;                          /* n becomes the 1SPS count */

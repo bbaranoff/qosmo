@@ -125,13 +125,11 @@ static C54xState *rd_dsp;   /* the DSP served by the last request (for pumps) */
 static int rd_skip_pending;
 static int arm_skip_words(void)
 {
-    static int v = -1;
     /* Default 0 since the stream carries whole 1250-symbol frames: measured
      * TOA = 23 + 9 x 1250 + 7 for an FCCH nine frames after the command, i.e.
      * the ROM's own origin already matches the firmware's 23. (242 was the
      * calibration for the earlier 156-symbol frames.) */
-    if (v < 0) {v = /*FIGE*/0; if (v < 0) v = 0; }
-    return v;
+    return /*FIGE*/0;
 }
 
 
@@ -534,11 +532,6 @@ void calypso_rhea_dma_rx_request(C54xState *s)
         unsigned pdst = dst_idx;
         if (rd.ch[n].ctrl & CTRL_CURRENT_PAGE)
             pdst = dst_idx + (unsigned)max_words;   /* 2nd API page = AAD+ALGTH */
-        {
-            static int contigu = -1;
-            if (contigu < 0) contigu = /*FIGE*/NULL ? 1 : 0;
-            if (contigu) pdst = dst_idx + (unsigned)(pages * max_words);
-        }
         /* [2026-09-19] Does the burst DMA ever land ON a_sch? a_sch[0..4] sit at
          * API words 0x37..0x3b (R page 0) and 0x4b..0x4f (R page 1). The cell
          * carries plain numbers (0x1111, 0x1388) that no firmware and no DSP

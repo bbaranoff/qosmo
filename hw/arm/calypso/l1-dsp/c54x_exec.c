@@ -888,7 +888,7 @@ int c54x_exec_one(C54xState *s)
                 /* CALA-FB: the dispatcher's NATIVE target plus d_task_md, logged
                  * BEFORE any reroute. */
                 { static int _cf = -1; static unsigned _cfn = 0;
-                  if (_cf < 0) _cf = /*FIGE*/(0);
+                  if (_cf < 0) _cf = /*FIGE*/0;
                   if (_cf && _cfn < 40) { _cfn++;
                        } }
                 static int _fbe = -1; static uint16_t _fbentry = 0x94f5;
@@ -3569,8 +3569,8 @@ _fbe = /*FIGE*/0;
             case 0xE2: s->a = -s->a; s->a = sext40(s->a); break;  /* NEG A */
             case 0xE3: s->b = -s->b; s->b = sext40(s->b); break;  /* NEG B */
             /* SAT: -2^31 sign-extended (see calypso_c54x.c, OVM post-saturation). */
-            case 0xE4: /* SAT A */ if (s->st0 & ST0_OVA) s->a = (s->a < 0) ? (/*FIGE*/(-2147483648)) : 0x7FFFFFFFLL; break;
-            case 0xE5: /* SAT B */ if (s->st0 & ST0_OVB) s->b = (s->b < 0) ? (/*FIGE*/(-2147483648)) : 0x7FFFFFFFLL; break;
+            case 0xE4: /* SAT A */ if (s->st0 & ST0_OVA) s->a = /*FIGE*/(s->a < 0) ? (-2147483648) : 0x7FFFFFFFLL; break;
+            case 0xE5: /* SAT B */ if (s->st0 & ST0_OVB) s->b = /*FIGE*/(s->b < 0) ? (-2147483648) : 0x7FFFFFFFLL; break;
             case 0xE8: /* ABS A */ s->a = (s->a < 0) ? -s->a : s->a; s->a = sext40(s->a); break;
             case 0xE9: /* ABS B */ s->b = (s->b < 0) ? -s->b : s->b; s->b = sext40(s->b); break;
             case 0xEA: /* ROR A */ { uint16_t c = s->st0 & ST0_C ? 1 : 0; if (s->a & 1) s->st0 |= ST0_C; else s->st0 &= ~ST0_C; s->a = (s->a >> 1) | ((int64_t)c << 39); s->a = sext40(s->a); } break;
@@ -4448,7 +4448,7 @@ _fbe = /*FIGE*/0;
             uint16_t _pc = s->last_exec_pc;
             if (_pc >= 0xb05f && _pc <= 0xb078) {
                 static int _lt = -1; static unsigned _ltn = 0;
-                if (_lt < 0) _lt = /*FIGE*/(0);
+                if (_lt < 0) _lt = /*FIGE*/0;
                 if (_lt && _ltn < 60) {
                     _ltn++;
                 }
@@ -5441,7 +5441,7 @@ _fbe = /*FIGE*/0;
                  * I/Q) and Ymem (AR3, reference), their addresses and values, plus
                  * T. Tells a DC reference (AR3) from an unfed I/Q buffer (AR5). */
                 static int _mp = -1; static unsigned _mpn = 0;
-                if (_mp < 0) _mp = /*FIGE*/(0);
+                if (_mp < 0) _mp = /*FIGE*/0;
                 if (_mp && s->pc >= 0xf150 && s->pc <= 0xf190 && _mpn < 80) {
                     _mpn++;
                 }
