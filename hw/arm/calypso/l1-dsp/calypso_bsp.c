@@ -1930,7 +1930,13 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
         bool a_nous = g_dedie_tn > 0 && bsp_dedie_trame(g_ts0[i].fn);
         {
             bool selon_tpu = (bsp_fenetre_tn() == g_dedie_tn);
-            if (g_dedie_tn > 0 && selon_tpu != a_nous) {
+            /* Only where the verdict comes from the 45.002 table. On a TCH, a PDCH, or an SDCCH/8
+             * once the firmware is in dedicated mode, bsp_dedie_trame() says "ours" for every frame
+             * of the timeslot by construction: there is no table to disagree with, and the line
+             * came out on every frame of every connection (1 in 200 after the first 40). */
+            bool toutes = g_dedie_genre == BSP_DEDIE_TCH || g_dedie_genre == BSP_DEDIE_PDCH
+                          || (g_dedie_genre == 1 && g_dedie_ti);
+            if (g_dedie_tn > 0 && !toutes && selon_tpu != a_nous) {
                 static unsigned long n;
                 if (++n <= 40 || (n % 200) == 0) {
                     /* printf and not BSP_LOG: CALYPSO_DEBUG=BSP turns on all
