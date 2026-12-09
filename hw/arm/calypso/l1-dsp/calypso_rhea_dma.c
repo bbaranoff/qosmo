@@ -255,9 +255,7 @@ void calypso_rhea_dma_write(void *opaque, hwaddr off, uint64_t val, unsigned siz
              * (CALYPSO_BSP_DMA_TRACE=1): when the ROM opens the NB (151) or measurement
              * (64) window relative to the bench's deposit. */
             if (n == 1 && ((v ^ before) & (CTRL_ENABLE | CTRL_ONE_SHOT))) {
-                extern int calypso_bsp_dma_trace_on(void); extern uint32_t calypso_trx_get_fn(void);
-                if (calypso_bsp_dma_trace_on())
-                    ;
+                extern uint32_t calypso_trx_get_fn(void);
             }
             if (n == 1 && (v & CTRL_ENABLE) && !(before & CTRL_ENABLE) && !(v & CTRL_ONE_SHOT))
                 rd_skip_pending = arm_skip_words();      /* FB search armed: set the TOA origin */
@@ -615,15 +613,7 @@ void calypso_rhea_dma_rx_request(C54xState *s)
         static unsigned long long n_sb;
         bool fenetre = (got != 296);
         if (n_ok <= 20 || (n_ok % 500) == 0 || (fenetre && n_sb++ < 2000))
-            fprintf(stderr, "[rhea-dma] *** RX TRANSFER #%llu fn=%u: %d RIF words -> "
-                    "api_ram[0x%04x..0x%04x] in %d page(s) (DSP word 0x%04x, ARM 0x%08x) "
-                    "ALGTH=%u IRQ_MODE=%d ONE_SHOT=%d\n",
-                    n_ok, calypso_bsp_get_last_fn(),
-                    got, dst_idx, dst_idx + (got > max_words ? max_words : got) - 1, pages,
-                    (unsigned)(C54X_API_BASE + dst_idx),
-                    0xFFD00000u + (rd.ch[n].aad & 0x0FFF),
-                    rd.ch[n].algth, !!(rd.ch[n].ctrl & CTRL_IRQ_MODE),
-                    !!(rd.ch[n].ctrl & CTRL_ONE_SHOT));
+            ;
         /* Sample the payload, not just the plumbing, on the SAME cadence as the
          * TRANSFERT line above, so every sample matches a logged transfer.
          * Capping this at the first 10 transfers only shows startup, where the

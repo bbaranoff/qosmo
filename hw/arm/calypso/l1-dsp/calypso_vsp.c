@@ -140,9 +140,6 @@ long calypso_vsp_trame(C54xState *dsp, calypso_vsp_courir_fn courir, uint32_t fn
         }
     }
     if (v.trames % 1000 == 0) {
-        printf("  [vsp] fn=%u over 1000 frames: rint=%lu (armed %lu, disarmed %lu) UL underrun=%lu | peak UL %ld DL %ld | SPC=0x%04x IMR=0x%04x | max mic delay %u ms, skips %lu\n",
-               fn, v.rint, v.arme, v.desarme, v.sous_ul, v.ul_max, v.dl_max, dsp->data[VSP_SPC], dsp->imr,
-               v.file_ul_max / 8, v.saut_ul);
         v.rint = v.arme = v.desarme = v.sous_ul = v.saut_ul = 0; v.dl_max = v.ul_max = 0; v.file_ul_max = 0;
     }
     return fait;

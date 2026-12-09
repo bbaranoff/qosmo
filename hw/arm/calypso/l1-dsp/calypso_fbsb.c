@@ -104,26 +104,17 @@ void calypso_fbsb_dump(const CalypsoFbsb *s, const char *tag)
     };
     const uint16_t b = s->api_base;
 
-    int d_det = fbsb_cell(s->ndb, b, NDB_D_FB_DET);
-    int d_toa = fbsb_cell(s->ndb, b, NDB_A_SYNC_DEMOD_TOA);
-    int d_pm  = fbsb_cell(s->ndb, b, NDB_A_SYNC_DEMOD_PM);
-    int d_ang = fbsb_cell(s->ndb, b, NDB_A_SYNC_DEMOD_ANG);
-    int d_snr = fbsb_cell(s->ndb, b, NDB_A_SYNC_DEMOD_SNR);
+    fbsb_cell(s->ndb, b, NDB_D_FB_DET);
+    fbsb_cell(s->ndb, b, NDB_A_SYNC_DEMOD_TOA);
+    fbsb_cell(s->ndb, b, NDB_A_SYNC_DEMOD_PM);
+    fbsb_cell(s->ndb, b, NDB_A_SYNC_DEMOD_ANG);
+    fbsb_cell(s->ndb, b, NDB_A_SYNC_DEMOD_SNR);
 
-    int a_det = fbsb_cell(s->api, b, NDB_D_FB_DET);
-    int a_toa = fbsb_cell(s->api, b, NDB_A_SYNC_DEMOD_TOA);
-    int a_pm  = fbsb_cell(s->api, b, NDB_A_SYNC_DEMOD_PM);
-    int a_ang = fbsb_cell(s->api, b, NDB_A_SYNC_DEMOD_ANG);
-    int a_snr = fbsb_cell(s->api, b, NDB_A_SYNC_DEMOD_SNR);
+    fbsb_cell(s->api, b, NDB_D_FB_DET);
+    fbsb_cell(s->api, b, NDB_A_SYNC_DEMOD_TOA);
+    fbsb_cell(s->api, b, NDB_A_SYNC_DEMOD_PM);
+    fbsb_cell(s->api, b, NDB_A_SYNC_DEMOD_ANG);
+    fbsb_cell(s->api, b, NDB_A_SYNC_DEMOD_SNR);
 
     /* TOA and ANGLE are signed on the firmware side. */
-    fprintf(stderr,
-            "[fbsb] %s state=%s fb0_att=%u fb1_att=%u sb_att=%u "
-            "data[](det=%d toa=%d pm=%d ang=%d snr=0x%04x) "
-            "api[](det=%d toa=%d pm=%d ang=%d snr=0x%04x)%s\n",
-            tag ? tag : "", names[s->state],
-            s->fb0_attempt, s->fb1_attempt, s->sb_attempt,
-            d_det, (int)(int16_t)d_toa, d_pm, (int)(int16_t)d_ang, d_snr & 0xFFFF,
-            a_det, (int)(int16_t)a_toa, a_pm, (int)(int16_t)a_ang, a_snr & 0xFFFF,
-            (d_det > 0 && a_det <= 0) ? "  <<<< DIVERGENCE data/api" : "");
 }

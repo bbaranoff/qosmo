@@ -184,14 +184,6 @@ static uint32_t g_pm_fifo_w, g_pm_fifo_r;
 /* Live trace: `touch /dev/shm/apm_trace` -> every frame (pont.c [apmT]) and every delivery
  * in a measurement window ([apmL]) are traced, 4000 lines at most; `rm` to stop. Shows WHEN
  * the DSP writes a_pm / d_task_md and when the MAV queue serves them. */
-int calypso_apm_trace_on(void)
-{
-    static unsigned n_appels, n_lignes; static int on;
-    if (n_appels++ % 108 == 0) on = (access("/dev/shm/apm_trace", F_OK) == 0);
-    if (!on || n_lignes >= 4000) return 0;
-    n_lignes++;
-    return 1;
-}
 /* Rank of the measurement window in the frame. In idle mode the TI L1 measures two
  * frequencies per frame (IBA_I pairs (1, 277)): the 1st window uses the synthesizer
  * programming done at the END of the previous frame (qbit 4851..4983), the 2nd the one at
@@ -220,10 +212,6 @@ static void bsp_pm_mav_noter(const int16_t *iq, int n, double k_air)
     uint16_t m16 = mav > 0xffff ? 0xffff : (uint16_t)mav;
     if (m16 >= 5000) g_pm_mav_cellule = m16;   /* last real burst seen in a measurement window */
     g_pm_der_mav = m16; g_pm_der_gain = faux_air_gain(g_tick_courant, lim); g_pm_der_ok = 1;
-    if (calypso_apm_trace_on())
-        printf("  [apmL] tick=%u window=%d rank=%d mav=%u arfcn=%d gain=%d queue=%u\n", g_tick_courant,
-               calypso_rhea_dma_get_len_words() / 2, g_pm_mav_n - 1, m16, faux_air_arfcn(g_tick_courant, lim),
-               faux_air_gain(g_tick_courant, lim), g_pm_fifo_w - g_pm_fifo_r);
     if (g_pm_mav_n < BSP_PM_MAV_N) g_pm_mav[g_pm_mav_n++] = m16;
     /* Event queue. In idle mode the pump serves the measurement windows AFTER the DONE
      * (PONT_DONE_TOT): the 0 the DSP writes for this PM is only seen by apm_jamais_nul at
@@ -289,8 +277,6 @@ uint16_t calypso_bsp_rssi_apm_suivante(int *depile_mav)
         int g = g_pm_fifo_gain[g_pm_fifo_r % BSP_PM_FIFO_N];
         uint16_t m = g_pm_fifo[g_pm_fifo_r++ % BSP_PM_FIFO_N];
         if (depile_mav) *depile_mav = m;
-        if (calypso_apm_trace_on())
-            ;
         return bsp_apm_de_mav(m, g);
     }
     if (depile_mav) *depile_mav = -1;
@@ -1761,14 +1747,6 @@ static int pm_servir(int nwin)
     {
         static unsigned long n, n_sans_garde, n_hors;
         n++; if (k_rec < 0) n_sans_garde++; if (!sur_cell) n_hors++;
-        if (n <= 40 || n % 500 == 0)
-            printf("  [pm] tick=%u nwin=%d kept=%s (fn %u, %d ticks) fake-air=%d cell=%d -> %s "
-                   "[%lu served, %lu not kept, %lu off cell]\n",
-                   g_tick_courant, nwin, k_rec >= 0 ? "yes" : "no",
-                   k_rec >= 0 ? g_nb_garde[k_rec].fn : 0u,
-                   k_rec >= 0 ? (int)(g_tick_courant - g_nb_garde[k_rec].tick) : -1,
-                   faux_air_arfcn(g_tick_courant, 5000), /*FIGE*/((-1)),
-                   src == iq ? "burst" : "filler", n, n_sans_garde, n_hors);
     }
     calypso_rif_flush();
     calypso_bsp_rx_burst(0, g_depot_fn, src, 2 * (nwin > 148 ? 148 : nwin));
@@ -1788,10 +1766,6 @@ static void dma_trace(const char *ou)
 }
 void calypso_bsp_dma_trace(const char *ou) { dma_trace(ou); }
 /* trace of the armings and deposits in TI dedicated mode (calypso_rhea_dma.c [dma-arm], rx_burst [dma-dep]) */
-int calypso_bsp_dma_trace_on(void)
-{
-    return /*FIGE*/0;
-}
 unsigned long calypso_bsp_routeur_bilan(char *buf, size_t n)
 {
     snprintf(buf, n, " (router: %lu NB redelivered, %lu expired, %lu measurements served)", g_nb_relivres, g_nb_expires, g_pm_servies);
@@ -1829,9 +1803,6 @@ int calypso_bsp_nb_retenter(void)
         int ng = 0; for (int k = 0; k < NB_GARDE_N; k++) ng += g_nb_garde[k].valide;
         if (ng && (n_et < 300 || g_tick_courant - t_et > 500)) {
             n_et++; t_et = g_tick_courant;
-            printf("  [nb-etat] tick=%u armed=%d one_shot=%d nwin=%d kept=%d kind=%d tn=%d\n", g_tick_courant,
-                   (int)calypso_rhea_dma_rx_armed(), (int)calypso_rhea_dma_one_shot(),
-                   calypso_rhea_dma_get_len_words() / 2, ng, (int)g_dedie_genre, g_dedie_tn);
         }
     }
     if (!calypso_rhea_dma_rx_armed() || !calypso_rhea_dma_one_shot()) return 0;
@@ -1912,8 +1883,6 @@ static void bsp_bcch_calage(uint32_t tick, unsigned p, bool nb)
             int d = tard >= 2 ? -1 : +1;
             g_ts0_offset = (g_ts0_offset + d + BSP_FN_MAX) % BSP_FN_MAX;
             if (g_off_mobile != INT64_MIN) g_off_mobile += d;   /* [2026-10-22 14:20] le datage des RACH suit */
-            printf("  [bcch] tick=%u NB windows on p51 %s: offset %+d -> %lld\n",
-                   tick, d < 0 ? "3..6 (stream early)" : "1..4 (stream late)", d, (long long)g_ts0_offset);
             tard = tot = 0;
         }
         memset(arme, 0, sizeof arme);
@@ -1954,8 +1923,6 @@ static void bsp_ccch_calage(uint32_t tick, unsigned p, bool nb)
             if (d_n >= 2) {
                 g_ts0_offset = (g_ts0_offset - d + BSP_FN_MAX) % BSP_FN_MAX;
                 if (g_off_mobile != INT64_MIN) g_off_mobile -= d;   /* le datage des RACH suit */
-                printf("  [ccch] tick=%u NB windows on p51 %d.. instead of %d..: offset %+d -> %lld\n",
-                       tick, debut, debut - d, -d, (long long)g_ts0_offset);
                 d_n = 0; d_prec = 99;
             }
         }
@@ -2011,10 +1978,6 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
             if (n_sacch++ < 24) {
                 int uns = -1;
                 if (d) { uns = 0; for (int k = 0; k < 148; k++) uns += (d[k] & 1); }
-                printf("  [sacch_tf] tick=%u fn=%u fn%%104=%u TS%d burst=%s uns=%d one_shot=%d nwin=%d\n",
-                       tick_fn, g_ts0[i].fn, g_ts0[i].fn % 104u, g_dedie_tn,
-                       d ? "yes" : "NO", uns, (int)calypso_rhea_dma_one_shot(),
-                       calypso_rhea_dma_one_shot() ? calypso_rhea_dma_get_len_words() / 2 : 0);
             }
             /* The bits themselves, to decode the SACCH outside the DSP (A5 +
              * gsm0503_xcch_decode): if it decodes there, the defect is in the
@@ -2179,10 +2142,7 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
       { static unsigned nbcch;
         const unsigned p = g_ts0[i].fn % 51u;
         if (p >= 2 && p <= 5 && nbcch < 400) { trace = true; nbcch++; } }
-      if (trace) printf("  [ts0] tick=%u fn=%u p51=%u %s window=%d margin=%d rif_before=%d%s\n",
-                        tick_fn, g_ts0[i].fn, g_ts0[i].fn % 51u,
-                        sb ? "SB" : fcch ? "FCCH" : "NB", nwin, marge, calypso_rif_level(),
-                        trame_dediee ? (burst_dedie ? "  <- dedicated channel" : "  <- dedicated channel, BURST MISSING") : ""); }
+       }
     g_ts0[i].joue = 1;
     if (devie) return;                       /* garde / remplissage faits ci-dessus */
     calypso_bsp_rx_burst(0, g_ts0[i].fn, iq, 2 * total);
@@ -2805,26 +2765,13 @@ static void bsp_drain_cb(void *opaque)
          * (errno=EAGAIN means nothing here; >0 means data is present.) */
         uint8_t tb[16]; struct sockaddr_in sa; socklen_t sl = sizeof(sa);
         errno = 0;
-        ssize_t pk = (bsp.trxd_fd >= 0)
+        (bsp.trxd_fd >= 0)
             ? recvfrom(bsp.trxd_fd, tb, sizeof(tb), MSG_DONTWAIT | MSG_PEEK,
                        (struct sockaddr *)&sa, &sl)
             : -99;
-        int e = errno;
         for (int i = 0; i < 64 && bsp.trxd_fd >= 0; i++)
             bsp_trxd_readable(NULL);
         static uint64_t dc = 0;
-        if (dc < 30 || (dc % 2000) == 0)
-            /* Report `bursts_written` (incremented in deliver_buffered when a
-             * burst really lands in DARAM), not `bursts_seen`: bursts_seen only
-             * moves in calypso_bsp_rx_burst, which the inline-write delivery
-             * path bypasses, so it reads 0 forever. */
-            fprintf(stderr, "[BSP] DRAIN-CB #%llu fd=%d PEEK=%zd errno=%d "
-                    "delivered=%llu enq_drops(stale=%llu,full=%llu) seen_DEAD=%llu\n",
-                    (unsigned long long)dc, bsp.trxd_fd, pk, e,
-                    (unsigned long long)bsp.bursts_written,
-                    (unsigned long long)bsp.bursts_dropped_stale,
-                    (unsigned long long)bsp.bursts_dropped_queue_full,
-                    (unsigned long long)bsp.bursts_seen);
         dc++;
     }
     if (bsp.dsp) {
@@ -3173,10 +3120,6 @@ void calypso_bsp_rx_burst(uint8_t tn, uint32_t fn,
     }
     if (n_int16 <= 0 || iq == NULL) return;
     g_air_k_der = /*FIGE*/1.0;
-    if (calypso_bsp_dma_trace_on())
-        printf("  [dma-dep] tick=%u insn=%u fn=%u tn=%u n=%d armed=%d one_shot=%d window=%d\n", g_tick_courant,
-               bsp.dsp->insn_count, (unsigned)fn, (unsigned)tn, n_int16 / 2, (int)calypso_rhea_dma_rx_armed(),
-               (int)calypso_rhea_dma_one_shot(), calypso_rhea_dma_get_len_words() / 2);
     if (calypso_rhea_dma_one_shot() && calypso_rhea_dma_get_len_words() / 2 > 0 &&
         calypso_rhea_dma_get_len_words() / 2 < 150)
         bsp_pm_mav_noter(iq, n_int16, /*FIGE*/1.0);   /* measurement window: see calypso_bsp_rssi_apm_k() */

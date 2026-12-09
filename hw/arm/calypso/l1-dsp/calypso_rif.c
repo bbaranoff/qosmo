@@ -284,12 +284,6 @@ bool calypso_rif_portw(C54xState *s, uint16_t pa, uint16_t val)
         rif.n_spcr_wr++;
         if (!(val & SPCR_RINT_MASK) || !(val & SPCR_RDMA_MASK)) rif.n_wr_arme++;
         if (val & SPCR_RRST) rif.n_wr_rrst_on++;
-        if (rif.n_spcr_wr <= 20 || (rif.n_spcr_wr % 200) == 0)
-            fprintf(stderr, "[rif] SPCR write #%u 0x%04x -> RRST=%d THRESHOLD=%d "
-                    "RINT_MASK=%d RDMA_MASK=%d XINT_MASK=%d PC=0x%04x\n",
-                    rif.n_spcr_wr, val, !!(val & SPCR_RRST), rif_threshold(),
-                    !!(val & SPCR_RINT_MASK), !!(val & SPCR_RDMA_MASK),
-                    !!(val & SPCR_XINT_MASK), s ? s->pc : 0);
         return true;
     }
     case RIF_XIO_SPCX:

@@ -131,7 +131,6 @@ uint16_t calypso_bsp_rssi_apm_suivante(int *depile_mav);
 /* realistic air + AGC: the D_PM written by the DSP (a_serv_demod[1]) brought back to the
  * level of the last burst */
 uint16_t calypso_bsp_air_dpm(uint16_t val);
-int calypso_apm_trace_on(void);
 
 int calypso_bsp_fenetre_tn(void);
 #endif /* HW_ARM_CALYPSO_BSP_H */
