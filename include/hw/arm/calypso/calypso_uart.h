@@ -76,6 +76,6 @@ void calypso_uart_poll_backend(CalypsoUARTState *s);
 
 void calypso_uart_kick_tx(CalypsoUARTState *s);
 void calypso_uart_force_init(CalypsoUARTState *s);
-void calypso_uart_romload_passthrough(void);   /* firmware en flash : pas de stub romload */
+void calypso_uart_romload_passthrough(void);   /* firmware in flash: no romload stub */
 
 #endif

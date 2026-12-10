@@ -1375,7 +1375,7 @@ static int un_tool_read(struct osmo_fd *fd, unsigned int flags)
 		if (algo) {
 			static uint32_t kc_seq = 0;
 			uint8_t kc[32];
-			/* key_seq (CKSN) : 9e octet quand key_len=9, sinon inconnu */
+			/* key_seq (CKSN): 9th byte when key_len=9, unknown otherwise */
 			uint8_t key_seq = (klen == 9 && length >= 19) ? buf[18] : 0xff;
 			FILE *kf;
 			memset(kc, 0, sizeof(kc));
@@ -1392,7 +1392,7 @@ static int un_tool_read(struct osmo_fd *fd, unsigned int flags)
 			if (klen != 8)
 				buf[9] = 8;        /* force key_len=8 (inert: corruption en aval) */
 		} else {
-			/* algo=0 : pas de chiffrement -> efface le Kc */
+			/* algo=0: no ciphering -> clear the Kc */
 			uint8_t zero[32];
 			FILE *kf;
 			memset(zero, 0, sizeof(zero));

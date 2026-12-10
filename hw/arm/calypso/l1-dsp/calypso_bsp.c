@@ -1015,8 +1015,8 @@ static void sb_moduler(const uint8_t *bits, int16_t *dst, uint32_t fn)
 static int sb_cadrer(const uint8_t *bits, int16_t *iq, int cap_ech, int *marge_out)
 {
     if (!calypso_rhea_dma_one_shot()) return 0;
-    int total = calypso_rhea_dma_get_len_words() / 2;           /* echantillons de la page one-shot */
-    if (total < 190) return 0;                                  /* 151 = fenetre NB : pas pour un SCH */
+    int total = calypso_rhea_dma_get_len_words() / 2;           /* samples of the one-shot page */
+    if (total < 190) return 0;                                  /* 151 = NB window: not for an SCH */
     if (total > cap_ech) total = cap_ech;
     int marge = 21;
     if (marge > total - 148) marge = total - 148;
@@ -1028,14 +1028,14 @@ static int sb_cadrer(const uint8_t *bits, int16_t *iq, int cap_ech, int *marge_o
 int calypso_bsp_sb_retenter(void)
 {
     if (!g_dernier_sch.valide || g_dernier_sch.livre_sb) return 0;
-    if ((int32_t)(g_tick_courant - g_dernier_sch.tick) > 1) {   /* trop vieux : la ROM ne l'attend plus */
+    if ((int32_t)(g_tick_courant - g_dernier_sch.tick) > 1) {   /* too old: the ROM no longer waits for it */
         g_dernier_sch.valide = 0;
         return 0;
     }
     if (!calypso_rhea_dma_rx_armed() || !calypso_rhea_dma_one_shot()) return 0;
     int marge = 0;
     int total = sb_cadrer(g_dernier_sch.bits, g_sb_attente_iq, 512, &marge);
-    if (!total) return 0;                                       /* armee, mais pas une fenetre SB (PM 64, NB 151) : on attend */
+    if (!total) return 0;                                       /* armed, but not an SB window (PM 64, NB 151): wait */
     calypso_rif_flush();
     calypso_bsp_rx_burst(0, g_dernier_sch.fn, g_sb_attente_iq, 2 * total);
     bsp.bursts_written++;
@@ -1197,7 +1197,7 @@ static void bsp_bcch_calage(uint32_t tick, unsigned p, bool nb)
         if (tard >= 2 || tot >= 2) {
             int d = tard >= 2 ? -1 : +1;
             g_ts0_offset = (g_ts0_offset + d + BSP_FN_MAX) % BSP_FN_MAX;
-            if (g_off_mobile != INT64_MIN) g_off_mobile += d;   /* le datage des RACH suit */
+            if (g_off_mobile != INT64_MIN) g_off_mobile += d;   /* the RACH dating follows */
             tard = tot = 0;
         }
         memset(arme, 0, sizeof arme);
@@ -1213,9 +1213,9 @@ static void bsp_ccch_calage(uint32_t tick, unsigned p, bool nb)
     static int on = -1, prec_p = -1, debut = -1, d_prec = 99, d_n;
     if (on < 0) {on =1; }
     if (!on) return;
-    if (nb && debut >= 0 && (int)p == prec_p + 1) { prec_p = (int)p; return; }   /* la serie continue */
+    if (nb && debut >= 0 && (int)p == prec_p + 1) { prec_p = (int)p; return; }   /* the run goes on */
     if (debut >= 0 && debut <= 41 && debut % 10 == 1 && prec_p - debut + 1 == 5) debut++;
-    if (debut >= 0 && prec_p - debut + 1 >= 4 && !g_bcch_verrou) {               /* une serie vient de finir */
+    if (debut >= 0 && prec_p - debut + 1 >= 4 && !g_bcch_verrou) {               /* a run has just ended */
         int d = 99;
         for (unsigned k = 0; k < sizeof debuts / sizeof debuts[0]; k++) {
             int e = debut - (int)debuts[k];
@@ -1226,7 +1226,7 @@ static void bsp_ccch_calage(uint32_t tick, unsigned p, bool nb)
             d_n = (d == d_prec) ? d_n + 1 : 1; d_prec = d;
             if (d_n >= 2) {
                 g_ts0_offset = (g_ts0_offset - d + BSP_FN_MAX) % BSP_FN_MAX;
-                if (g_off_mobile != INT64_MIN) g_off_mobile -= d;   /* le datage des RACH suit */
+                if (g_off_mobile != INT64_MIN) g_off_mobile -= d;   /* the RACH dating follows */
                 d_n = 0; d_prec = 99;
             }
         }
@@ -1413,7 +1413,7 @@ static int sc_rom_a_decode(void)
     for (int pg = 0; pg < 2; pg++) {
         const uint16_t *a = sc_a_sch(pg);
         if (!a || a[0] == g_sc.a0[pg]) continue;
-        if ((a[0] & 0x8100) != 0x8000) continue;               /* B_BLUD sans B_SCH_CRC */
+        if ((a[0] & 0x8100) != 0x8000) continue;               /* B_BLUD without B_SCH_CRC */
         uint32_t sb = (uint32_t)a[3] | ((uint32_t)a[4] << 16);
         unsigned t2 = (sb >> 18) & 0x1f, t3p = ((sb >> 24) & 1) | ((sb >> 15) & 6);
         if (t2 <= 25 && t3p <= 4) return 1;
