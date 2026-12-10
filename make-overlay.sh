@@ -12,6 +12,11 @@
 #   MANIFEST.modifies  vanilla files modified by qosmo
 #   MANIFEST.retires   vanilla files qosmo does not track (gitlab CI, roms/...),
 #                      for information: the overlay does not delete them
+#   MANIFEST.diff      unified diff of the modified files against vanilla:
+#                      what qosmo really changes in them
+#   MANIFEST.stats     lines written for qosmo: text files added, and lines
+#                      added/removed in the modified files (the diff, not the
+#                      whole file)
 #
 # Rebuilding the tree:  cp -a <vanilla> tree && cp -a <overlay>/. tree/
 #                       (then rm tree/MANIFEST.*)
@@ -75,6 +80,29 @@ sed 's/^/  ajoute  /' "$tmp/ajoutes"
 sed 's/^/  modifie /' "$tmp/modifies"
 echo "----"
 echo "$na ajoute(s), $nm modifie(s), $nr vanilla non suivi(s), $skip artefact(s) ecarte(s)"
+
+# Diff of the modified files (symbolic links left out: their target is in the tree).
+while IFS= read -r f; do
+    [ -L "$SRC/$f" ] || [ -L "$GEN/$f" ] && continue
+    diff -u --label "a/$f" --label "b/$f" "$GEN/$f" "$SRC/$f" || true
+done < "$tmp/modifies" > "$tmp/diff"
+
+# Lines: text files only (file(1) flags binaries such as zip or bin).
+la=0; fa=0
+while IFS= read -r f; do
+    if [ -f "$SRC/$f" ] && [ ! -L "$SRC/$f" ] \
+       && [ "$(file -b --mime-encoding "$SRC/$f")" != binary ]; then
+        la=$((la + $(wc -l < "$SRC/$f"))); fa=$((fa + 1))
+    fi
+done < "$tmp/ajoutes"
+plus=$(grep -c '^+[^+]\|^+$' "$tmp/diff" || true)
+moins=$(grep -c '^-[^-]\|^-$' "$tmp/diff" || true)
+{
+    echo "ajoutes  : $la lignes dans $fa fichier(s) texte"
+    echo "modifies : +$plus / -$moins lignes (diff contre vanilla $VER)"
+    echo "total    : $((la + plus)) lignes ecrites pour qosmo"
+} > "$tmp/stats"
+cat "$tmp/stats"
 [ "$DRY" = 1 ] && { echo "DRY-RUN : rien d'ecrit."; exit 0; }
 
 # Only wipe what this script produced itself.
@@ -87,4 +115,6 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 cp "$tmp/ajoutes" "$OUT/MANIFEST.ajoutes"
 cp "$tmp/modifies" "$OUT/MANIFEST.modifies"
 cp "$tmp/retires" "$OUT/MANIFEST.retires"
+cp "$tmp/diff" "$OUT/MANIFEST.diff"
+cp "$tmp/stats" "$OUT/MANIFEST.stats"
 echo "ecrit : $(find "$OUT" -type f -o -type l | wc -l) entree(s) dans $OUT"
