@@ -2328,22 +2328,31 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 s->pc = op2;
                 return 0;
             }
-            /* F80x-F81x: BANZ pmad, Smem (2 words)
-             * Per SPRU172C + tic54x-opc.c: entire F8xx range is BANZ.
-             * Sind operand selects AR via op[2:0] (nar). Test pre-mod
-             * value; resolve_smem applies Sind post-mod. Same off-by-ARP
-             * fix as 0x6C00 / 0x6E00 BANZ/BANZD. */
+            /* F80x-F81x: BC pmad, cond (2 words). binutils tic54x-opc.c: "bc" is F800 mask FF00
+             * and the low byte is the condition; only F880-F8FF (FB, mask FF80) is something
+             * else. Here the conditions are the group 2 ones: C / NC (0Ch / 08h), BIO / NBIO
+             * (03h / 02h), UNC (00h), combined. BANZ is 6Cxx (SPRU172C), a disjoint encoding.
+             * [2026-12-10] These were decoded as BANZ on AR(op & 7): `bc x, c` (F80Ch) branched
+             * whenever AR4 was not zero, whatever the carry (free ROM, MAX + BC C in the LTP
+             * search of vocodeur.s). CALYPSO_BC_C_BANZ=1 restores the old decode. */
             if (sub <= 0x1) {
-                int nar = op & 0x07;
-                uint16_t old_ar = s->ar[nar];
-                addr = resolve_smem(s, op, &ind);
-                op2 = prog_fetch(s, s->pc + 1);
-                consumed = 2;
-                if (old_ar != 0) {
-                    s->pc = op2;
-                    return 0;
+                static int ancien = -1;
+                if (ancien < 0) { const char *e = getenv("CALYPSO_BC_C_BANZ"); ancien = e && *e == '1'; }
+                if (ancien) {
+                    int nar = op & 0x07;
+                    uint16_t old_ar = s->ar[nar];
+                    addr = resolve_smem(s, op, &ind);
+                    op2 = prog_fetch(s, s->pc + 1);
+                    consumed = 2;
+                    if (old_ar != 0) {
+                        s->pc = op2;
+                        return 0;
+                    }
+                    return consumed + s->lk_used;
                 }
-                return consumed + s->lk_used;
+                op2 = prog_fetch(s, s->pc + 1);
+                if (c54x_cond_true(s, (uint8_t)(op & 0x7F))) { s->pc = op2; return 0; }
+                return 2;
             }
             /* Fallback: RPT Smem (F8xx sub not handled above) */
             addr = resolve_smem(s, op, &ind);
