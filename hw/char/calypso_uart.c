@@ -445,6 +445,66 @@ static uint64_t calypso_uart_read(void *opaque, hwaddr offset, unsigned size)
     return val;
 }
 
+/* TX TOWARDS THE HOST WITHOUT LOSS AND WITHOUT STALLING THE vCPU.
+ * [2026-12-03] qemu_chr_fe_write() alone dropped the byte when the pty was full (osmocon reading slower
+ * than the firmware prints; compal_dsp_dump's 650 kB came out garbled). qemu_chr_fe_write_all() fixed
+ * that but blocks the vCPU, with the BQL, until the reader catches up: measured on the bench
+ * (bpftrace on calypso_uart_write, 2026-12-10) 51 bytes = 7.55 ms at the FB/SB resync that ends a call,
+ * where the firmware prints from l1_sync -> QEMU frame of 8.16 ms, TICK to the DSP late by 3.5 ms.
+ * Now, like hw/char/serial.c: the byte goes straight out while nothing is queued; when the backend
+ * refuses it, it is queued in order in a 1 MiB ring that a G_IO_OUT watch of the main loop drains as
+ * the reader catches up. Ring full (a reader stalled for 1 MiB): back to the blocking write, so no
+ * byte is ever lost. */
+#define UART_TX_ANNEAU (1u << 20)
+
+static gboolean uart_tx_vider(void *do_not_use, GIOCondition cond, void *opaque);
+
+static void uart_tx_armer(CalypsoUARTState *s)
+{
+    if (!s->tx_veille && s->tx_n) {
+        s->tx_veille = qemu_chr_fe_add_watch(&s->chr, G_IO_OUT | G_IO_HUP, uart_tx_vider, s);
+        if (!s->tx_veille) {                 /* backend without watch support: flush the hard way */
+            while (s->tx_n) {
+                uint32_t bloc = MIN(s->tx_n, UART_TX_ANNEAU - s->tx_tete);
+                (void)qemu_chr_fe_write_all(&s->chr, s->tx_buf + s->tx_tete, bloc);
+                s->tx_tete = (s->tx_tete + bloc) % UART_TX_ANNEAU; s->tx_n -= bloc;
+            }
+        }
+    }
+}
+
+static gboolean uart_tx_vider(void *do_not_use, GIOCondition cond, void *opaque)
+{
+    CalypsoUARTState *s = opaque;
+    s->tx_veille = 0;
+    while (s->tx_n) {
+        uint32_t bloc = MIN(s->tx_n, UART_TX_ANNEAU - s->tx_tete);
+        int rc = qemu_chr_fe_write(&s->chr, s->tx_buf + s->tx_tete, bloc);
+        if (rc <= 0) break;
+        s->tx_tete = (s->tx_tete + rc) % UART_TX_ANNEAU; s->tx_n -= rc;
+    }
+    uart_tx_armer(s);
+    return G_SOURCE_REMOVE;
+}
+
+static void uart_tx_octet(CalypsoUARTState *s, uint8_t ch)
+{
+    if (!s->tx_n && qemu_chr_fe_write(&s->chr, &ch, 1) == 1) {
+        return;
+    }
+    if (!s->tx_buf) s->tx_buf = g_malloc(UART_TX_ANNEAU);
+    if (s->tx_n == UART_TX_ANNEAU) {         /* ring full: drain it blocking, in order */
+        while (s->tx_n) {
+            uint32_t bloc = MIN(s->tx_n, UART_TX_ANNEAU - s->tx_tete);
+            (void)qemu_chr_fe_write_all(&s->chr, s->tx_buf + s->tx_tete, bloc);
+            s->tx_tete = (s->tx_tete + bloc) % UART_TX_ANNEAU; s->tx_n -= bloc;
+        }
+    }
+    s->tx_buf[(s->tx_tete + s->tx_n) % UART_TX_ANNEAU] = ch;
+    s->tx_n++;
+    uart_tx_armer(s);
+}
+
 static void calypso_uart_write(void *opaque, hwaddr offset,
                                uint64_t value, unsigned size)
 {
@@ -459,17 +519,12 @@ static void calypso_uart_write(void *opaque, hwaddr offset,
 
 
 
-            /* [2026-12-03] NO BYTE LOST ON THE HOST SIDE. qemu_chr_fe_write() is non-blocking:
-             * when the pty is full (osmocon reads slower than the firmware prints) the byte was
-             * silently dropped. The firmware's own pacing does not help: its delay_ms() is a
-             * busy loop, far shorter here than on the phone. compal_dsp_dump prints 650 kB in
-             * one go and its dump stopped making sense after three blocks. The write now waits
-             * for the reader (a pty nobody opened still drops, the backend says "not connected").
-             * CALYPSO_UART_TX_BLOQUANT=0 restores the non-blocking write. */
+            /* No byte lost on the host side, and no vCPU stalled on it either: see uart_tx_octet.
+             * CALYPSO_UART_TX_BLOQUANT=0 restores the plain non-blocking write (drops when full). */
             {
                 static int bloquant = -1;
                 if (bloquant < 0) { const char *e = getenv("CALYPSO_UART_TX_BLOQUANT"); bloquant = (e && *e == '0') ? 0 : 1; }
-                if (bloquant) (void)qemu_chr_fe_write_all(&s->chr, &ch, 1);
+                if (bloquant) uart_tx_octet(s, ch);
                 else          (void)qemu_chr_fe_write(&s->chr, &ch, 1);
             }
 

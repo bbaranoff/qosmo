@@ -54,6 +54,11 @@ typedef struct CalypsoUARTState {
 
     QEMUTimer *rx_poll_timer;
 
+    /* TX ring between the firmware and the host backend (calypso_uart.c, uart_tx_octet) */
+    uint8_t *tx_buf;
+    uint32_t tx_tete, tx_n;
+    guint tx_veille;
+
 } CalypsoUARTState;
 
 int calypso_uart_can_receive(void *opaque);
