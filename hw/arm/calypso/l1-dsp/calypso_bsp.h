@@ -40,9 +40,8 @@ void calypso_bsp_dfn_observe(uint32_t tick, uint16_t dfn, uint16_t task_d);   /*
 int calypso_reglage(const char *nom, int defaut);
 int calypso_bsp_tch_dernier_fn(uint32_t *fn);              /* last TCH burst delivered (0 outside TCH) */
 int calypso_bsp_tch_burst(uint32_t fn, uint8_t bits[148]); /* its bits, 128 frames of history */
-void calypso_bsp_off_mobile_rac(uint32_t tick, uint32_t fn42432);   /* RA_C from the L1 trace */   /* count of TI dedicated-mode entries */   /* exact fn of the dedicated channel */
-int  calypso_bsp_fn_mobile_du_tick(uint32_t tick, uint32_t *fn);   /* fn learnt at the last SB */   /* NB kept in TI dedicated mode */
-void calypso_bsp_sb_trace(unsigned ticks);   /* trace every SCH for n ticks ([sbwin]) */     /* redeliver an SCH held back for lack of armed DMA; 1 if delivered (pont.c, pump loop) */  /* drains UDP 6702 and delivers the current frame (standalone host) */
+void calypso_bsp_off_mobile_rac(uint32_t tick, uint32_t fn42432);   /* RA_C from the L1 trace */
+int  calypso_bsp_fn_mobile_du_tick(uint32_t tick, uint32_t *fn);   /* fn learnt at the last SB */
 
 /* Receive a downlink burst. */
 FILE *calypso_bsp_enreg_fichier(void);
@@ -64,8 +63,6 @@ uint32_t calypso_bsp_get_last_fn(void);
 int calypso_bsp_fn_bts_du_tick(uint32_t tick, uint32_t *fn_bts);
 uint16_t calypso_bsp_get_daram_len(void);
 
-int calypso_bsp_verif_compare(uint32_t *fn, uint16_t *addr, int *n, int *age);
-uint16_t calypso_bsp_verif_last_page(void);
 uint8_t  calypso_bsp_get_last_att(void);
 
 /* Send UL burst via UDP to BTS */

@@ -1100,8 +1100,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                                                : (lk_base >> (-shift));
                 int64_t result = src;
                 switch (subop) {
-                case 0x0: c54x_carry_add40(s, src, lk_val); result = src + lk_val; break;  /* [retenue] C */   /* ADD */
-                case 0x1: c54x_carry_sub40(s, src, lk_val); result = src - lk_val; break;  /* [retenue] C */   /* SUB */
+                case 0x0: c54x_carry_add40(s, src, lk_val); result = src + lk_val; break;  /* ADD, affects C */
+                case 0x1: c54x_carry_sub40(s, src, lk_val); result = src - lk_val; break;  /* SUB, affects C */
                 case 0x2: result = lk_val;       break;   /* LD (src ignored) */
                 case 0x3: result = src & lk_val; break;   /* AND */
                 case 0x4: result = src | lk_val; break;
@@ -1304,8 +1304,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 int64_t src = src_b ? s->b : s->a;
                 int64_t result = src;
                 switch (sub) {
-                case 0x0: c54x_carry_add40(s, src, (int64_t)(int16_t)op2 << 16); result = src + ((int64_t)(int16_t)op2 << 16); break;  /* [retenue] C */
-                case 0x1: c54x_carry_sub40(s, src, (int64_t)(int16_t)op2 << 16); result = src - ((int64_t)(int16_t)op2 << 16); break;  /* [retenue] C */
+                case 0x0: c54x_carry_add40(s, src, (int64_t)(int16_t)op2 << 16); result = src + ((int64_t)(int16_t)op2 << 16); break;  /* [carry] C */
+                case 0x1: c54x_carry_sub40(s, src, (int64_t)(int16_t)op2 << 16); result = src - ((int64_t)(int16_t)op2 << 16); break;  /* [carry] C */
                 case 0x2: result = ((int64_t)(int16_t)op2 << 16); break;
                 case 0x3: result = src & (((int64_t)op2) << 16); break;
                 case 0x4: result = src | (((int64_t)op2) << 16); break;
@@ -1340,8 +1340,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                                               : (lk_signed >> (-shift));
                 int64_t result = src;
                 switch (subop) {
-                case 0x0: c54x_carry_add40(s, src, lk_val); result = src + lk_val; break;  /* [retenue] C */
-                case 0x1: c54x_carry_sub40(s, src, lk_val); result = src - lk_val; break;  /* [retenue] C */
+                case 0x0: c54x_carry_add40(s, src, lk_val); result = src + lk_val; break;  /* [carry] C */
+                case 0x1: c54x_carry_sub40(s, src, lk_val); result = src - lk_val; break;  /* [carry] C */
                 case 0x2: result = lk_val; break;
                 case 0x3: result = src & lk_val; break;
                 case 0x4: result = src | lk_val; break;
@@ -1478,8 +1478,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 int64_t src = src_b ? s->b : s->a;
                 int64_t result = src;
                 switch (sub) {
-                case 0x0: c54x_carry_add40(s, src, (int64_t)(int16_t)op2 << 16); result = src + ((int64_t)(int16_t)op2 << 16); break;  /* [retenue] C */
-                case 0x1: c54x_carry_sub40(s, src, (int64_t)(int16_t)op2 << 16); result = src - ((int64_t)(int16_t)op2 << 16); break;  /* [retenue] C */
+                case 0x0: c54x_carry_add40(s, src, (int64_t)(int16_t)op2 << 16); result = src + ((int64_t)(int16_t)op2 << 16); break;  /* [carry] C */
+                case 0x1: c54x_carry_sub40(s, src, (int64_t)(int16_t)op2 << 16); result = src - ((int64_t)(int16_t)op2 << 16); break;  /* [carry] C */
                 case 0x3: result = src & (((int64_t)op2) << 16); break;
                 case 0x4: result = src | (((int64_t)op2) << 16); break;
                 case 0x5: result = src ^ (((int64_t)op2) << 16); break;
@@ -1522,8 +1522,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 }
                 int64_t result = src;
                 switch (subop) {
-                case 0x0: c54x_carry_add40(s, src, lk_val); result = src + lk_val; break;  /* [retenue] C */   /* ADD */
-                case 0x1: c54x_carry_sub40(s, src, lk_val); result = src - lk_val; break;  /* [retenue] C */   /* SUB */
+                case 0x0: c54x_carry_add40(s, src, lk_val); result = src + lk_val; break;  /* ADD, affects C */
+                case 0x1: c54x_carry_sub40(s, src, lk_val); result = src - lk_val; break;  /* SUB, affects C */
                 case 0x2: result = lk_val; break;         /* LD (src ignored) */
                 case 0x3: result = src & lk_val; break;   /* AND */
                 case 0x4: result = src | lk_val; break;
@@ -2743,7 +2743,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
              * 6 -> A=-1 ; B=..06, C=1, SUBB 6 -> B=..00). */
             int64_t c = with_carry ? ((s->st0 & ST0_C) ? 1 : 0) : 0;
             if (is_sub && with_carry) c = 1 - c;
-            /* [retenue] SPRU172C ADD/ADDS/ADDC/SUB/SUBS/SUBB "Affects C": carry out of bit 39 (add)
+            /* [carry] SPRU172C ADD/ADDS/ADDC/SUB/SUBS/SUBB "Affects C": carry out of bit 39 (add)
              * / no borrow (sub), carry-in included. */
             {   int64_t acc0 = dst ? s->b : s->a;
                 if (is_sub) c54x_carry_sub40(s, acc0, v + c);
@@ -2991,7 +2991,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 int16_t  lhi16  = (int16_t)lhi, llo16 = (int16_t)llo;
                 uint32_t lmem32 = ((uint32_t)lhi << 16) | llo;
                 int64_t  lmem40 = sxm ? (int64_t)(int32_t)lmem32 : (int64_t)(uint32_t)lmem32;
-                /* [retenue] SPRU172C: the whole family except DLD "Affects C". */
+                /* [carry] SPRU172C: the whole family except DLD "Affects C". */
 #define DL_C16_ADD(x, y) do { if ((((uint32_t)(uint16_t)(x) + (uint16_t)(y)) >> 16) & 1) \
                                    s->st0 |= ST0_C; else s->st0 &= ~ST0_C; } while (0)
 #define DL_C16_SUB(x, y) do { if ((uint16_t)(x) >= (uint16_t)(y)) \
@@ -3089,7 +3089,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             int shft = op & 0xF;
             int64_t v = ((s->st1 & ST1_SXM) ? (int64_t)(int16_t)xv : (int64_t)xv) << shft;
             int64_t *srcp = (op & 0x0100) ? &s->b : &s->a;
-            /* [retenue] SPRU172C: ADD/SUB Xmem,SHFT affect C. */
+            /* [carry] SPRU172C: ADD/SUB Xmem,SHFT affect C. */
             if (op & 0x0200) c54x_carry_sub40(s, *srcp, v);
             else             c54x_carry_add40(s, *srcp, v);
             *srcp = sext40((op & 0x0200) ? (*srcp - v) : (*srcp + v));

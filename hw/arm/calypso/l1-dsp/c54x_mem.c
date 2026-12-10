@@ -70,9 +70,6 @@ static uint16_t data_read_locked(C54xState *s, uint16_t addr)
 
 static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val);
 
-/* origin of the last TOA written by the ROM (read by pont.c for its [sb] line) */
-int g_toa_grille = -1, g_toa_valeur = 0;
-
 static bool apm_modele(const C54xState *s, uint16_t addr, uint16_t val, bool rom_ecrit)
 {
     if (!rom_ecrit || val != 0) return false;
@@ -94,12 +91,6 @@ void data_write(C54xState *s, uint16_t addr, uint16_t val)
 
 static void data_write_locked(C54xState *s, uint16_t addr, uint16_t val)
 {
-    /* Two TOA producers come out of the same instruction 0x795a, separated by AR2: 0x0cce gives
-     * multiples of 48 (a grid), any other pointer fine values. */
-    if (addr == 0x08fa && s->pc == 0x795a) {
-        g_toa_grille = (s->ar[2] == 0x0cce);
-        g_toa_valeur = (int)(int16_t)val;
-    }
     /* Word 7 of each 128-word page of 0x9000..0xDFFF: a self-CALA at 0x70c3 cleared DROM and
      * re-corrupted the LUT in a loop. */
     if (addr >= 0x9000 && addr <= 0xDFFF && (addr & 0x7F) == 0x07) {

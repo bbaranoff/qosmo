@@ -138,7 +138,7 @@ static uint16_t g_pm_der_mav; static int g_pm_der_gain = -999, g_pm_der_ok;     
 static int faux_air_arfcn(uint32_t tick, int limite);
 static uint16_t g_pm_fifo[BSP_PM_FIFO_N];
 static int16_t g_pm_fifo_gain[BSP_PM_FIFO_N];
-static uint32_t g_pm_fifo_tick[BSP_PM_FIFO_N];  /* delivery tick: past 3 frames the entry is stale */   /* RX gain of the window (faux_air_gain), -999 unknown */
+static uint32_t g_pm_fifo_tick[BSP_PM_FIFO_N];  /* delivery tick: past 3 frames the entry is stale */
 static uint32_t g_pm_fifo_w, g_pm_fifo_r;
 /* Rank of the measurement window in the frame. */
 static int pm_rang_fenetre(void)
@@ -472,42 +472,6 @@ uint16_t calypso_bsp_get_daram_addr(void) { return bsp.daram_addr; }
 uint32_t calypso_bsp_get_last_fn(void) { return calypso_daram_last_fn; }
 uint16_t calypso_bsp_get_daram_len(void)  { return bsp.daram_len; }
 
-#define BSP_VERIF_HIST 4
-static struct {
-    int16_t  iq[BSP_IQ_MAX_I16];
-    int      n;
-    uint16_t addr;
-    uint32_t fn;
-    uint16_t page;
-} bsp_verif_h[BSP_VERIF_HIST];
-static unsigned bsp_verif_pos;   /* next slot to write */
-static int      bsp_verif_plein; /* how many slots hold a burst */
-
-/* d_dsp_page of the burst the last compare() matched. */
-static uint16_t bsp_verif_last_page;
-uint16_t calypso_bsp_verif_last_page(void) { return bsp_verif_last_page; }
-
-/* Compare DARAM against each recorded burst and return the best match. */
-int calypso_bsp_verif_compare(uint32_t *fn, uint16_t *addr, int *n, int *age)
-{
-    if (!bsp_verif_plein || !bsp.dsp) return -1;
-    int best = -1, best_age = -1;
-    for (int a = 0; a < bsp_verif_plein; a++) {
-        unsigned i = (bsp_verif_pos + BSP_VERIF_HIST - 1 - (unsigned)a) % BSP_VERIF_HIST;
-        int ident = 0;
-        for (int k = 0; k < bsp_verif_h[i].n; k++)
-            if ((int16_t)bsp.dsp->data[(bsp_verif_h[i].addr + k) & 0x3fff]
-                == bsp_verif_h[i].iq[k]) ident++;
-        if (ident > best) { best = ident; best_age = a; }
-    }
-    unsigned b = (bsp_verif_pos + BSP_VERIF_HIST - 1 - (unsigned)best_age) % BSP_VERIF_HIST;
-    bsp_verif_last_page = bsp_verif_h[b].page;
-    if (fn)   *fn   = bsp_verif_h[b].fn;
-    if (addr) *addr = bsp_verif_h[b].addr;
-    if (n)    *n    = bsp_verif_h[b].n;
-    if (age)  *age  = best_age;
-    return best;
-}
 uint8_t  calypso_bsp_get_last_att(void)   { return bsp.last_att; }
 
 /* ---- UDP TRXDv0 DL receive callback ---- */
@@ -988,8 +952,8 @@ static void sb_moduler(const uint8_t *bits, int16_t *dst, uint32_t fn)
 {
     const double sym = 1.0, dec = 0.35, sigma = 3000.0;
     gmsk_moduler(bits, 148, 30000, 0.0, dec, dst);
-    if (sym != 0.0) gmsk_elargir(dst, 148, sym);
-    if (g_sb_variante == 1) {                       /* forme D : traine causale 0.8, 0.4, normalisee */
+    gmsk_elargir(dst, 148, sym);
+    if (g_sb_variante == 1) {                       /* shape D: causal tail 0.8, 0.4, normalised */
         double xi[148], xq[148];
         for (int k = 0; k < 148; k++) { xi[k] = dst[2*k]; xq[k] = dst[2*k+1]; }
         for (int k = 0; k < 148; k++) {
@@ -1167,9 +1131,6 @@ int calypso_bsp_nb_retenter(void)
     g_nb_garde[k_min].valide = 0;
     g_nb_relivres++;
     return 1;
-}
-void calypso_bsp_sb_trace(unsigned ticks)
-{
 }
 /* SB_FIN_TRAME: the BCCH reading (p51 2..5) tells where the L1 believes the block is. */
 static void bsp_bcch_calage(uint32_t tick, unsigned p, bool nb)
