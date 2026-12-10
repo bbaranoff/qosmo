@@ -15,7 +15,6 @@
 #include "hw/arm/calypso/calypso_debug.h"
 
 /* 0xF4xx source/destination selectors: bit 9 = src, bit 8 = dst (TI SPRU172C). */
-int g_tc_fiable;
 
 static uint16_t c54x_banz_value(uint16_t op, uint16_t pre, uint16_t ea)
 {
@@ -27,11 +26,6 @@ static void c54x_far_push(C54xState *s, uint16_t ret_pc)
 {
     s->sp = (s->sp - 1) & 0xFFFF; data_write(s, s->sp, ret_pc);
     s->sp = (s->sp - 1) & 0xFFFF; data_write(s, s->sp, s->xpc);
-}
-
-static void norm_tc(C54xState *s, int bit39, int bit38)
-{
-    return;
 }
 
 static inline void c54x_f4_srcdst(uint16_t op, int *src, int *dst)
@@ -65,15 +59,6 @@ static inline void c54x_neg_abs_ovf(C54xState *s, int dst, int64_t r)
     }
 }
 
-static int c54x_mac_ancien(void)
-{
-    static int v = -1;
-    if (v < 0) {
-        const char *e =NULL, *n ="1";
-        v = (e && *e == '1') ? 1 : (n && *n == '0') ? 1 : 0;
-    }
-    return v;
-}
 /* SPRU172C MACA/MASA/MPYA : « A(32-16) is used as a 17-bit operand for the multiplier ». */
 static inline int64_t c54x_ahi17(const C54xState *s)
 {
@@ -84,7 +69,7 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
 {
             /* MAC/MAS family Smem,SRC (0x28xx..0x2Fxx, mask FE00, 1 word). */
             /* binutils : mac 0x2800/0xFE00, macr 0x2A00/0xFE00 (mas 0x2C00, masr 0x2E00). */
-            if ((op & (c54x_mac_ancien() ? 0xFC00 : 0xFE00)) == 0x2800) {
+            if ((op & 0xFE00) == 0x2800) {
                 int mac_sub = (op >> 9) & 1;       /* 0=add, 1=subtract */
                 int mac_rnd = (op >> 8) & 0;
                 (void)mac_rnd;
@@ -120,13 +105,10 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                     macr_prod = 0x7FFFFFFFLL;
                 int macr_dst = (op >> 8) & 1;
                 int64_t *macr_acc = macr_dst ? &s->b : &s->a;
-                if (c54x_mac_ancien()) {
-                    macr_prod = (int64_t)(int32_t)((macr_prod + 0x8000) & ~0xFFFFLL);
-                    *macr_acc = sext40((*macr_acc + (macr_sub ? -macr_prod : macr_prod)) & 0xFFFFFFFFFFULL);
-                } else {   /* SPRU172C MACR/MASR : dst = rnd(src +/- T*Smem) -- the RESULT is rounded */
-                    int64_t r = *macr_acc + (macr_sub ? -macr_prod : macr_prod);
-                    *macr_acc = sext40((r + 0x8000) & ~0xFFFFLL);
-                }
+                /* SPRU172C MACR/MASR : dst = rnd(src +/- T*Smem) -- the RESULT is rounded */
+                int64_t r = *macr_acc + (macr_sub ? -macr_prod : macr_prod);
+                *macr_acc = sext40((r + 0x8000) & ~0xFFFFLL);
+
                 return (int)(consumed + s->lk_used);
             }
 
@@ -135,10 +117,9 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                 bool maca_ind;
                 uint16_t maca_addr = resolve_smem(s, op, &maca_ind);
                 int16_t maca_mem = (int16_t)data_read(s, maca_addr);
-                int64_t maca_ahi = c54x_mac_ancien() ? (int16_t)((s->a >> 16) & 0xFFFF) : c54x_ahi17(s);
+                int64_t maca_ahi = c54x_ahi17(s);
                 int64_t maca_prod = maca_ahi * (int64_t)maca_mem;
                 if (s->st1 & ST1_FRCT) maca_prod <<= 1;
-                if (c54x_mac_ancien()) maca_prod = (int32_t)maca_prod;
                 s->b = sext40((s->b + maca_prod) & 0xFFFFFFFFFFULL);
                 s->t = (uint16_t)maca_mem;      /* SPRU172C: MACA Smem also loads T */
                 return (int)(consumed + s->lk_used);
@@ -149,10 +130,9 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                 bool masa_ind;
                 uint16_t masa_addr = resolve_smem(s, op, &masa_ind);
                 int16_t masa_mem = (int16_t)data_read(s, masa_addr);
-                int64_t masa_ahi = c54x_mac_ancien() ? (int16_t)((s->a >> 16) & 0xFFFF) : c54x_ahi17(s);
+                int64_t masa_ahi = c54x_ahi17(s);
                 int64_t masa_prod = masa_ahi * (int64_t)masa_mem;
                 if (s->st1 & ST1_FRCT) masa_prod <<= 1;
-                if (c54x_mac_ancien()) masa_prod = (int32_t)masa_prod;
                 s->b = sext40((s->b - masa_prod) & 0xFFFFFFFFFFULL);
                 s->t = (uint16_t)masa_mem;      /* SPRU172C: MASA Smem also loads T */
                 return (int)(consumed + s->lk_used);
@@ -163,18 +143,11 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                 bool macar_ind;
                 uint16_t macar_addr = resolve_smem(s, op, &macar_ind);
                 int16_t macar_mem = (int16_t)data_read(s, macar_addr);
-                if (c54x_mac_ancien()) {
-                    int16_t macar_ahi = (int16_t)((s->a >> 16) & 0xFFFF);
-                    int32_t macar_prod = (int32_t)macar_ahi * (int32_t)macar_mem;
-                    if (s->st1 & ST1_FRCT) macar_prod <<= 1;
-                    macar_prod += 0x8000;
-                    macar_prod &= ~0xFFFF;
-                    s->b = sext40((s->b + (int64_t)(int32_t)macar_prod) & 0xFFFFFFFFFFULL);
-                } else {   /* SPRU172C MACAR : B = rnd(B + Smem * A(32-16)) -- the RESULT is rounded */
-                    int64_t macar_prod = c54x_ahi17(s) * (int64_t)macar_mem;
-                    if (s->st1 & ST1_FRCT) macar_prod <<= 1;
-                    s->b = sext40((s->b + macar_prod + 0x8000) & ~0xFFFFLL);
-                }
+                /* SPRU172C MACAR : B = rnd(B + Smem * A(32-16)) -- the RESULT is rounded */
+                int64_t macar_prod = c54x_ahi17(s) * (int64_t)macar_mem;
+                if (s->st1 & ST1_FRCT) macar_prod <<= 1;
+                s->b = sext40((s->b + macar_prod + 0x8000) & ~0xFFFFLL);
+
                 s->t = (uint16_t)macar_mem;     /* SPRU172C: MACAR Smem also loads T */
                 return (int)(consumed + s->lk_used);
             }
@@ -184,10 +157,9 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                 bool mpya_ind;
                 uint16_t mpya_addr = resolve_smem(s, op, &mpya_ind);
                 int16_t mpya_mem = (int16_t)data_read(s, mpya_addr);
-                int64_t mpya_ahi = c54x_mac_ancien() ? (int16_t)((s->a >> 16) & 0xFFFF) : c54x_ahi17(s);
+                int64_t mpya_ahi = c54x_ahi17(s);
                 int64_t mpya_prod = mpya_ahi * (int64_t)mpya_mem;
                 if (s->st1 & ST1_FRCT) mpya_prod <<= 1;
-                if (c54x_mac_ancien()) mpya_prod = (int32_t)mpya_prod;
                 s->b = sext40(mpya_prod);
                 s->t = (uint16_t)mpya_mem;      /* SPRU172C: MPYA Smem also loads T */
                 return (int)(consumed + s->lk_used);
@@ -307,29 +279,6 @@ static inline int64_t c54x_smem16_shifted(C54xState *s, uint16_t w)
     return v << 16;
 }
 
-bool calypso_fix_enabled(const char *name)
-{
-    static char buf[1024];
-    static int  init = 0;
-    if (!init) {
-        snprintf(buf, sizeof(buf), "%s",NULL ?NULL : "");
-        init = 1;
-    }
-    if (!buf[0]) return false;
-    if (strcmp(buf, "all") == 0) return true;
-    size_t n = strlen(name);
-    const char *p = buf;
-    while ((p = strstr(p, name)) != NULL) {
-        char before = (p == buf) ? ',' : p[-1];
-        char after  = p[n];
-        if ((before == ',' || before == ' ') &&
-            (after == '\0' || after == ',' || after == ' '))
-            return true;
-        p += n;
-    }
-    return false;
-}
-
 /* CAL000 §5.1: the DSP timer is TINT = IMR bit 3 = vector 19, not vec20/bit4 (RINT, SPI receive). */
 void c54x_fire_tint(C54xState *s)
 {
@@ -386,14 +335,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             int64_t xv = (int16_t)data_read(s, xa), yv = (int16_t)data_read(s, ya);
             int64_t r = (xv - yv) << 16;
             if ((op >> 8) & 1) s->b = sext40(r); else s->a = sext40(r);
-            return 1;
-        }
-        if (((op & 0xFE00) == 0xA800 || (op & 0xFE00) == 0xAC00 || (op & 0xFE00) == 0xAE00)
-            && calypso_fix_enabled("FIX_LD_PARALLEL")) {
-            uint16_t a = resolve_xmem(s, op);
-            uint16_t v = data_read(s, a);
-            int64_t x = (s->st1 & ST1_SXM) ? (int64_t)(int16_t)v : (int64_t)(uint16_t)v;
-            if ((op >> 8) & 1) s->b = sext40(x << 16); else s->a = sext40(x << 16);
             return 1;
         }
 
@@ -576,12 +517,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             uint16_t ra = data_read(s, s->sp); s->sp++;   /* pop PC */
             s->st1 &= ~ST1_INTM;
 
-                if (g_vec28_tracing) {
-                    g_vec28_trace_pops++;
-                    if (s->sp >= (uint16_t)(g_vec28_sp_entry + 2)) {
-                        g_vec28_tracing = false;
-                    }
-                }
             s->pc = ra; return 0;
         }
         /* 0xF4E4 = FRET (far return). */
@@ -591,12 +526,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             nx = data_read(s, s->sp); s->sp++;   /* TOS -> XPC */
             ra = data_read(s, s->sp); s->sp++;   /* TOS -> PC */
             if (op == 0xF4E5) s->st1 &= ~ST1_INTM;
-                if (g_vec28_tracing) {
-                    g_vec28_trace_pops++;
-                    if (s->sp >= (uint16_t)(g_vec28_sp_entry + 2)) {
-                        g_vec28_tracing = false;
-                    }
-                }
             s->xpc = nx & 3;
             s->pc = ra;
             return 0;
@@ -740,7 +669,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     if (dst) s->b = val; else s->a = val;
                     /* Do NOT write T: SPRU172C has NORM read T, never set it. */
                 }
-                norm_tc(s, bit39, bit38);
                 return consumed + s->lk_used;
             }
 
@@ -1009,7 +937,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                   int16_t t = (int16_t)s->t;
                   nv = (t >= 0) ? sext40(nv << t) : sext40(nv >> (-t));
                   if (ndst) s->b = nv; else s->a = nv;
-                  norm_tc(s, b39, b38);
                   return consumed + s->lk_used;
               }
               if ((op & 0xFEFF) == 0xF48F) {
@@ -1023,7 +950,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                         else        val = sext40(val >> (-t));
                         if (src) s->b = val; else s->a = val;
                     }
-                    norm_tc(s, bit39, bit38);
                     return consumed + s->lk_used;
                 }
                 /* F49F: DELAY (pipeline flush, NOP) */
@@ -1464,29 +1390,9 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             if (sub == 0x2 || sub == 0x3) {
                 op2 = prog_fetch(s, s->pc + 1);
                 consumed = 2;
-                int64_t acc_signed = (s->a & 0x8000000000LL)
-                                     ? (s->a | ~0xFFFFFFFFFFLL) : s->a;
-                bool take = false;
-                /* Real TC semantics (SPRU172C: F820 = bc ntc, F830 = bc tc) are used ONLY when the
-                 * previous instruction actually sets TC, i.e. */
-                bool tc_strict =((g_prev_op & 0xFE00) == 0x6000) || (g_tc_fiable != 0) || ((g_prev_op & 0xFCFF) == 0xF48F) || (((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 || (g_prev_op & 0xFF00) == 0x3400 || (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)) != 0);
-                tc_strict = true;
-                if ((op & 0x0F) != 0) {
-                    bool tc = (s->st0 & ST0_TC) != 0;
-                    bool c  = (s->st0 & ST0_C) != 0;
-                    take = (sub == 0x2) ? !tc : tc;
-                    if ((op & 0x0C) == 0x0C) take = take && c;
-                    else if ((op & 0x0C) == 0x08) take = take && !c;
-                    if (take) { s->pc = op2; return 0; }
-                    return consumed + s->lk_used;
-                }
-                if (tc_strict) {
-                    bool tc = (s->st0 & ST0_TC) != 0;
-                    take = (sub == 0x2) ? !tc : tc;     /* 0x2=NTC, 0x3=TC */
-                } else {
-                    if (sub == 0x2)      take = (acc_signed != 0);
-                    else /* sub==0x3 */  take = (acc_signed == 0);
-                }
+                bool take = (s->st0 & ST0_TC) ? (sub == 0x3) : (sub == 0x2);   /* 0x2=NTC, 0x3=TC */
+                if ((op & 0x0C) == 0x0C) take = take && (s->st0 & ST0_C);
+                else if ((op & 0x0C) == 0x08) take = take && !(s->st0 & ST0_C);
                 if (take) { s->pc = op2; return 0; }
                 return consumed + s->lk_used;
             }
@@ -1542,20 +1448,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
             /* F80x-F81x: BC pmad, cond (2 words). */
             if (sub <= 0x1) {
-                static int ancien = -1;
-                if (ancien < 0) { const char *e = getenv("CALYPSO_BC_C_BANZ"); ancien = e && *e == '1'; }
-                if (ancien) {
-                    int nar = op & 0x07;
-                    uint16_t old_ar = s->ar[nar];
-                    addr = resolve_smem(s, op, &ind);
-                    op2 = prog_fetch(s, s->pc + 1);
-                    consumed = 2;
-                    if (old_ar != 0) {
-                        s->pc = op2;
-                        return 0;
-                    }
-                    return consumed + s->lk_used;
-                }
                 op2 = prog_fetch(s, s->pc + 1);
                 if (c54x_cond_true(s, (uint8_t)(op & 0x7F))) { s->pc = op2; return 0; }
                 return 2;
@@ -1711,12 +1603,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 s->st1 &= ~ST1_INTM;
                 s->delayed_pc  = ra;
                 s->delay_slots = 2;
-                if (g_vec28_tracing) {
-                    g_vec28_trace_pops++;
-                    if (s->sp >= (uint16_t)(g_vec28_sp_entry + 2)) {
-                        g_vec28_tracing = false;
-                    }
-                }
                 return consumed + s->lk_used;
             }
             if (op == 0xF69B) {
@@ -1731,8 +1617,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 /* BACCD A / CALAD A — delayed branch/call to acc(low). */
                 uint16_t tgt = (uint16_t)(s->a & 0xFFFF);
                 bool is_call = (op == 0xF6E3);
-                /* Pre-load context: dump the 8 words preceding PC (in OVLY the executor reads from
-                 * DARAM, mirror that). */
                 int pre_ovly = (s->pmst & PMST_OVLY) && s->pc >= 0x80 && s->pc < 0x2800;
                 uint16_t pre[8];
                 for (int i = 0; i < 8; i++) {
@@ -1754,12 +1638,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 if (s->xpc > 3) s->xpc &= 3;
                 uint16_t ra = data_read(s, s->sp); s->sp++;
                 if (op == 0xF6E5) s->st1 &= ~ST1_INTM;
-                if (g_vec28_tracing) {
-                    g_vec28_trace_pops++;
-                    if (s->sp >= (uint16_t)(g_vec28_sp_entry + 2)) {
-                        g_vec28_tracing = false;
-                    }
-                }
                 s->delayed_pc  = ra;
                 s->delay_slots = 2;
                 return consumed + s->lk_used;
@@ -1936,13 +1814,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             {
                 uint8_t fa_sub = (op >> 4) & 0xF;
                 if (fa_sub == 0x2 || fa_sub == 0x3) {
-                    /* same extension as the BC F82x/F83x (BCTC_NORM / BCTC_ETENDU) */
-                    static int fa_norm = -1, fa_etendu = -1;
-                    if (fa_norm < 0) fa_norm =1;
-                    if (fa_etendu < 0) fa_etendu =1;
-                    bool fa_tc_strict =(g_prev_op & 0xFE00) == 0x6000 || (g_tc_fiable != 0) || (fa_norm && (g_prev_op & 0xFCFF) == 0xF48F) || (fa_etendu && ((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 || (g_prev_op & 0xFF00) == 0x3400 || (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)));
-                    fa_tc_strict = true;
-                    if (fa_tc_strict) {
                         bool tc = (s->st0 & ST0_TC) != 0;
                         bool take = (fa_sub == 0x2) ? !tc : tc;  /* 2=NTC,3=TC */
                         if (take) {
@@ -1950,7 +1821,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                             s->delay_slots = 2;
                         }
                         return consumed + s->lk_used;
-                    }
                 }
             }
             /* Accumulator conditions are really evaluated, and the delay honoured. */
@@ -2035,12 +1905,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             else cond = true; /* unknown: take it */
             if (cond) {
                 uint16_t ra = data_read(s, s->sp); s->sp++;
-                if (g_vec28_tracing) {
-                    g_vec28_trace_pops++;
-                    if (s->sp >= (uint16_t)(g_vec28_sp_entry + 2)) {
-                        g_vec28_tracing = false;
-                    }
-                }
                 s->pc = ra;
                 return 0;
             }
@@ -2087,12 +1951,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 uint16_t ra = data_read(s, s->sp); s->sp++;
                 s->delayed_pc  = ra;
                 s->delay_slots = 2;
-                if (g_vec28_tracing) {
-                    g_vec28_trace_pops++;
-                    if (s->sp >= (uint16_t)(g_vec28_sp_entry + 2)) {
-                        g_vec28_tracing = false;
-                    }
-                }
                 return consumed + s->lk_used;
             }
             return consumed + s->lk_used;
@@ -2629,7 +2487,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             else                s->st0 &= ~ST0_TC;
             bool tc_after = (s->st0 & ST0_TC) != 0;
             consumed = 2;
-            /* BITF instrumentation: does BITF really set TC? */
             return consumed + s->lk_used;
         }
         if ((op & 0xF800) == 0x6000 && (op & 0x0600) != 0) {
@@ -2860,8 +2717,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             break;
         }
         if (dst) s->b = sext40(v); else s->a = sext40(v);
-        /* CALAD-zone LD trace: every LD/LDU/LDR that targets A while executing in DARAM near the
-         * CALAD cluster. */
         return consumed + s->lk_used;
     }
 
@@ -2901,7 +2756,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 else     s->a = sext40(s->a + v + c);
             }
         }
-        /* CALAD-zone ADD/SUB trace: same scope as LD-A-TRACE. */
         return consumed + s->lk_used;
     }
 
@@ -3498,8 +3352,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 if (s->st1 & ST1_FRCT) p <<= 1;
                 /* SPRU172C MACR Xmem,Ymem : dst = rnd(src + X*Y), the RESULT is rounded (as for
                  * MACR Smem). */
-                if (is_macr && c54x_mac_ancien()) p = (p + 0x8000) & ~0xFFFFLL;   /* rnd() clears bits 15-0 */
-                if (is_macr && !c54x_mac_ancien()) p += 0x8000;
+                if (is_macr) p += 0x8000;
                 int dstb, srcb;
                 if (is_mpy || is_macsu) {          /* mask 0xFE00: bit 8 = acc */
                     dstb = hi8 & 1; srcb = dstb;
@@ -3537,12 +3390,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 int srcr = (op >> 9) & 1, dstr = (op >> 8) & 1;
                 int64_t baser = srcr ? s->b : s->a;
                 int64_t resr;
-                if (c54x_mac_ancien()) {
-                    pr = (pr + 0x8000) & ~0xFFFFLL;     /* round: bits 15-0 cleared */
-                    resr = baser - pr;
-                } else {
-                    resr = (baser - pr + 0x8000) & ~0xFFFFLL;
-                }
+                resr = (baser - pr + 0x8000) & ~0xFFFFLL;
+
                 if (dstr) s->b = sext40(resr);
                 else      s->a = sext40(resr);
                 s->t = xval_p;
@@ -3598,12 +3447,10 @@ ba_handler:
             int arrondi= ((op >> 9)  & 1);           /* 0xAA/0xAE = round */
             int64_t p_l = (int64_t)(int16_t)s->t * (int64_t)(int16_t)yv_l;
             if (s->st1 & ST1_FRCT) p_l <<= 1;
-            int ld_rnd_ancien = c54x_mac_ancien();
-            if (arrondi && ld_rnd_ancien) p_l = (p_l + 0x8000) & ~0xFFFFLL;   /* rnd() clears bits 15-0 */
             int64_t *acc_ld = dst_l ? &s->b : &s->a;   /* receives the LD */
             int64_t *acc_op = dst_l ? &s->a : &s->b;   /* receives the MAC */
             int64_t r_l = soust ? (*acc_op - p_l) : (*acc_op + p_l);
-            if (arrondi && !ld_rnd_ancien) r_l = (r_l + 0x8000) & ~0xFFFFLL;
+            if (arrondi) r_l = (r_l + 0x8000) & ~0xFFFFLL;
             *acc_op = sext40(r_l);
             *acc_ld = sext40((int64_t)(int16_t)xv_l << 16);
             c54x_par_postmod(s, xar_l, xmod_l);
@@ -3768,15 +3615,8 @@ ba_handler:
     }
 
 unimpl:
-    s->unimpl_count++;
-    if (s->unimpl_count <= 200 || op != s->last_unimpl) {
-        s->last_unimpl = op;
-    }
     return consumed + s->lk_used;
 }
-
-extern int c54x_rapide;
-extern int g_last_intr_vec;
 
 static inline bool dsp_idle_fast_forward(C54xState *s, int *consumed_out)
 {
@@ -3803,11 +3643,7 @@ int c54x_run(C54xState *s, int n_insns)
 {
     int executed = 0;
 
-    /* Run counter, used by the BOOT trace further down. */
-
     while (executed < n_insns && s->running && !s->idle) {
-        /* Top-of-loop SP chokepoint. */
-
         {
             int ff_cyc;
             if (dsp_idle_fast_forward(s, &ff_cyc)) {
@@ -3824,7 +3660,7 @@ int c54x_run(C54xState *s, int n_insns)
             if (pending) {
                 int imr_bit = __builtin_ctz(pending);
                 int vec = imr_bit + 16;
-                c54x_ifr_clear(s, (uint16_t)(1 << imr_bit), "vector-ex");
+                c54x_ifr_clear(s, (uint16_t)(1 << imr_bit));
                 s->sp--;
                 data_write(s, s->sp, s->pc);
                 /* A C54x interrupt is a far transition: save XPC unconditionally and force page 0
@@ -3832,58 +3668,25 @@ int c54x_run(C54xState *s, int n_insns)
                 s->sp--;
                 data_write(s, s->sp, s->xpc);
                 s->st1 |= ST1_INTM;
-                 g_last_intr_vec = vec;
                 s->xpc = 0;
                 uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
                 s->pc = (iptr * 0x80) + vec * 4;
             }
         }
 
-        /* Record PC in ring buffer */
-
-        /* Track SP changes inside RPTB loops */
-        ((c54x_rapide != 0)) ? 0 : prog_fetch(s, s->pc);
-
         /* Execute the instruction. */
         int consumed;
         uint16_t exec_pc = s->pc;
-        /* OVLY-TRACE: the frame handler 0x013b..0x0160 (DARAM overlay) derails at the RET in 0x0157
-         * with an empty stack. */
         if (exec_pc == 0xa4e4) {
             if (s->data[0x435b] == 0) {
                 s->data[0x435b] =0x52ed;
             }
         }
         uint16_t exec_op = prog_fetch(s, s->pc);
-        /* [trou-prog] a PC sliding through the empty program memory 0x2800..0x6fff (NOP) up to the
-         * reset at 0x7000 -> DSP init, TCH state -1, DSP lost. */
         bool rpt_was_active = s->rpt_active;
 
-        /* CALA-70C3 forensic probes. */
-
-        {
-            /* DISP-ENTRY: predecessor = the PC executed on the previous iteration. */
-            static uint16_t s_last_run_op = 0;
-            g_prev2_op = g_prev_op;     /* second to last (BC after cmpm/bitf ; st) */
-            g_prev_op = s_last_run_op;
-            /* Reliable TC: set by CMPM/BITF, kept across ANDM/ORM/XORM/ADDM #lk and ST/STM #k
-             * (except STM to ST0), lost on any other instruction. */
-            {
-                uint16_t h = g_prev_op & 0xFF00;
-                if ((g_prev_op & 0xFE00) == 0x6000) g_tc_fiable = 1;
-                else if (!((h >= 0x6800 && h <= 0x6B00) || h == 0x7600 || (h == 0x7700 && (g_prev_op & 0xFF) != 0x06)))
-                    g_tc_fiable = 0;
-            }
-            s_last_run_op = exec_op;
-        }
-
-        /* Silent capture of the LUT slot read at 0x834d (LD (DP<<7|0x07)<<1,A). */
         uint16_t ds_before = s->delay_slots;  /* delay slots are counted in WORDS */
-        /* SHADOW-DADST pre-capture (read-only). */
-/* sonde */
-        /* PISTE-PC: step-by-step trace of a PC RANGE, with the real opcode as the core sees it and
-         * the registers BEFORE execution. */
-        int64_t a_avant_piste = s->a, b_avant_piste = s->b;
+        int64_t a_avant = s->a, b_avant = s->b;
         consumed = c54x_exec_one_op(s, exec_op);
         if (s->cyc_tab) {
             uint16_t v = s->cyc_tab[exec_op];
@@ -3894,12 +3697,12 @@ int c54x_run(C54xState *s, int n_insns)
         }
         {
             /* Decoded only when an accumulator changed: the loop below skips unchanged ones anyway. */
-            const bool acc_change = s->a != a_avant_piste || s->b != b_avant_piste;
+            const bool acc_change = s->a != a_avant || s->b != b_avant;
             bool op_logique = acc_change && (((exec_op & 0xFC80) == 0xF080 || (exec_op & 0xFCF0) == 0xF030 || (exec_op & 0xFCF0) == 0xF040 || (exec_op & 0xFCF0) == 0xF050 || (exec_op & 0xFCFF) == 0xF063 || (exec_op & 0xFCFF) == 0xF064 || (exec_op & 0xFCFF) == 0xF065 || (exec_op & 0xFE00) == 0x1800 || (exec_op & 0xFE00) == 0x1A00 || (exec_op & 0xFE00) == 0x1C00 || (exec_op & 0xFEFC) == 0xF490) != 0);
             if (acc_change &&!(s->st1 & ST1_C16) && !op_logique) {
                 for (int k = 0; k < 2; k++) {
                     int64_t *acc = k ? &s->b : &s->a;
-                    if (*acc == (k ? b_avant_piste : a_avant_piste)) continue;
+                    if (*acc == (k ? b_avant : a_avant)) continue;
                     int64_t v = sext40(*acc);
                     if (v > 0x7FFFFFFFLL || v < -0x80000000LL) {
                         s->st0 |= k ? ST0_OVB : ST0_OVA;
@@ -3908,13 +3711,6 @@ int c54x_run(C54xState *s, int n_insns)
                 }
             }
         }
-
-        /* SP changes, logged only after init (insn > 490M). */
-
-        #define SP_FLOOR 0x0080
-        #undef SP_FLOOR
-
-        /* DUAL-OP-INTERPRET diagnostic. */
 
         s->last_exec_pc = exec_pc;
         s->last_exec_op = exec_op;
@@ -3946,9 +3742,7 @@ int c54x_run(C54xState *s, int n_insns)
         s->pc &= 0xFFFF;  /* the C54x PC is 16 bits (23 with XPC, but it wraps at 16) */
 
         /* On-chip TIMER0 tick: the missing clock. */
-        /* Under TINT0_MASTER the ROM is modelled as having configured and started the timer, so TIM
-         * ticks despite TSS. */
-        if (((!(s->data[TCR_ADDR] & TCR_TSS)) != 0)) {
+        if (!(s->data[TCR_ADDR] & TCR_TSS)) {
             if (s->timer_psc == 0) {
                 s->timer_psc = s->data[TCR_ADDR] & TCR_TDDR_MASK;
                 if (s->data[TIM_ADDR] == 0) {
@@ -3978,7 +3772,7 @@ int c54x_run(C54xState *s, int n_insns)
         }
 
         {
-            if ((s->rptb_active != 0) && !s->rpt_active && consumed == 0 && exec_pc <= s->rea && s->data[s->sp] == (uint16_t)(s->rea + 1)) {
+            if (s->rptb_active && !s->rpt_active && consumed == 0 && exec_pc <= s->rea && s->data[s->sp] == (uint16_t)(s->rea + 1)) {
                 const uint16_t opx = prog_fetch(s, exec_pc);
                 const int mots = (opx == 0xF074 || (opx & 0xFF00) == 0xF900) ? 2
                                : (opx == 0xF4E3 || opx == 0xF5E3) ? 1 : 0;
@@ -3993,7 +3787,7 @@ int c54x_run(C54xState *s, int n_insns)
                 }
             }
         }
-        const bool rptb_fin =(s->rptb_active && consumed > 0 && (uint16_t)s->pc == pc_sequentiel && exec_pc <= s->rea && (uint16_t)s->pc > s->rea);
+        const bool rptb_fin = (s->rptb_active && consumed > 0 && (uint16_t)s->pc == pc_sequentiel && exec_pc <= s->rea && (uint16_t)s->pc > s->rea);
         if (s->rptb_active && !s->rpt_active && rptb_fin) {
             if (s->brc > 0) {
                 s->brc--;
@@ -4008,9 +3802,6 @@ int c54x_run(C54xState *s, int n_insns)
         s->insn_count++;
 
         executed++;
-
-        /* SP-LEDGER: periodic dump to check that net_words tends to 0 over a long run - the
-         * push/pop balance metric. */
 
         /* Yield only at an INTERRUPTIBLE point. */
         if (s->delay_slots == 0 && !s->rpt_active && ((executed >= 32768 && !(s->st1 & ST1_INTM)) || executed >= 131072)) {

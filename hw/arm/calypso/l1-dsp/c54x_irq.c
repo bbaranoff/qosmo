@@ -34,7 +34,7 @@ bool c54x_irq_level_check(C54xState *s)
     int vec = b + 16;                     /* C54x: maskable IMR bit b -> vector b+16 */
     /* Bit 3 is the DSP timer: the frame IT is raised on bit 12 / vector 28 at the source, so vec =
      * b + 16 holds with no exception. */
-    c54x_ifr_clear(s, (uint16_t)(1u << b), "vector-level");
+    c54x_ifr_clear(s, (uint16_t)(1u << b));
     s->sp--; data_write(s, s->sp, (uint16_t)s->pc);
     /* Push XPC ONLY in extended mode (xpc != 0), as a standard c54x does. */
     if (s->xpc != 0) { s->sp--; data_write(s, s->sp, s->xpc); }

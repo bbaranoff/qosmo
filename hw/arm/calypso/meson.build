@@ -22,18 +22,13 @@ arm_ss.add(when: 'CONFIG_CALYPSO', if_true: files(
   'calypso_st7558.c',
   # [2026-10-21] uWire + ecran couleur du C139 (FreeCalypso Magnetite c139).
   'calypso_uwire.c',
-  # [2026-10-19] Moniteur de la boite aux lettres ARM<->DSP (CALYPSO_MAILBOX=1),
-  # branche sur la fenetre API de calypso_trx.c : un DIAGNOSTIC, pas une couche 1,
-  # il ne decode rien. Il vit sous l1-dsp/ parce que c54x_exe le compile aussi
-  # (cote DSP) ; calypso_debug.c lui fournit calypso_getenv().
   'calypso_debug.c',
-  'l1-dsp/calypso_mailbox.c',
 ))
 
 # ─── DEVICES DE LA CARTE E88 : PRESENTS DANS L'ARBRE, PAS DANS LE BUILD ──────
 #
 # [2026-09-16] calypso_iota.c, calypso_rf3166.c, calypso_asm4532.c,
-# calypso_xio.c, calypso_debug.c, calypso_invariants.c, fw_console.c,
+# calypso_xio.c, calypso_debug.c, fw_console.c,
 # sercomm_gate.c et l1ctl_sock.c ont ete rapatries depuis qosmo-dsp, qui les a
 # gardes alors que qosmo-grgsm les avait perdus au split (55df780, « INTH/SPI/
 # UART silencieux »). Aucun n'inclut calypso_c54x.h ni ne touche C54xState :
@@ -103,7 +98,6 @@ if l1_dsp.enabled()
     'calypso_asm4532.c',
     'calypso_xio.c',
     'calypso_debug.c',
-    'calypso_invariants.c',
     'fw_console.c',
     'sercomm_gate.c',
     'l1ctl_sock.c',

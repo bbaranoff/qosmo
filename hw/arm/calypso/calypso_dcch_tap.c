@@ -3,27 +3,6 @@
  * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
  * Not affiliated with or endorsed by Osmocom.
  */
-/*
- * calypso_dcch_tap.c - which dedicated channel the mobile uses, for the bridge.
- *
- * pont.py does not read the IMMEDIATE ASSIGNMENT itself: its Dedicated class
- * (pont/state.py) waits to be told the channel through
- * /dev/shm/calypso_dcch_cfg, and as long as that file does not exist,
- * uplink.py:_poll_sdcch() drops every uplink block, including the SABM that
- * carries the LOCATION UPDATING REQUEST.
- *
- * In the gr-gsm setup, l1-grgsm/calypso_l1ctl_tap.c writes it, hooked through
- * the layer 1 vtable (uart_tx_byte). Under CALYPSO_DSP_EXTERN=1 that layer 1
- * is disabled (calypso_l1_disable), so the file must be written from here:
- * the SABM block is captured by c54x_exe (src/montant.c) and published in
- * /dev/shm/calypso_sdcch_ul, and the bridge only emits it once it knows the
- * channel.
- *
- * This tap depends on no layer 1: it sniffs the sercomm stream the firmware
- * sends to osmocon and only keeps the channel number of the
- * L1CTL_DATA_CONF / DATA_IND. It publishes only the side-band; the reactions
- * specific to the gr-gsm layer 1 (a_cd window, DCCH guard) stay there.
- */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "hw/arm/calypso/calypso_dcch_tap.h"

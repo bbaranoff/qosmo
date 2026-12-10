@@ -229,10 +229,6 @@ typedef struct C54xState {
     int      bsp_len;       /* number of samples */
     int      bsp_pos;       /* read position */
 
-    /* Debug */
-    uint32_t unimpl_count;
-    uint16_t last_unimpl;
-    /* Last executed instruction snapshot — captured at end of each c54x_run iteration. */
     uint16_t last_exec_pc;
     uint16_t last_exec_op;
 

@@ -21,9 +21,6 @@
 
 #define PA_ENABLE   (1u << 1)   /* TSPACT(1), active HIGH */
 
-#define PA_LOG(fmt, ...) \
-    do { if (calypso_debug_enabled("TPU")) \
-        fprintf(stderr, "[rf3166] " fmt "\n", ##__VA_ARGS__); } while (0)
 
 /* Ramp model: 0..255 -> 0..33 dBm. */
 #define RF3166_MAX_DBM  33
@@ -53,12 +50,8 @@ void calypso_rf3166_tspact_update(uint16_t tspact, uint32_t fn)
                     "is NOT switched to the PA (TRENA released) — fn=%u, "
                     "fault #%u\n", fn, pa.faults);
         } else {
-            PA_LOG("PA ON  (band %s) fn=%u  [burst #%u]",
-                   calypso_asm4532_band_gsm() ? "GSM900" : "DCS1800",
-                   fn, pa.bursts);
         }
     } else {
-        PA_LOG("PA OFF fn=%u", fn);
     }
 
     pa.on = on_new;

@@ -10,7 +10,6 @@
 #include <stdbool.h>
 
 typedef struct CalypsoL1Ops {
-    /* Short name of the layer 1, for traces: "grgsm", "c54x", ... */
     const char *name;
 
     /* End of calypso_machine_init(). */

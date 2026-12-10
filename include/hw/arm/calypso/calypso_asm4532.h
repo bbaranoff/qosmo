@@ -42,7 +42,6 @@ bool calypso_asm4532_tx_connected(void);
 /* true = GSM900 band selected for transmission (GSM_TXEN asserted), false = DCS1800. */
 bool calypso_asm4532_band_gsm(void);
 
-/* Counters for the barriers and diagnostics. */
 uint32_t calypso_asm4532_tx_windows(void);
 
 #endif

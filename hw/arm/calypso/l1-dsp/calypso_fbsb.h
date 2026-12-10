@@ -106,7 +106,6 @@ void calypso_fbsb_reset(CalypsoFbsb *s);
 void calypso_fbsb_on_dsp_task_change(CalypsoFbsb *s, uint16_t d_task_md,
                                      uint64_t fn);
 
-/* Trace helper: single-line dump of current state. */
 void calypso_fbsb_dump(const CalypsoFbsb *s, const char *tag);
 
 #endif

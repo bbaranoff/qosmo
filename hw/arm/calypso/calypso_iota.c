@@ -13,9 +13,6 @@
 #include "hw/arm/calypso/calypso_iota.h"
 
 #include "hw/arm/calypso/calypso_debug.h"
-#define IOTA_LOG(fmt, ...) \
-    do { if (calypso_debug_enabled("IOTA")) \
-        fprintf(stderr, "[iota] " fmt "\n", ##__VA_ARGS__); } while (0)
 
 /* Pending BDLENA windows queued by the TPU sequencer, waiting for a matching downlink burst to
  * arrive on the BSP. */
@@ -42,7 +39,6 @@ static int iota_pending_count(void)
 static void iota_pending_push(uint8_t tn)
 {
     if (iota_pending_count() >= IOTA_PENDING_MAX - 1) {
-        IOTA_LOG("WARN pending queue full, dropping oldest");
         iota.pending_head = (iota.pending_head + 1) % IOTA_PENDING_MAX;
     }
     iota.pending_tn[iota.pending_tail] = tn;
@@ -52,7 +48,6 @@ static void iota_pending_push(uint8_t tn)
 void calypso_iota_init(void)
 {
     memset(&iota, 0, sizeof(iota));
-    IOTA_LOG("init");
 }
 
 void calypso_iota_tsp_write(uint8_t data, uint8_t expected_tn)
@@ -69,12 +64,9 @@ void calypso_iota_tsp_write(uint8_t data, uint8_t expected_tn)
         iota.bdl_pulses++;
         iota_pending_push(expected_tn);
         if (iota.bdl_pulses <= 10 || (iota.bdl_pulses % 100) == 0) {
-            IOTA_LOG("BDLENA rising edge #%u tn=%u pending=%d",
-                     iota.bdl_pulses, expected_tn, iota_pending_count());
         }
     }
     if (prev_bul != iota.bul_ena && iota.writes_seen <= 10) {
-        IOTA_LOG("BULENA -> %d (data=0x%02x)", iota.bul_ena, data);
     }
 }
 

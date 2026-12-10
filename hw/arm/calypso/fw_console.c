@@ -2,7 +2,6 @@
  * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
  * Not affiliated with or endorsed by Osmocom.
  */
-/* fw_console.c — diagnostic poller for the layer1 firmware printf_buffer */
 
 #include "qemu/osdep.h"
 #include "qemu/timer.h"

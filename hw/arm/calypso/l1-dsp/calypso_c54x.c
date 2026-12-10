@@ -4,27 +4,11 @@
  * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
  * Not affiliated with or endorsed by Osmocom or TI.
  */
-/*
- * calypso_c54x.c - TMS320C54x core: init, reset, the c54x_run loop, public API.
- *
- * [2026-09-18] Split of a single 21475-line file, by role:
- *   calypso_c54x.c  init / reset / c54x_run loop / public API
- *   c54x_exec.c     c54x_exec_one and the instruction families
- *   c54x_decode.c   operand resolution (Smem/Lmem/Xmem), conditions
- *   c54x_mem.c      data and program memory, overlay, locks
- *   c54x_irq.c      IFR/IMR, frame interrupt, interrupts
- *   c54x_probes.c   probes and traces (diagnostics only)
- */
 #include "c54x_internal.h"
 #include "hw/arm/calypso/calypso_debug.h"
 
-int      g_last_intr_vec = -1;   /* vector being serviced, -1 = none */
-uint16_t g_prev_op, g_prev2_op;  /* the two previous opcodes: TC of BC after CMPM/BITF */
-
 /* Provided by QEMU (calypso_trx.c, calypso_inth.c) or by the c54x_exe shims (src/main.c). */
 extern uint32_t calypso_trx_get_fn(void);
-
-int c54x_rapide = 0;
 
 void c54x_cycles_table(C54xState *s, const uint16_t *tab)
 {
@@ -152,7 +136,6 @@ int c54x_load_registers(C54xState *s, const char *path)
 void c54x_reset(C54xState *s)
 {
     s->idle_vu = false;
-    g_boot_trace = 50;
     s->blob_loaded = false;  /* explicit reset exits dsp-blob fixture mode */
     s->a = 0; s->b = 0;   /* mode c54x is a clean datasheet reset: A = B = 0. */
     /* Register reset state. */
@@ -212,7 +195,6 @@ void c54x_reset(C54xState *s)
     s->running = true;
     s->cycles = 0;
     s->insn_count = 0;
-    s->unimpl_count = 0;
 
     for (int i = 0; i < 0x2780; i++) {
         uint16_t addr = 0x0080 + i;
@@ -222,9 +204,6 @@ void c54x_reset(C54xState *s)
             addr >= C54X_API_BASE && addr < C54X_API_BASE + C54X_API_SIZE)
             s->api_ram[addr - C54X_API_BASE] = val;
     }
-
-    /* prog[0xFF80..0xFF83] is left as the legitimate PROM1 mirror (0x56d0, 0x9631, 0xf820, 0xff89
-     * from the dump). */
 
     /* Boot ROM stubs at 0x0000-0x007F. */
     for (int i = 0; i < 0x80; i++)
@@ -236,8 +215,6 @@ void c54x_reset(C54xState *s)
     uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
     s->pc = iptr * 0x80;  /* 0xFF80 for default PMST */
 
-    /* Build identity dump: the silicon-aligned reset values this binary actually uses. */
-
 }
 
 void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
@@ -245,28 +222,20 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
     if (vec < 0 || vec >= 32) return;
     if (imr_bit < 0 || imr_bit >= 16) return;
     s->ifr |= (1 << imr_bit);
-      /* arm the frame LEVEL hold */
 
     bool unmasked = (s->imr & (1 << imr_bit)) != 0;
-    if (imr_bit == 5 && !unmasked && calypso_fix_enabled("FIX_BRINT0_UNMASK")) {
-        unmasked = true;
-    }
-
-    /* SYNC-DISPATCH-PROBE (unconditional, capped). */
 
     /* Per SPRU131: IDLE exits on ANY interrupt (masked or unmasked). */
     if (s->idle) {
         s->idle = false;
         if (unmasked) {
             /* Service the interrupt: branch to vector */
-            c54x_ifr_clear(s, (uint16_t)(1 << imr_bit), "vector-ex");
+            c54x_ifr_clear(s, (uint16_t)(1 << imr_bit));
             s->sp--;
             data_write(s, s->sp, (uint16_t)(s->pc + 1));
             s->sp--;
             data_write(s, s->sp, s->xpc);          /* XPC is always saved */
             s->st1 |= ST1_INTM;
-            /* Capture the preempted context; the foreground DP is unchanged. */
-             g_last_intr_vec = vec;
             s->xpc = 0;                            /* fetch the vector from page 0 */
             uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
             s->pc = (iptr * 0x80) + vec * 4;
@@ -277,18 +246,15 @@ void c54x_interrupt_ex(C54xState *s, int vec, int imr_bit)
         }
     } else if (!(s->st1 & ST1_INTM) && unmasked && s->delay_slots == 0) {
         /* Normal (non-IDLE) interrupt servicing. */
-        c54x_ifr_clear(s, (uint16_t)(1 << imr_bit), "vector-ex");
+        c54x_ifr_clear(s, (uint16_t)(1 << imr_bit));
         s->sp--;
         data_write(s, s->sp, (uint16_t)s->pc);
         s->sp--;
         data_write(s, s->sp, s->xpc);              /* XPC is always saved */
         s->st1 |= ST1_INTM;
-        /* Capture the preempted context; the foreground DP is unchanged. */
-         g_last_intr_vec = vec;
         s->xpc = 0;                                /* fetch the vector from page 0 */
         uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
         s->pc = (iptr * 0x80) + vec * 4;
-        /* Start the cycle trace on the frame interrupt (vec 28). */
     }
 
 }

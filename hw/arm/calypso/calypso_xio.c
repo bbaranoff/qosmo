@@ -59,13 +59,7 @@ static bool     g_init;
 
 static bool xio_on(void)
 {
-    static int on = -1;
-    if (on < 0) {
-        on = calypso_gate("CALYPSO_XIO_MISC", 1);
-        if (!on)
-            ;
-    }
-    return on != 0;
+    return true;
 }
 
 static void xio_init(void)
@@ -118,8 +112,6 @@ bool calypso_xio_misc(bool write, uint16_t pa, uint16_t *val, uint16_t pc)
 
     char b[24];
     bits16(*val, b);
-    /* Dedupe on the (register, value, PC) triple: each combination is logged once, then summarised
-     * periodically. */
     static struct { uint16_t pa, val, pc; unsigned long long n; } seen[32];
     static int nseen = 0;
     int i, k = -1;

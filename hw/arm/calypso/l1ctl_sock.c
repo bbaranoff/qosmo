@@ -43,7 +43,6 @@
 #define L1CTL_LOG(fmt, ...) \
     fprintf(stderr, "[l1ctl-sock] " fmt "\n", ##__VA_ARGS__)
 
-/* Readable L1CTL message names (l1ctl_proto.h), diagnostics only. */
 static inline const char *l1ctl_tname(uint8_t t)
 {
     switch (t) {
@@ -194,7 +193,6 @@ static void sercomm_frame_complete(L1CTLSock *s)
                   l1ctl_tname(payload[0]));
         l1ctl_send_to_mobile(s, payload, plen);
     }
-    /* Ignore other DLCIs (debug console, loader, etc.) */
 }
 
 /* ---- Feed firmware UART TX bytes into sercomm parser ---- */
@@ -277,7 +275,6 @@ static void l1ctl_client_readable(void *opaque)
 
         uint8_t *payload = &s->lp_buf[2];
 
-        /* Kc capture (A5 ciphering): L1CTL_CRYPTO_REQ (0x15), mobile -> fw. */
         if (payload[0] == 0x15 && msglen >= 10) {
             uint8_t algo = payload[8];
             uint8_t klen = payload[9];
@@ -323,7 +320,6 @@ static void l1ctl_client_readable(void *opaque)
         if (flen > 0 && s->uart) {
             L1CTL_LOG("RX←mobile: len=%d type=0x%02x %s → sercomm %d bytes",
                       msglen, payload[0], l1ctl_tname(payload[0]), flen);
-            /* Hex dump of sercomm frame being injected */
             {
                 fprintf(stderr, "[l1ctl-sock] INJECT %d bytes:", flen);
                 for (int j = 0; j < flen && j < 32; j++)

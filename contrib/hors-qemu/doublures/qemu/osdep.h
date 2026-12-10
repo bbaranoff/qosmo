@@ -21,8 +21,6 @@
 #include <time.h>
 #include <math.h>
 #include <assert.h>
-/* The real osdep.h exposes this through _GNU_SOURCE; calypso_invariants.c uses it. */
-extern char **environ;
 
 typedef uint64_t hwaddr;
 #ifndef MIN

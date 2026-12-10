@@ -29,8 +29,6 @@ void calypso_bsp_set_tpu_offset(int qbits);
  * = released. */
 void calypso_bsp_set_dedie(int tn, int genre, int ss);
 void calypso_bsp_toa_feedback(int toa);
-int calypso_bsp_trx_calage(uint32_t fn_sb, uint32_t tick);
-int calypso_bsp_trx_ul_prothese(uint16_t *dspdata, uint32_t tick, int w_page);   /* TRX mode: exact bits of the uplink burst in the result page (pont.c, phase A) */   /* TRX mode: fn/tick offset since the SB sent (pont.c) */
 int  calypso_bsp_service(uint32_t current_fn);
 int  calypso_bsp_sb_retenter(void);
 int  calypso_bsp_nb_retenter(void);

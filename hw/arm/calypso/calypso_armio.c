@@ -70,7 +70,6 @@ struct CalypsoArmioState {
     QEMUTimer *tap_timer;
     int sock;
     char *sock_path;
-    bool debug;
 };
 
 struct armio_key { const char *name; int bit; };
@@ -150,11 +149,6 @@ static void armio_set_key(CalypsoArmioState *s, int bit, bool down)
     } else {
         s->keys &= ~m;
         s->tap_mask &= ~m;
-    }
-    if (s->debug) {
-        fprintf(stderr, "[armio] key %s (k%d) %s -> keys=0x%07x kbc=0x%02x\n",
-                armio_key_name(bit), bit, down ? "pressed" : "released",
-                s->keys, s->kbc);
     }
     armio_update_irq(s);
 }
@@ -339,13 +333,6 @@ static uint64_t armio_read(void *opaque, hwaddr offset, unsigned size)
                 rows |= (s->keys >> (col * 5)) & 0x1f;
             }
         }
-        if (s->debug) {
-            static int nlec;
-            if (nlec++ < 40 || nlec % 2000 == 0) {
-                fprintf(stderr, "[armio] read KBR=0x%02x keys=0x%07x kbc=0x%02x (x%d) pc=0x%08x\n",
-                        (~rows) & 0x1f, s->keys, s->kbc, nlec, armio_guest_pc());
-            }
-        }
         return (~rows) & 0x1f;
     case ARMIO_KBC:
         return s->kbc;
@@ -371,12 +358,6 @@ static void armio_write(void *opaque, hwaddr offset, uint64_t value, unsigned si
         break;
     case ARMIO_KBC:
         s->kbc = value & 0xff;
-        if (s->debug) {
-            static int necr;
-            if (necr++ < 40 || necr % 2000 == 0) {
-                fprintf(stderr, "[armio] write KBC=0x%02x (x%d) pc=0x%08x\n", s->kbc, necr, armio_guest_pc());
-            }
-        }
         armio_update_irq(s);
         break;
     case ARMIO_GPIO_INT:
@@ -401,9 +382,6 @@ static const MemoryRegionOps armio_ops = {
 static void armio_realize(DeviceState *dev, Error **errp)
 {
     CalypsoArmioState *s = CALYPSO_ARMIO(dev);
-    const char *dbg = getenv("CALYPSO_KEYS_DEBUG");
-
-    s->debug = dbg && *dbg && strcmp(dbg, "0");
     s->kbc = 0;
     s->keys = 0;
     memory_region_init_io(&s->iomem, OBJECT(dev), &armio_ops, s, "calypso.armio", 0x100);

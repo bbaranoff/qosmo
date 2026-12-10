@@ -144,22 +144,9 @@ void calypso_uart_kick_tx(CalypsoUARTState *s)
     calypso_uart_update_irq(s);
 }
 
-static bool uart_debug(void)
-{
-    static int d = -1;
-    if (d < 0) { const char *e = getenv("CALYPSO_UART_DEBUG"); d = (e && *e && strcmp(e, "0")) ? 1 : 0; }
-    return d;
-}
-
 void calypso_uart_inject_raw(CalypsoUARTState *s, const uint8_t *buf, int len)
 {
     if (!s) return;
-    if (uart_debug()) {
-        fprintf(stderr, "[uart %s] rx %d octets (ier=0x%02x lsr=0x%02x lcr=0x%02x mdr1=0x%02x fifo=%d) :",
-                s->label ? s->label : "?", len, s->ier, s->lsr, s->lcr, s->mdr1, s->rx_count);
-        for (int i = 0; i < len && i < 16; i++) fprintf(stderr, " %02x", buf[i]);
-        fprintf(stderr, "\n");
-    }
     for (int i = 0; i < len; i++) {
         fifo_push(s, buf[i]);
     }
@@ -505,12 +492,7 @@ static void calypso_uart_write(void *opaque, hwaddr offset,
         } else {
             uint8_t ch = (uint8_t)value;
 
-            {
-                static int bloquant = -1;
-                if (bloquant < 0) { const char *e = getenv("CALYPSO_UART_TX_BLOQUANT"); bloquant = (e && *e == '0') ? 0 : 1; }
-                if (bloquant) uart_tx_octet(s, ch);
-                else          (void)qemu_chr_fe_write(&s->chr, &ch, 1);
-            }
+            uart_tx_octet(s, ch);
 
             if (s->label && !strcmp(s->label, "modem")) {
                 calypso_l1_do_uart_tx_byte(ch);
@@ -528,10 +510,6 @@ static void calypso_uart_write(void *opaque, hwaddr offset,
             s->dlh = value;
         } else {
             uint8_t old = s->ier;
-            if (uart_debug()) {
-                fprintf(stderr, "[uart %s] IER <- 0x%02x (scr=0x%02x fifo=%d)\n", s->label ? s->label : "?",
-                        (unsigned)value, s->scr, s->rx_count);
-            }
             s->ier = value & 0x0F;
 
             if (!(old & IER_TX_EMPTY) &&
@@ -601,10 +579,6 @@ static void calypso_uart_write(void *opaque, hwaddr offset,
         break;
 
     case REG_SCR:
-        if (uart_debug()) {
-            fprintf(stderr, "[uart %s] SCR <- 0x%02x (ier=0x%02x fifo=%d)\n", s->label ? s->label : "?",
-                    (unsigned)value, s->ier, s->rx_count);
-        }
         s->scr = value;
         if (!(value & 0x10)) {
             s->wakeup_pending = false;         /* DISABLE_WAKE_UP_INTERRUPT */

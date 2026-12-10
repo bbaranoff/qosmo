@@ -82,8 +82,6 @@ void calypso_twl3025_set_afc_dac(int16_t dac_value)
 
     if (twl.dac_value != dac_value) {
         twl.dac_writes++;
-        /* Throttled log: first 20 writes then every 1000, enough to watch convergence without
-         * drowning the AFC log. */
         twl.dac_value = dac_value;
     }
 }

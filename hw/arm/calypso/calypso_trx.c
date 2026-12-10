@@ -38,20 +38,7 @@ extern CalypsoUARTState *g_uart_irda;
 
 #define FRAME_IRQ_PULSE_NS     1000000
 
-#define CPU_KICK_NS_DEFAUT     5000000    /* no measurable effect; default kept */
-static int64_t cpu_kick_ns(void)
-{
-    static int64_t ns;
-    if (!ns) {
-        const char *e = getenv("CALYPSO_CPU_KICK_NS");
-        ns = e ? (int64_t)strtoll(e, NULL, 0) : 0;
-        if (ns < 10000 || ns > 100000000) {
-            ns = CPU_KICK_NS_DEFAUT;
-        }
-    }
-    return ns;
-}
-#define CPU_KICK_NS            cpu_kick_ns()
+#define CPU_KICK_NS            5000000
 
 #define PONT_RETRY_DIV_DEFAUT  16        /* no measurable effect; default kept */
 static int pont_retry_div(void)
@@ -539,16 +526,6 @@ static bool pont_reqref_corrigee(CalypsoTRX *s, hwaddr woff, uint16_t *out)
 static void pont_echange(CalypsoTRX *s);
 static void pont_boot_pas(CalypsoTRX *s);
 
-static bool pont_boot_poll(void)
-{
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("CALYPSO_PONT_BOOT_POLL");
-        v = (e && *e == '0') ? 0 : 1;
-    }
-    return v;
-}
-
 static uint64_t api_read(void *opaque, hwaddr off, unsigned size)
 {
     CalypsoTRX *s = opaque;
@@ -582,7 +559,7 @@ static uint64_t api_read(void *opaque, hwaddr off, unsigned size)
         if (off == API_BL_STATUS) {
             s->bl_lu_fn = s->fn + 1;    /* +1: 0 = never read */
         }
-        if (off == API_BL_STATUS && val != 1 && !s->tdma_running && pont_boot_poll()) {
+        if (off == API_BL_STATUS && val != 1 && !s->tdma_running) {
             if ((++s->bl_polls & 31) == 0) {
                 pont_boot_pas(s);
                 val = s->api_ram[API_BL_STATUS / 2];
@@ -1137,8 +1114,7 @@ static bool arm_first(void)
     static int v = -1;
     if (v < 0) {
         const char *ls = getenv("CALYPSO_PONT_LOCKSTEP");
-        const char *e = getenv("CALYPSO_PONT_ARM_FIRST");
-        v = (ls && *ls == '1' && !(e && *e == '0')) ? 1 : 0;
+        v = (ls && *ls == '1') ? 1 : 0;
     }
     return v;
 }
@@ -1215,25 +1191,6 @@ static void tdma_tick(void *opaque)
             }
             timer_mod_ns(s->tdma_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + PONT_RETRY_NS);
             return;
-        }
-        {
-            static int tr = -1; static unsigned n_tr; static int64_t t8;
-            if (tr < 0) { const char *e = getenv("CALYPSO_PONT_ATTENTE_TRACE"); tr = e ? atoi(e) : 0; if (tr == 1) tr = 8; }
-            if (tr && n_tr < 600) {
-                if (!fini && s->eoi_attentes == (unsigned)tr) {
-                    uint32_t lv, mk; unsigned sv, la; calypso_inth_etat(&lv, &mk, &sv, &la);
-                    CPUARMState *env = &ARM_CPU(first_cpu)->env;
-                    t8 = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
-                    fprintf(stderr, "[attente] fn=%u essai seuil: IT_REG=%08x MASK=%08x en service=%u dernier=%u | pc=%08x lr=%08x cpsr=%08x halted=%d\n",
-                            s->fn, lv, mk, sv, la, (uint32_t)env->regs[15], (uint32_t)env->regs[14],
-                            (uint32_t)cpsr_read(env), (int)first_cpu->halted);
-                }
-                if (fini && s->eoi_attentes >= (unsigned)tr) {
-                    n_tr++;
-                    fprintf(stderr, "[attente] fn=%u fini apres %u essais (%.1f ms depuis le seuil)\n", s->fn, s->eoi_attentes,
-                            (qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - t8) / 1e6);
-                }
-            }
         }
         if (fini && s->eoi_attentes >= (unsigned)PONT_ATTENTES_MAX && s->eoi_longues <= 20) {
             fprintf(stderr, "[trx] DSP bridge: l1_sync finished after %u waits (fn=%u)\n", s->eoi_attentes, s->fn);
@@ -1474,14 +1431,8 @@ void calypso_trx_init(MemoryRegion *sysmem, qemu_irq *irqs)
     qemu_add_vm_change_state_handler(calypso_trx_vm_state, s);
     s->frame_irq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, frame_irq_lower, s);
     s->kick_timer = timer_new_ns(QEMU_CLOCK_REALTIME, cpu_kick, s);
-    {
-        const char *e = calypso_getenv("CALYPSO_ARM_VEILLE");
-        if (!(e && *e == '0')) {
-            s->veille_timer = timer_new_ns(QEMU_CLOCK_REALTIME, veille_scrute, s);
-            timer_mod_ns(s->veille_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + VEILLE_SCRUTE_NS);
-            fprintf(stderr, "[trx] the idle ARM is parked (CALYPSO_ARM_VEILLE=0 to keep it running)\n");
-        }
-    }
+    s->veille_timer = timer_new_ns(QEMU_CLOCK_REALTIME, veille_scrute, s);
+    timer_mod_ns(s->veille_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + VEILLE_SCRUTE_NS);
     timer_mod_ns(s->kick_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + CPU_KICK_NS);
 
     g_wall_running = true;

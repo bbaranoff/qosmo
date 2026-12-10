@@ -215,7 +215,6 @@ void calypso_rhea_dma_write(void *opaque, hwaddr off, uint64_t val, unsigned siz
             rd.ch[n].rdpth = v & 0x07FF;
             break;
         case RD_AAD:
-            /* Logged unmasked: AAD is the answer to "where must the burst land". */
             rd.ch[n].aad = v & 0x0FFF;
             log_aad(n, v);
             break;
@@ -411,9 +410,6 @@ void calypso_rhea_dma_rx_request(C54xState *s)
         rd.ch[n].ctrl &= (uint16_t)~CTRL_ENABLE;
         calypso_rif_flush();             /* window closed: the radio stops receiving */
     }
-
-    /* Sample the payload, not just the plumbing, on the SAME cadence as the TRANSFERT line above,
-     * so every sample matches a logged transfer. */
 
     /* §11.3.5 IRQ_MODE: the firmware decides whether it wants the interrupt. */
     if ((rd.ch[n].ctrl & CTRL_IRQ_MODE) && s) {

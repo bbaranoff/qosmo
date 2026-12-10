@@ -5,10 +5,8 @@
 /*
  * calypso_mailbox.h - data-memory access hook of the c54x core.
  *
- * data_read / data_write of c54x_mem.c report every DSP data access here. The
- * core default (calypso_mailbox.c) keeps the hook off; a tool linked without
- * calypso_mailbox.c (c54x_exe tools/layer1_tester.c) provides its own
- * calypso_mbx_actif and calypso_mbx_evt to profile the accesses.
+ * Compiled in only with -DCALYPSO_MBX (c54x_exe tools/layer1_tester.c, which provides
+ * calypso_mbx_actif and calypso_mbx_evt); otherwise the hook is empty.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -30,6 +28,7 @@ extern int calypso_mbx_actif;
 void calypso_mbx_evt(CalypsoMbxSens sens, uint16_t mot, uint16_t val,
                      uint16_t avant, uint32_t ctx, uint32_t fn, uint32_t insn);
 
+#ifdef CALYPSO_MBX
 static inline void calypso_mbx(CalypsoMbxSens sens, uint16_t mot, uint16_t val,
                                uint16_t avant, uint32_t ctx, uint32_t fn,
                                uint32_t insn)
@@ -38,5 +37,8 @@ static inline void calypso_mbx(CalypsoMbxSens sens, uint16_t mot, uint16_t val,
         calypso_mbx_evt(sens, mot, val, avant, ctx, fn, insn);
     }
 }
+#else
+#define calypso_mbx(sens, mot, val, avant, ctx, fn, insn) ((void)0)
+#endif
 
 #endif

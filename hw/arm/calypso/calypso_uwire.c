@@ -76,7 +76,6 @@ struct CalypsoUwireState {
     int np;             /* parameters received for the current command */
     bool ecrit;         /* RAM write mode entered (window panels) */
     MemoryRegion cs4;   /* the Pirelli panel, memory mapped on CS4 */
-    bool debug;
 
     uint16_t ram[LCD_MAX * LCD_MAX];
     int xs, xe, ys, ye, cx, cy;
@@ -145,9 +144,6 @@ static void c139_word(CalypsoUwireState *s, uint16_t w)
         case 0x14: s->cx = d; break;
         case 0x15: s->cy = d; break;
         default: break;
-        }
-        if (s->debug) {
-            fprintf(stderr, "[c139lcd] cmd 0x%02x <- 0x%02x\n", s->cmd, d);
         }
         s->cmd = -1;
         return;
@@ -231,8 +227,6 @@ static void ssd_word(CalypsoUwireState *s, uint16_t w)
         fenetre_param(s, true, d);
     } else if (s->cmd == c_page) {
         fenetre_param(s, false, d);
-    } else if (s->debug) {
-        fprintf(stderr, "[lcd] cmd 0x%02x <- 0x%02x\n", s->cmd, d);
     }
 }
 
@@ -331,8 +325,6 @@ static void uwire_write(void *opaque, hwaddr offset, uint64_t value, unsigned si
                 c139_word(s, word);
             } else if (cs == 0 && (s->lcd_type == LCD_SSD1963 || s->lcd_type == LCD_SSD1783)) {
                 ssd_word(s, word);
-            } else if (s->debug) {
-                fprintf(stderr, "[uwire] CS%d <- 0x%03x (%d bits)\n", cs, word, nbits);
             }
             s->csr &= ~CSR_START;
         }
@@ -411,7 +403,6 @@ static void uwire_realize(DeviceState *dev, Error **errp)
     s->xe = s->w - 1;
     s->ye = s->h - 1;
     s->shm_fd = -1;
-    s->debug = (env = getenv("CALYPSO_LCD_DEBUG")) && *env && strcmp(env, "0");
     memory_region_init_io(&s->iomem, OBJECT(dev), &uwire_ops, s, "calypso.uwire", 0x10);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->iomem);
     if (!s->lcd_type) {

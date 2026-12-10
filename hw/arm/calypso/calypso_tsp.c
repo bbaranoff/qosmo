@@ -83,7 +83,6 @@ void calypso_tsp_move(uint8_t addr, uint8_t data, uint32_t fn)
                        ((uint32_t)tsp.tx[2] << 8) | tsp.tx[3];
             }
             calypso_trf6151_tsp_write(dev_idx, dout);
-            /* Live trace (`touch /dev/shm/tsp_trace`, 6000 lines): every TSP write. */
             {
                 static unsigned n_appels, n_lignes; static int on;
                 if (n_appels++ % 256 == 0) on = (access("/dev/shm/tsp_trace", F_OK) == 0);

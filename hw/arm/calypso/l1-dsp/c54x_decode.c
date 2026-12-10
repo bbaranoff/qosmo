@@ -156,8 +156,6 @@ uint16_t resolve_lmem(C54xState *s, uint16_t opcode)
     return addr;
 }
 
-/* SP ledger for the IRQ push/pop asymmetry diagnostic. */
-
 uint16_t resolve_xmem(C54xState *s, uint16_t op)
 {
     uint8_t xmem  = (op >> 4) & 0xF;
@@ -172,8 +170,6 @@ uint16_t resolve_xmem(C54xState *s, uint16_t op)
     }
     return addr;
 }
-
-/* PC ring buffer for the pre-IDLE trace. */
 
 bool c54x_cond_true(C54xState *s, uint8_t cc)
 {
@@ -204,21 +200,8 @@ bool c54x_cond_true(C54xState *s, uint8_t cc)
     return r;
 }
 
-/* IFR-CLEAR-WHO: name every site that clears an IFR bit. */
-void c54x_ifr_clear(C54xState *s, uint16_t mask, const char *site)
+void c54x_ifr_clear(C54xState *s, uint16_t mask)
 {
-    uint16_t before = s->ifr;
     s->ifr &= (uint16_t)~mask;
-    uint16_t perdus = (uint16_t)(before & ~s->ifr & s->imr);   /* unmasked bits only */
-    if (!perdus) {
-        return;
-    }
-    for (int b = 0; b < 16; b++) {
-        if (!(perdus & (1u << b))) {
-            continue;
-        }
-        /* bit 5 = BRINT0 (I/Q delivery by the BSP) and bit 12 = frame are the two bits of interest:
-         * log the first 20 of each, then periodically. */
-    }
 }
 

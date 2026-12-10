@@ -34,7 +34,6 @@
 #define GATE_LOG(fmt, ...) \
     fprintf(stderr, "[gate] " fmt "\n", ##__VA_ARGS__)
 
-/* UART captured on the first sercomm_gate_feed() call. */
 static CalypsoUARTState *g_uart;
 
 #define SERCOMM_FLAG   0x7E
@@ -182,8 +181,6 @@ void sercomm_gate_feed(CalypsoUARTState *s, const uint8_t *buf, int size)
         case GATE_IN_FRAME:
             if (b == SERCOMM_FLAG) {
                 if (sc_len >= 2) {
-                    /* DLCI 5 = L1CTL from the mobile (via the bridge): trace it, then push it to
-                     * the firmware FIFO so the real sercomm parser dispatches it. */
                     if (sc_buf[0] == SERCOMM_DLCI_TRXC && sc_len >= 2) {
                         char rsp[512];
                         int rl = gate_trxc_handle(sc_buf + 2, sc_len - 2,

@@ -298,9 +298,6 @@ static void update_irq(CalypsoSim *s)
 /* Delay proportional to the response size. */
 static int64_t ns_octet(const CalypsoSim *s)
 {
-    static long force = -2;
-    if (force == -2) { const char *e = getenv("CALYPSO_SIM_US_OCTET"); force = (e && *e) ? atol(e) : -1; }
-    if (force >= 0) return (int64_t)force * 1000;
     int64_t sclk = 13000000LL / ((s->conf1 & (1 << 5)) ? 8 : 4);
     int64_t f = (s->conf1 & (1 << 7)) ? 512 : 372;
     return 12 * f * 1000000000LL / sclk;

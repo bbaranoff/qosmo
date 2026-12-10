@@ -4,37 +4,14 @@
  * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
  * Not affiliated with or endorsed by Osmocom or TI.
  */
-/*
- * c54x_internal.h - internal header of the C54x core.
- *
- * The core is split by role:
- *   calypso_c54x.c  init / reset / c54x_run loop / public API
- *   c54x_exec.c     c54x_exec_one and the instruction families
- *   c54x_decode.c   operand resolution (Smem/Lmem/Xmem), conditions
- *   c54x_mem.c      data and program memory, overlay, locks
- *   c54x_irq.c      IFR/IMR, frame interrupt, interrupt dispatch
- *   c54x_probes.c   probes and traces (diagnostics only)
- *
- * This header carries what those files share: includes, constants, types and
- * core global state. It is STRICTLY internal.
- *
- * File-scope anonymous structs were given names (c54x_<var>_s): two anonymous
- * definitions are DIFFERENT types from one translation unit to the next, which
- * makes them impossible to share.
- */
 #ifndef CALYPSO_C54X_INTERNAL_H
 #define CALYPSO_C54X_INTERNAL_H
 
 #include "calypso_c54x.h"
-extern int c54x_rapide;
-/* Switch for the PURE probes (those that only read the state and log or count). */
-/* Counter of TAKEN (vectored) interrupts, all paths: replay at the top of c54x_run,
- * c54x_irq_level_check, c54x_interrupt_ex. */
 #include "calypso_rif.h"
 #include "calypso_rhea_dma.h"
 #include "hw/arm/calypso/calypso_xio.h"   /* SAM/HOM arbitration */
 #include "calypso_mailbox.h"
-#include "hw/arm/calypso/calypso_invariants.h"
 #include "calypso_bsp.h"
 #include "hw/arm/calypso/calypso_trf6151.h"
 #include "calypso_full_pcb.h"  /* daram_lock, api_ram_lock */
@@ -44,11 +21,6 @@ extern int c54x_rapide;
 #include <math.h>   /* DARAM-SANITY: coherence/dphi of the corr buffer */
 /* DARAM-FNSTAMP counters, defined in calypso_bsp.c. */
 extern unsigned calypso_daram_last_fn;
-
-static int g_boot_trace = 0;
-static bool g_vec28_tracing = false;
-static uint16_t g_vec28_sp_entry = 0;
-static unsigned g_vec28_trace_pops = 0;
 
 #include "hw/arm/calypso/calypso_debug.h"
 
@@ -93,10 +65,6 @@ static inline int asm_shift(C54xState *s)
 }
 
 /* ---- core global state, defined in one of the .c files ---- */
-extern int      g_last_intr_vec;
-extern uint16_t g_prev_op;
-extern uint16_t g_prev2_op;
-extern int g_tc_fiable;      /* TC set by CMPM/BITF and untouched since (c54x_exec.c) */
 extern bool g_c54x_early_booted;
 
 /* ---- functions shared between the core files ---- */
@@ -121,14 +89,11 @@ static inline uint16_t c54x_prog_fetch_vite(C54xState *s, uint16_t pc)
 #define prog_fetch(s, pc) c54x_prog_fetch_vite((s), (pc))
 
 void c54x_fire_tint(C54xState *s);
-void c54x_ifr_clear(C54xState *s, uint16_t mask, const char *site);
-bool calypso_fix_enabled(const char *name);
-void corr_trace_init_lazy(void);
+void c54x_ifr_clear(C54xState *s, uint16_t mask);
 uint16_t data_read(C54xState *s, uint16_t addr);
 void data_write(C54xState *s, uint16_t addr, uint16_t val);
 
 #ifndef C54X_MEM_C
-#include "calypso_mailbox.h"
 static inline bool c54x_ram_simple(uint16_t addr)
 {
     return addr >= 0x0060 && (addr < 0x0800 || (addr >= 0x2800 && (addr < 0x2BC0 || addr > 0x2BFF)));

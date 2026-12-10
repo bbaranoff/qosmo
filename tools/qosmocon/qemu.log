@@ -1,0 +1,101 @@
+char device redirected to /dev/pts/34 (label serial0)
+char device redirected to /dev/pts/47 (label serial1)
+[trx] DSP bridge: shared API RAM (/calypso_api_ram) + socket /tmp/calypso_dsp.sock - the C54x is in c54x_exe, the gr-gsm layer 1 is disabled
+calypso: layer 1 'grgsm' disabled (external DSP)
+[sim] CALYPSO_SIM_CFG unset — keeping default IMSI/Ki
+[trx] DSP bridge: boot timer started (DSP exchange only, no TPU IRQ, until the firmware enables the TDMA)
+[armio] C123 keypad: socket /tmp/calypso_keys.sock (press|release|tap <key> [ms])
+[st7558] C123 96x65 screen: shared image /dev/shm/calypso_lcd
+[trx] DSP bridge: DSP late, tick skipped (fn=0, 1 skips, 0 frames played)
+[sim] CMDSTART → ATR delivered (synchronous)
+[sim] ATR queued (4 bytes)
+[sim] IRQ RAISE  IT=0x0010 MASKIT=0x0000 rx_count=4
+[sim] IRQ RAISE  IT=0x0010 MASKIT=0x0000 rx_count=4
+[sim] SIM_IT read=0x0010 rx_count=4 edge_cleared=0x0000 post_it=0x0010 mem_io_pc=0x75ef98060343
+[sim] IRQ RAISE  IT=0x0010 MASKIT=0x0000 rx_count=3
+[sim] IRQ RAISE  IT=0x0010 MASKIT=0x0000 rx_count=3
+[sim] SIM_IT read=0x0010 rx_count=3 edge_cleared=0x0000 post_it=0x0010 mem_io_pc=0x75ef98060343
+[sim] IRQ RAISE  IT=0x0010 MASKIT=0x0000 rx_count=2
+[sim] IRQ RAISE  IT=0x0010 MASKIT=0x0000 rx_count=2
+[sim] SIM_IT read=0x0010 rx_count=2 edge_cleared=0x0000 post_it=0x0010 mem_io_pc=0x75ef98060343
+[sim] IRQ RAISE  IT=0x0010 MASKIT=0x0000 rx_count=1
+[sim] IRQ RAISE  IT=0x0010 MASKIT=0x0000 rx_count=1
+[sim] SIM_IT read=0x0010 rx_count=1 edge_cleared=0x0000 post_it=0x0010 mem_io_pc=0x75ef98060343
+[sim] IRQ lower  IT=0x0000 MASKIT=0x0000 rx_count=0
+[sim] CONF1 <- 0x0700 (powered=1 rx=0)
+[sim] manual mode (TI): ATR delivered on CONF1=0x0700
+[sim] IRQ lower  IT=0x0000 MASKIT=0xffed rx_count=0
+[sim] ATR queued (4 bytes)
+[sim] IRQ RAISE  IT=0x0010 MASKIT=0xffed rx_count=4
+[sim] SIM_IT read=0x0010 rx_count=4 edge_cleared=0x0000 post_it=0x0010 mem_io_pc=0x75ef98060343
+[sim] SIM_IT read=0x0010 rx_count=3 edge_cleared=0x0000 post_it=0x0010 mem_io_pc=0x75ef98060343
+[sim] SIM_IT read=0x0010 rx_count=2 edge_cleared=0x0000 post_it=0x0010 mem_io_pc=0x75ef98060343
+[sim] SIM_IT read=0x0010 rx_count=1 edge_cleared=0x0000 post_it=0x0010 mem_io_pc=0x75ef98060343
+[sim] IRQ lower  IT=0x0000 MASKIT=0xffed rx_count=0
+[sim] WT timeout fired (RX FIFO empty)
+[sim] IRQ RAISE  IT=0x0002 MASKIT=0xffed rx_count=0
+[sim] IRQ lower  IT=0x0000 MASKIT=0xffed rx_count=0
+[sim] SIM_IT read=0x0002 rx_count=0 edge_cleared=0x0002 post_it=0x0000 mem_io_pc=0x75ef98060343
+[trx] DSP bridge: RESET_DSP released by the firmware -> PONT_RESET (fn=0)
+[trx] DSP bridge: the firmware TDMA takes over from the boot timer (3 boot frames)
+[trx] A_SCH fn=259 page0 0000->0100 page1 0000->0000 PC_ARM=0x0082307c
+[trx] A_SCH fn=284 page0 0100->8100 page1 0000->0000 PC_ARM=0x00824d68
+[trx] A_SCH fn=285 page0 8100->8100 page1 0000->8100 PC_ARM=0x0082530c
+[trx] A_SCH fn=286 page0 8100->0100 page1 8100->8100 PC_ARM=0x0082530c
+[trx] A_SCH fn=287 page0 0100->0100 page1 8100->0100 PC_ARM=0x00825308
+[trx] A_SCH fn=315 page0 0100->8100 page1 0100->0100 PC_ARM=0x0082530c
+[trx] A_SCH fn=316 page0 8100->8100 page1 0100->8000 PC_ARM=0x0082440c
+[trx] A_SCH fn=317 page0 8100->0100 page1 8000->8000 PC_ARM=0x00822a7c
+[trx] A_SCH fn=340 page0 0100->0100 page1 8000->0100 PC_ARM=0x0082530c
+[trx] A_SCH fn=519 page0 0100->8000 page1 0100->0100 PC_ARM=0x0082530c
+[trx] A_SCH fn=520 page0 8000->8000 page1 0100->8100 PC_ARM=0x008202e0
+[trx] A_SCH fn=542 page0 8000->0100 page1 8100->8100 PC_ARM=0x00824d68
+[trx] A_SCH fn=543 page0 0100->0100 page1 8100->0100 PC_ARM=0x008243fc
+[trx] IMM ASS ra=0x0a: reference 4/19/20 same as last_rach (fn=5375), nothing to rewrite
+[dcch] dedicated channel armed: chan_nr=0x41 SDCCH/8 SS=0 TN=1
+[trx] A_SCH fn=1436 page0 0100->8000 page1 0100->0100 PC_ARM=0x008202e8
+[trx] A_SCH fn=1445 page0 8000->8000 page1 0100->8000 PC_ARM=0x00825308
+[trx] A_SCH fn=1446 page0 8000->0100 page1 8000->8000 PC_ARM=0x0082530c
+[trx] A_SCH fn=1457 page0 0100->0100 page1 8000->0100 PC_ARM=0x0082440c
+[dcch] dedicated channel released: chan_nr=0x00 SDCCH/4 SS=0 TN=0
+[trx] A_SCH fn=2617 page0 0100->8000 page1 0100->0100 PC_ARM=0x0082440c
+[trx] A_SCH fn=2618 page0 8000->8000 page1 0100->8100 PC_ARM=0x00824404
+[trx] A_SCH fn=2630 page0 8000->0100 page1 8100->8100 PC_ARM=0x00825308
+[trx] A_SCH fn=2631 page0 0100->0100 page1 8100->0100 PC_ARM=0x0082530c
+[trx] A_SCH fn=2963 page0 0100->8000 page1 0100->0100 PC_ARM=0x008243fc
+[trx] A_SCH fn=2964 page0 8000->8000 page1 0100->8100 PC_ARM=0x0082530c
+[trx] A_SCH fn=2973 page0 8000->0100 page1 8100->8100 PC_ARM=0x008243fc
+[trx] A_SCH fn=2984 page0 0100->0100 page1 8100->0100 PC_ARM=0x008252e4
+[trx] A_SCH fn=3360 page0 0100->8000 page1 0100->0100 PC_ARM=0x00825320
+[trx] A_SCH fn=3361 page0 8000->8000 page1 0100->8100 PC_ARM=0x0082440c
+[trx] A_SCH fn=3393 page0 8000->0100 page1 8100->8100 PC_ARM=0x008243ec
+[trx] A_SCH fn=3394 page0 0100->0100 page1 8100->0100 PC_ARM=0x008202e8
+[trx] IMM ASS ra=0xeb: reference 6/21/26 same as last_rach (fn=8237), nothing to rewrite
+[dcch] dedicated channel armed: chan_nr=0x41 SDCCH/8 SS=0 TN=1
+[dcch] dedicated channel armed: chan_nr=0x0a TCH/F SS=0 TN=2
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+[trx] DSP bridge: connection lost (recv=-1)
+qemu-system-arm: terminating on signal 1
