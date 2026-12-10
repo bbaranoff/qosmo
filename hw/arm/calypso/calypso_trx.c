@@ -13,6 +13,7 @@
 #include "hw/arm/calypso/calypso_api.h"
 #include "hw/arm/calypso/calypso_l1_ops.h"
 #include "hw/arm/calypso/calypso_trx.h"
+#include "hw/arm/calypso/calypso_debug.h"
 #include "hw/arm/calypso/calypso_inth.h"
 /* l1-dsp/ is only linked under --enable-l1-dsp: WEAK symbol, tested before the
  * call, so this file stays common to both L1s (see the l1-dsp island). */
@@ -135,6 +136,7 @@ typedef struct CalypsoTRX {
     QEMUTimer *tdma_timer;
     QEMUTimer *frame_irq_timer;
     QEMUTimer *kick_timer;
+    QEMUTimer *veille_timer;
     uint32_t fn;
     int64_t fn_offset;
     int64_t fn_offset_hist[FN_SYNC_WINDOW];
@@ -1104,6 +1106,92 @@ static void cpu_idle_park(void)
     cpu_exit(cs);
 }
 
+/* ARM PARKED WHEN THE FIRMWARE HAS NOTHING TO DO. layer1's main() polls forever
+ * (l1a_compl_execute, osmo_timers_update, sim_handler, l1a_l23_handler): on silicon that costs
+ * nothing, here it burnt a host core. Every piece of work that loop serves is produced by an
+ * interrupt (completions by l1s in the frame IRQ, the L23 queue by the UART IRQ, the SIM by its
+ * IRQ, timer expiry by jiffies in the timer IRQ), and an interrupt wakes a halted CPU. So the CPU
+ * is halted, in the vCPU thread between two TBs, when it is in l1a_compl_execute with nothing to
+ * complete (entry, or its loop with the scheduled snapshot r7 at 0), IRQs enabled, and the three
+ * sources empty. Addresses come from the firmware's symbols; an unknown firmware (code of
+ * l1a_compl_execute not the expected one) is never parked. On by default, CALYPSO_ARM_VEILLE=0 turns
+ * it off. A/B 2026-12-10 (--rom-free, host vocoder, call to 600, 30 s each): QEMU 73 % -> 41 % of a
+ * core, c54x_exe 71 % -> 68 %, DSP frames > 4.62 ms ~130 -> ~86 per 1000, TICK gaps > 5.54 ms 1 -> 0
+ * per 7000, 0 bad uplink block and RXQ 0/0 both ways. */
+#define VEILLE_SCRUTE_NS   200000
+static struct {
+    uint32_t compl, l1s, l23q, sim_state, sim_len;
+    int etat;                       /* 0 unchecked, 1 usable, -1 unknown firmware */
+} fw;
+
+void calypso_trx_fw_symbol(const char *nom, int info, uint64_t val, uint64_t taille)
+{
+    static const struct { const char *n; size_t off; } t[] = {
+        { "l1a_compl_execute", offsetof(typeof(fw), compl) },
+        { "l1s", offsetof(typeof(fw), l1s) },
+        { "l23_rx_queue", offsetof(typeof(fw), l23q) },
+        { "sim_state", offsetof(typeof(fw), sim_state) },
+        { "sim_len", offsetof(typeof(fw), sim_len) },
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(t); i++) {
+        if (!strcmp(nom, t[i].n)) {
+            *(uint32_t *)((char *)&fw + t[i].off) = (uint32_t)val;
+        }
+    }
+}
+
+static uint32_t fw_lit32(uint32_t a)
+{
+    uint32_t v = 0;
+    cpu_physical_memory_read(a, &v, 4);
+    return le32_to_cpu(v);
+}
+
+static bool fw_utilisable(void)
+{
+    if (!fw.etat) {
+        /* ldr r7, [r5, #0xa70] (l1s.scheduled_compl) and the loop's ands r3, r7, r6, lsl r4 */
+        bool ok = fw.compl && fw.l1s && fw.l23q && fw.sim_state && fw.sim_len &&
+                  fw_lit32(fw.compl + 0x18) == 0xe5957a70 && fw_lit32(fw.compl + 0x28) == 0xe0173416;
+        fw.etat = ok ? 1 : -1;
+        if (!ok) {
+            fprintf(stderr, "[trx] unknown firmware: the idle ARM is not parked\n");
+        }
+    }
+    return fw.etat > 0;
+}
+
+static void arm_veille(CPUState *cs, run_on_cpu_data d)
+{
+    CPUARMState *env = &ARM_CPU(cs)->env;
+    uint32_t pc = env->regs[15], cpsr = cpsr_read(env), mode = cpsr & CPSR_M;
+    if (cs->halted || !fw_utilisable() || (cpsr & CPSR_I) ||
+        (mode != ARM_CPU_MODE_SVC && mode != ARM_CPU_MODE_SYS && mode != ARM_CPU_MODE_USR)) {
+        return;
+    }
+    if (!(pc == fw.compl || (pc >= fw.compl + 0x28 && pc < fw.compl + 0x48 && env->regs[7] == 0))) {
+        return;
+    }
+    uint8_t etat_sim = 0;
+    uint16_t lg_sim = 0;
+    cpu_physical_memory_read(fw.sim_state, &etat_sim, 1);
+    cpu_physical_memory_read(fw.sim_len, &lg_sim, 2);
+    if (fw_lit32(fw.l1s + 0xa70) || fw_lit32(fw.l23q) != fw.l23q || etat_sim || lg_sim) {
+        return;
+    }
+    cs->halted = 1;
+    cpu_exit(cs);
+}
+
+static void veille_scrute(void *o)
+{
+    CalypsoTRX *s = o;
+    if (first_cpu && !first_cpu->halted && fw.etat >= 0 && runstate_is_running()) {
+        async_run_on_cpu(first_cpu, arm_veille, RUN_ON_CPU_NULL);
+    }
+    timer_mod_ns(s->veille_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + VEILLE_SCRUTE_NS);
+}
+
 static void calypso_trx_vm_state(void *opaque, bool running, RunState state)
 {
     if (!running) {
@@ -1657,6 +1745,14 @@ void calypso_trx_init(MemoryRegion *sysmem, qemu_irq *irqs)
     qemu_add_vm_change_state_handler(calypso_trx_vm_state, s);
     s->frame_irq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, frame_irq_lower, s);
     s->kick_timer = timer_new_ns(QEMU_CLOCK_REALTIME, cpu_kick, s);
+    {
+        const char *e = calypso_getenv("CALYPSO_ARM_VEILLE");
+        if (!(e && *e == '0')) {
+            s->veille_timer = timer_new_ns(QEMU_CLOCK_REALTIME, veille_scrute, s);
+            timer_mod_ns(s->veille_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + VEILLE_SCRUTE_NS);
+            fprintf(stderr, "[trx] the idle ARM is parked (CALYPSO_ARM_VEILLE=0 to keep it running)\n");
+        }
+    }
     timer_mod_ns(s->kick_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + CPU_KICK_NS);
 
     g_wall_running = true;

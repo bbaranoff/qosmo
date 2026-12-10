@@ -62,6 +62,8 @@
 #define ULPD_GSM_TIMER        0x28
 
 void calypso_trx_init(MemoryRegion *sysmem, qemu_irq *irqs);
+/* load_elf symbol callback: the firmware addresses used to park the idle ARM */
+void calypso_trx_fw_symbol(const char *nom, int info, uint64_t val, uint64_t taille);
 /* Wake the lockstep timer when the ARM acknowledges a frame interrupt. */
 void calypso_trx_frame_eoi(void);
 /* RESET_DSP line of the CNTL_RST register (calypso_soc.c): with an external

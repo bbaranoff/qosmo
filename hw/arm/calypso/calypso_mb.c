@@ -5,6 +5,7 @@
 #include "hw/sysbus.h"
 #include "hw/irq.h"
 #include "hw/loader.h"
+#include "hw/arm/calypso/calypso_trx.h"
 #include "hw/block/flash.h"
 #include "sysemu/sysemu.h"
 #include "sysemu/blockdev.h"
@@ -149,8 +150,9 @@ static void calypso_machine_init(MachineState *machine)
 
     if (machine->kernel_filename) {
         uint64_t entry;
-        int ret = load_elf(machine->kernel_filename, NULL, NULL, NULL, &entry, NULL,
-                           NULL, NULL, 0, EM_ARM, 1, 0);
+        int ret = load_elf_ram_sym(machine->kernel_filename, NULL, NULL, NULL, &entry, NULL,
+                                   NULL, NULL, 0, EM_ARM, 1, 0, NULL, true,
+                                   calypso_trx_fw_symbol);
         if (ret < 0) {
             ret = load_image_targphys(machine->kernel_filename, CALYPSO_XRAM_BASE,
                                       CALYPSO_XRAM_SIZE);
