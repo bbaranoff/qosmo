@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 /* Stand-in for qemu/osdep.h, to build the Calypso sources OUTSIDE QEMU.
  * [2026-09-16] Measured before writing this file: the 12 sources that include
  * it use nothing from osdep.h but the standard C headers. */

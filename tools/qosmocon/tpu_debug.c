@@ -1,3 +1,7 @@
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 /* Calypso TPU debugger, displays and decodes TPU instruction RAM */
 
 /* (C) 2010 by Harald Welte <laforge@gnumonks.org>

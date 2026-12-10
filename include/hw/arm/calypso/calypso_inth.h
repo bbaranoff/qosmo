@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 
 #ifndef HW_INTC_CALYPSO_INTH_H
 #define HW_INTC_CALYPSO_INTH_H
@@ -31,12 +35,6 @@ struct CalypsoINTHState {
     uint64_t frame_eoi;         /* IRQ_CTRL end-of-service writes for the TPU frame IRQ */
 };
 
-
-/* [2026-09-21] End-of-service count of the TPU frame interrupt (IRQ 4): the
- * firmware's irq() reads IRQ_NUM, runs l1_sync(), then writes IRQ_CTRL bit 0
- * ("new IRQ agreement"). One more count = one l1_sync() finished. The DSP
- * lock-step (calypso_trx.c) waits on it before handing the frame to the DSP,
- * so the ARM reads the R page before the DSP overwrites it, as on silicon. */
 uint64_t calypso_inth_frame_eoi(void);
 void calypso_inth_etat(uint32_t *levels, uint32_t *mask, unsigned *svc, unsigned *last);
 bool calypso_inth_irq_masked(int irq);

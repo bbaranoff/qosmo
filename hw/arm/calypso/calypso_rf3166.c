@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_rf3166.c - RF3166 power amplifier.
  *
  * Enable = PA_ENABLE = TSPACT(1), ACTIVE HIGH (osmocom-bb rffe_dualband.c).
@@ -21,7 +25,7 @@
     do { if (calypso_debug_enabled("TPU")) \
         fprintf(stderr, "[rf3166] " fmt "\n", ##__VA_ARGS__); } while (0)
 
-/* Ramp model: 0..255 -> 0..33 dBm. ⚠️ MADE UP, not calibrated. */
+/* Ramp model: 0..255 -> 0..33 dBm. */
 #define RF3166_MAX_DBM  33
 
 static struct {
@@ -42,9 +46,7 @@ void calypso_rf3166_tspact_update(uint16_t tspact, uint32_t fn)
 
     if (on_new) {
         pa.bursts++;
-        /* Cross-check against the switch: the firmware switches BEFORE
-         * powering up. If the antenna is not on the PA, we transmit into
-         * nothing. */
+        /* Cross-check against the switch: the firmware switches BEFORE powering up. */
         if (!calypso_asm4532_tx_connected()) {
             pa.faults++;
             fprintf(stderr, "[rf3166] ⚠ PA_ENABLE asserted while the antenna "

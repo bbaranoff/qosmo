@@ -1,19 +1,12 @@
 /*
- * calypso_invariants.c — screaming invariants + run manifest.
- *
- * Internal probes raise RESOLUTION, not INDEPENDENCE: a hole in the BSP model
- * is a hole in the BSP probe. Only two things earn their keep on those terms,
- * and they are what this file holds:
- *   1. a run manifest (every active CALYPSO_* forcing, logged once);
- *   2. invariants that scream on their own and act as a non-regression suite.
- * External TRUTH (is the DSP output valid GSM?) cannot come from this code —
- * that is GSMTAP into a decoder we did not write.
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
  */
+/* calypso_invariants.c — screaming invariants + run manifest. */
 #include "qemu/osdep.h"
 #include "hw/arm/calypso/calypso_invariants.h"
 #include <stdarg.h>
 #include "hw/arm/calypso/calypso_debug.h"
-
 
 #define INV_MAX 64
 static struct { const char *tag; unsigned fails; } inv_tab[INV_MAX];
@@ -75,7 +68,7 @@ bool calypso_invariant(const char *tag, bool ok, const char *fmt, ...)
 
 void calypso_manifest_once(void)
 {
-    if (!inv_on()) { return; }   /* gate defaults to OFF */
+    if (!inv_on()) { return; }
     static int done;
     if (done) {
         return;

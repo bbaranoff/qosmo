@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_dcch_tap.c - which dedicated channel the mobile uses, for the bridge.
  *
  * pont.py does not read the IMMEDIATE ASSIGNMENT itself: its Dedicated class
@@ -35,21 +39,11 @@
 #define L1CTL_DATA_IND      0x03
 #define L1CTL_RACH_CONF     0x0c
 #define L1CTL_DATA_CONF     0x0f
-/* PDCH: the GPRS firmware (layer1 l1gprs_fw.c) does not report DATA_IND on a
- * PDTCH but L1CTL_GPRS_DL_BLOCK_IND (hdr fn BE32 + tn). */
+/* PDCH: the GPRS firmware (layer1 l1gprs_fw.c) does not report DATA_IND on a PDTCH but
+ * L1CTL_GPRS_DL_BLOCK_IND (hdr fn BE32 + tn). */
 #define L1CTL_GPRS_DL_BLOCK_IND 0x23
 #define L1CTL_GPRS_UL_BLOCK_CNF 0x26
 
-/* Downlink PDTCH counter, to separate the ROM losses from the other causes of
- * T3190/T3168 (banc-max "data"). The firmware (l1gprs_fw.c l1gprs_fw_dl_block)
- * reports ALL the PDCH blocks: payload = l1ctl_hdr(4) fn(4) tn(1) pad(3)
- * ber10k(2) ci(2) rx_lev(1) usf(1) [+ 23 bytes if CRC good AND our TFI or a
- * control block]. usf != 0xff only if the CRC is good. Hence:
- *   donnees   = 41 bytes (PTCCH excluded)   autre_tfi = 18 bytes, usf != 0xff
- *   crc_ko    = 18 bytes, usf == 0xff, fn%104 != 12 (block lost by the ROM)
- *   ptcch     = fn%104 == 12                ul_cnf    = L1CTL_GPRS_UL_BLOCK_CNF
- * A "[pdtch]" line on stderr (qemu.log) every 100 blocks and whenever a PDCH is
- * armed. */
 static struct {
     unsigned donnees, autre_tfi, crc_ko, ptcch, ul_cnf;
     unsigned long ber_ko;
@@ -65,10 +59,8 @@ static void pdtch_journal(const char *pourquoi)
 #define SHM_DCCH_CFG        "/dev/shm/calypso_dcch_cfg"
 #define DCCH_RELEASED       0xFF
 
-/* How many frames must separate the last block of the dedicated channel from a
- * block on a common channel before concluding that the channel is released. A
- * late CCCH block, delivered just after the switch, carries a frame number
- * close to those of the dedicated channel: it must not release anything. */
+/* How many frames must separate the last block of the dedicated channel from a block on a common
+ * channel before concluding that the channel is released. */
 #define DCCH_LIBERE_APRES_TRAMES  100
 
 static struct {
@@ -82,18 +74,14 @@ static struct {
     uint8_t  trx_chan_nr;    /* last SDCCH (or 0xFF) told to calypso_trx */
 } tap = { .dernier_chan_nr = 0xFF, .trx_chan_nr = 0xFF };
 
-/* TCH kinds. The readers (montant.c scruter_dcch, pont/dsp/dedicated.py)
- * understand them in addition to 0/1/0xFF; the grgsm pont.py never reads this
- * tap (its layer 1 writes the file itself). */
+/* TCH kinds. */
 #define DCCH_TCH_F          2
 #define DCCH_TCH_H          3
-/* kind 4 = PDCH (chan_nr 0b11000TTT, Osmocom extension): the BSP plays ALL the
- * frames of the timeslot, like a TCH (calypso_bsp.c). */
+/* kind 4 = PDCH (chan_nr 0b11000TTT, Osmocom extension): the BSP plays ALL the frames of the
+ * timeslot, like a TCH (calypso_bsp.c). */
 #define DCCH_PDCH           4
 
-/* 16 bytes, as expected by pont/state.py:Dedicated.read():
- * seq(4) kind(1) ss(1) tn(1) chan_nr(1). kind 0 = SDCCH/4, 1 = SDCCH/8,
- * 2 = TCH/F, 3 = TCH/H (ss = half-rate subslot), 0xFF = channel released. */
+/* 16 bytes, as expected by pont/state.py:Dedicated.read(): seq(4) kind(1) ss(1) tn(1) chan_nr(1). */
 static void dcch_cfg_publier(int kind, int ss, uint8_t chan_nr)
 {
     uint8_t b[16] = {0};
@@ -112,11 +100,8 @@ static void dcch_cfg_publier(int kind, int ss, uint8_t chan_nr)
         return;
     }
     close(fd);
-    /* calypso_trx (PONT_DCCH -> pont.c -> calypso_bsp_set_dedie) is only told
-     * about a new SDCCH or the release. The TCH is not passed on: switching
-     * the BSP to the TCH is the job of montant.c (suivre_tache_tch), which a
-     * PONT_DCCH of kind 2 would bypass. The return to the SAME SDCCH after
-     * the TCH (ASSIGNMENT FAILURE) is not passed on either. */
+    /* calypso_trx (PONT_DCCH -> pont.c -> calypso_bsp_set_dedie) is only told about a new SDCCH or
+     * the release. */
     if (kind != DCCH_TCH_F && kind != DCCH_TCH_H && chan_nr != tap.trx_chan_nr) {
         tap.trx_chan_nr = kind == DCCH_RELEASED ? 0xFF : chan_nr;
         calypso_trx_dcch(kind, ss, chan_nr & 0x07);
@@ -149,9 +134,7 @@ static void trame_complete(void)
         return;
     }
     if (type == L1CTL_GPRS_DL_BLOCK_IND && plen >= 9) {
-        /* Downlink PDTCH block: l1ctl_hdr(4) fn(4, BE) tn(1). The firmware is on
-         * the PDCH of this TN: the BSP must play all its frames. Same
-         * "publish on change" logic as the dedicated channels. */
+        /* Downlink PDTCH block: l1ctl_hdr(4) fn(4, BE) tn(1). */
         uint8_t tn = charge[8] & 0x07;
         uint8_t chan_nr = 0xC0 | tn;
         {
@@ -190,17 +173,8 @@ static void trame_complete(void)
     if ((type != L1CTL_DATA_CONF && type != L1CTL_DATA_IND) || plen < 5) {
         return;
     }
-    /* chan_nr, 44.004 8.3: 0b001SSTTT = SDCCH/4, 0b01SSSTTT = SDCCH/8,
-     * 0b00001TTT = TCH/F, 0b0001STTT = TCH/H.
-     *
-     * The TCH is a dedicated channel like any other: after the assignment
-     * (DM_EST_REQ chan_nr=0x0a, TCH/F TS2), the DATA_IND/CONF of the FACCH
-     * and of the SACCH/T carry 0x0a, and the tap announces the TCH (kind
-     * 2/3). The SDCCH that was left is not "released" (0xFF remains the end
-     * of the connection: pont/dsp/uplink.py _poll_release, montant.c) and
-     * the readers keep it in memory for the ASSIGNMENT FAILURE case, where
-     * the firmware returns to it and the tap republishes it (chan_nr
-     * changes). */
+    /* chan_nr, 44.004 8.3: 0b001SSTTT = SDCCH/4, 0b01SSSTTT = SDCCH/8, 0b00001TTT = TCH/F,
+     * 0b0001STTT = TCH/H. */
     uint8_t chan_nr = charge[4];
     int kind = -1, ss = 0;
     if ((chan_nr & 0xE0) == 0x20) {
@@ -225,27 +199,10 @@ static void trame_complete(void)
         }
         return;
     }
-    /* The release is detected here, not on d_dsp_page: the firmware does an
-     * l1s_dsp_abort() (sync.c:308) precisely when it switches to the
-     * dedicated channel ("resetting scheduler" in the mobile log, right
-     * after the IMMEDIATE ASSIGNMENT), so d_dsp_page returning to 0 does not
-     * mean the channel is released.
-     *
-     * The reliable signal is a block received or sent on a NON-dedicated
-     * channel (BCCH, CCCH): the mobile is back on the common channels. In
-     * dedicated mode it reads none, so this cannot happen in the middle of a
-     * connection. */
-    /* And only for a REAL common channel: 44.004 8.3 gives 0x80 BCCH,
-     * 0x88 RACH, 0x90 PCH/AGCH. A chan_nr of 0x00 is not a channel and must
-     * not release anything, otherwise the BSP would switch between TS0 and
-     * TS1 at every block during the connection and no dedicated downlink
-     * would be decodable. */
+    /* And only for a REAL common channel: 44.004 8.3 gives 0x80 BCCH, 0x88 RACH, 0x90 PCH/AGCH. */
     if (tap.dernier_chan_nr != 0xFF && (chan_nr & 0xE0) == 0x80) {
-        /* And not at the first CCCH block that comes: layer 1 still delivers
-         * one or two of them just after the switch to the dedicated channel.
-         * Releasing there would cut the dedicated downlink in the middle of
-         * the establishment, so the common block is required to be clearly
-         * LATER than the last block of the dedicated channel. */
+        /* And not at the first CCCH block that comes: layer 1 still delivers one or two of them
+         * just after the switch to the dedicated channel. */
         uint32_t ecart = tap.fn_dedie_vue ? ((fn - tap.fn_dedie) % 2715648u) : 0xFFFFFFFFu;
         if (!tap.fn_dedie_vue || (ecart >= DCCH_LIBERE_APRES_TRAMES && ecart < 2715648u / 2)) {
             tap.dernier_chan_nr = 0xFF;

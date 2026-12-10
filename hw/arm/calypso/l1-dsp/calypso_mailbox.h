@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_mailbox.h - data-memory access hook of the c54x core.
  *
  * data_read / data_write of c54x_mem.c report every DSP data access here. The
@@ -35,4 +39,4 @@ static inline void calypso_mbx(CalypsoMbxSens sens, uint16_t mot, uint16_t val,
     }
 }
 
-#endif /* CALYPSO_MAILBOX_H */
+#endif

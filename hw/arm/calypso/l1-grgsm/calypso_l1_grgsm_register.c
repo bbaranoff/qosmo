@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * Registers the gr-gsm layer 1 with the platform.
  *
  * [2026-09-16] This file is the whole cost of moving qosmo-grgsm's L1 under the
@@ -26,8 +30,8 @@ static const CalypsoL1Ops grgsm_ops = {
     .uart_tx_byte      = calypso_l1ctl_tap_tx_byte,
 };
 
-/* type_init runs before calypso_machine_init(), which is the only ordering
- * constraint calypso_l1_register() imposes. */
+/* type_init runs before calypso_machine_init(), which is the only ordering constraint
+ * calypso_l1_register() imposes. */
 static void calypso_l1_grgsm_register_type(void)
 {
     calypso_l1_register(&grgsm_ops);

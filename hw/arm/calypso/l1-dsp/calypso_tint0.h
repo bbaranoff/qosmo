@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_tint0.h -- TINT0 master clock for Calypso GSM virtualization
  *
  * On real Calypso hardware, the C54x DSP Timer 0 (TIM/PRD/TCR at
@@ -38,7 +42,6 @@
 /* Start the master clock */
 void calypso_tint0_start(void);
 
-/* Notify that TPU_CTRL_EN was written (ARM requests frame processing) */
 void calypso_tint0_tpu_en(void);
 bool calypso_tint0_tpu_en_pending(void);
 void calypso_tint0_tpu_en_clear(void);
@@ -48,4 +51,4 @@ uint32_t calypso_tint0_fn(void);
 void calypso_tint0_set_fn(uint32_t fn);
 bool calypso_tint0_running(void);
 
-#endif /* CALYPSO_TINT0_H */
+#endif

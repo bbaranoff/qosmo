@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
 #include "qemu/main-loop.h"
@@ -15,8 +19,6 @@
 #include "hw/arm/calypso/calypso_trx.h"
 #include "hw/arm/calypso/calypso_debug.h"
 #include "hw/arm/calypso/calypso_inth.h"
-/* l1-dsp/ is only linked under --enable-l1-dsp: WEAK symbol, tested before the
- * call, so this file stays common to both L1s (see the l1-dsp island). */
 extern void calypso_twl3025_set_afc_dac(int16_t dac_value) __attribute__((weak));
 #include "hw/arm/calypso/calypso_uart.h"
 #include "hw/arm/calypso/calypso_timer.h"
@@ -36,15 +38,6 @@ extern CalypsoUARTState *g_uart_irda;
 
 #define FRAME_IRQ_PULSE_NS     1000000
 
-/* CPU KICK PERIOD.
- *
- * cpu_kick() does `cpu_exit(first_cpu)` + `qemu_notify_event()`: that is what
- * hands control back to the main loop, hence what lets the TDMA timer be
- * SERVED. As long as the CPU does not exit, an expired timer is seen by nobody.
- * The period has no measurable effect on the frame rate (flat from 5 ms down
- * to 0.29 ms): the per-frame cost is the work itself (lock-step serialises
- * the ARM and the DSP, and the C54x interpreter executes the frame).
- * CALYPSO_CPU_KICK_NS remains tunable for measurements. */
 #define CPU_KICK_NS_DEFAUT     5000000    /* no measurable effect; default kept */
 static int64_t cpu_kick_ns(void)
 {
@@ -60,19 +53,6 @@ static int64_t cpu_kick_ns(void)
 }
 #define CPU_KICK_NS            cpu_kick_ns()
 
-/* LOCK-STEP RETRY QUANTUM.
- *
- * When the ARM's l1_sync or the DSP has not finished, we do not block: the
- * TDMA tick is rescheduled a little later and we come back. That "little
- * later" is GSM_TDMA_NS/16 = 288 us. The quantum has no measurable effect on
- * the frame rate (/16 and /64 give the same rate).
- * What matters: a late frame must not be dropped. osmo-bts-trx cannot follow
- * a slow clock (its drift filter is an empty TODO, scheduler_trx.c:571); it
- * resynchronises and produces nothing meanwhile, i.e. gaps of ~200 frames.
- *
- * The TOTAL wait budget is preserved: the retry ceilings are scaled by the
- * same factor (see PONT_ATTENTES_MAX).
- * CALYPSO_PONT_RETRY_DIV allows measuring other values without rebuilding. */
 #define PONT_RETRY_DIV_DEFAUT  16        /* no measurable effect; default kept */
 static int pont_retry_div(void)
 {
@@ -100,16 +80,12 @@ typedef struct CalypsoTRX {
     qemu_irq *irqs;
     MemoryRegion api_iomem;
     uint16_t *api_ram;          /* g_new0, or mmap of the bridge shared segment */
-    /* EXTERNAL DSP (CALYPSO_DSP_EXTERN=<socket>|1): layer 1 is a real C54x
-     * running inside c54x_exe instead of a gr-gsm shunt. API RAM is shared
-     * through /dev/shm and the frame is locked by TICK/DONE (see
-     * include/hw/arm/calypso/calypso_dsp_pont.h). */
     bool pont;
-    bool pont_pending;          /* a TICK was sent, DONE not collected yet */
+    bool pont_pending;
     int pont_fd;
     QEMUTimer *pont_boot_timer; /* clocks the DSP alone, before the firmware starts the TDMA */
-    QEMUTimer *pont_watch_timer;/* [2026-12-06] hot plug: watches the DSP socket */
-    char *pont_sock;            /* the DSP socket (CALYPSO_DSP_EXTERN), NULL: no external DSP */
+    QEMUTimer *pont_watch_timer;/* hot plug: watches the DSP socket */
+    char *pont_sock;
     bool pont_absent_dit;       /* "no DSP yet" already said */
     unsigned pont_timeouts;
     uint64_t pont_frames;
@@ -143,13 +119,8 @@ typedef struct CalypsoTRX {
     unsigned fn_offset_n;
     bool fn_synced;
     bool tdma_running;
-    /* [2026-09-21] ARM FIRST (lock-step): the TICK of frame N is handed to the
-     * DSP only once the firmware's l1_sync(N) is over (INTH end of service of
-     * the frame IRQ). The TICK parameters are latched when the frame IRQ is
-     * raised: DSP_EN and d_dsp_page then still describe the scenario the ARM
-     * ended in frame N-1, i.e. the one the DSP must run in frame N.
-     * [2026-09-21] Two phases: TICK before the ARM IRQ (the ROM's ISR reads
-     * the page of N-1 and writes the R page), PONT_GO after l1_sync(N). */
+    /* ARM FIRST (lock-step): the TICK of frame N is handed to the DSP only once the firmware's
+     * l1_sync(N) is over (INTH end of service of the frame IRQ). */
     int      tick_phase;        /* 0: frame start, 1: waiting for phase A + the ARM's l1_sync */
     bool     deux_phases;       /* set while pont_echange() must flag the TICK */
     bool     phase_a_recue;     /* DONE|PHASE_A of this frame collected */
@@ -162,9 +133,6 @@ typedef struct CalypsoTRX {
     unsigned burst_w, burst_r;
     uint16_t burst_cur;
     uint32_t burst_last_fn;
-    /* Request reference of the IMMEDIATE ASSIGNMENT, see pont_reqref_corrigee():
-     * the RA of the last d_rach write, and the frame the firmware memorised for
-     * each one (its last_rach, sampled once per frame). */
     uint8_t  rach_ra;
     bool     rach_ra_vue;
     uint32_t rach_fn[256];
@@ -251,9 +219,6 @@ void calypso_trx_autosync_fn(uint32_t sch_fn)
     }
     int64_t raw = (int64_t)sch_fn - (int64_t)g_trx->fn;
 
-    /* gr-gsm/UDP/QEMU-loop latency can only delay the local fn read, hence
-     * inflate fn and shrink the measured offset. The maximum over the last few
-     * SCHs is the value closest to the truth. */
     g_trx->fn_offset_hist[g_trx->fn_offset_n % FN_SYNC_WINDOW] = raw;
     g_trx->fn_offset_n++;
     unsigned n = g_trx->fn_offset_n < FN_SYNC_WINDOW ? g_trx->fn_offset_n : FN_SYNC_WINDOW;
@@ -309,28 +274,17 @@ static bool pont_recv(CalypsoTRX *s, CalypsoPontMsg *m, int timeout_ms)
     return true;
 }
 
-/* ── [2026-12-06] HOT PLUG of the external DSP ───────────────────────────
- *
- * CALYPSO_DSP_EXTERN=<socket>|1 names the socket of dspcon (c54x_exe --arm). The DSP may be
- * there at start or not, come later, leave and come back: a timer watches the socket.
- *   joins  -> shared API RAM (shm mmap'ed over the API window) + socket, then FIRMWARE REBOOT
- *   leaves -> private API RAM with the emulated bootloader, then FIRMWARE REBOOT
- * The reboot (machine reset: ELF reloaded, ARM at its entry, calypso_mb.c) is what lets the
- * firmware boot its DSP again (dsp_power_on: reset line -> PONT_RESET -> the C54x restarts in
- * its ROM loader). The mobile sees an L1 reset. The gr-gsm layer 1 stays disabled under
- * CALYPSO_DSP_EXTERN (its ports must not steal the bench's stream). */
+/* ── HOT PLUG of the external DSP ─────────────────────────── */
 static void api_emulated_bootloader(CalypsoTRX *s)
 {
-    /* Initial state of the EMULATED bootloader. With an external DSP the real ROM
-     * bootloader (parked at 0xb41c by c54x_reset) posts IDLE in that cell and the real
-     * L1 writes its version: touch nothing then. */
+    /* Initial state of the EMULATED bootloader. */
     s->api_ram[API_BL_STATUS / 2] = BL_STATUS_READY;
     s->api_ram[API_VERSION / 2] = API_VERSION_VALUE;
 }
 
 static void pont_boot_tick(void *opaque);
 
-/* Try to join the DSP on s->pont_sock. Quiet when it is simply not there yet. */
+/* Try to join the DSP on s->pont_sock. */
 static bool pont_attach(CalypsoTRX *s)
 {
     struct stat st;
@@ -380,9 +334,6 @@ static bool pont_attach(CalypsoTRX *s)
             "is in c54x_exe, the gr-gsm layer 1 is disabled\n",
             CALYPSO_PONT_SHM, s->pont_sock);
     calypso_l1_disable("external DSP");
-    /* The external DSP only runs on TICKs, but the firmware's dsp_power_on() waits
-     * for the bootloader (IDLE) BEFORE enabling the TPU, which is what normally
-     * starts the tick. Clocking it from here breaks that deadlock. */
     if (!s->pont_boot_timer) {
         s->pont_boot_timer = timer_new_ns(QEMU_CLOCK_REALTIME, pont_boot_tick, s);
     }
@@ -412,8 +363,8 @@ static void pont_watch(void *opaque)
 {
     CalypsoTRX *s = opaque;
     if (s->pont && s->pont_fd >= 0) {
-        /* The frame exchange only reads the socket in some states: a DSP that died
-         * between two reads would go unnoticed. Hang-up seen here, nothing consumed. */
+        /* The frame exchange only reads the socket in some states: a DSP that died between two
+         * reads would go unnoticed. */
         struct pollfd p = { .fd = s->pont_fd, .events = POLLRDHUP };
         if (poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLRDHUP | POLLERR))) {
             fprintf(stderr, "[trx] DSP bridge: connection lost (hang-up)\n");
@@ -468,32 +419,7 @@ static void calypso_trx_reset(void *opaque)
     }
 }
 
-/* ── Request reference of the IMMEDIATE ASSIGNMENT (DSP setup) ───────────
- *
- * The mobile accepts an IMM ASS only if its request reference matches
- * EXACTLY what ITS layer 1 confirmed: gsm48_match_ra() (osmocom-bb
- * gsm48_rr.c:3359) compares the RA *and* T1'/T2/T3, and otherwise logs
- * "request %02x matches but not frame number".
- *
- * The bench does not transmit the access burst in the frame the firmware
- * believes it did: pont.py schedules it on ITS own clock (pont/uplink.py,
- * _poll_rach -> _next_fn(4, ...)), several frames later. The BTS therefore
- * stamps the reference with another frame and the mobile discards the
- * assignment (it stays in "connection pending", never sets up an uplink
- * SDCCH task; on the BSC side, SDCCH lchans end in "lchan allocation
- * failed ... Timeout").
- *
- * The gr-gsm layer 1 fixes this by rewriting bytes 8-9 of the block
- * (l1-grgsm/calypso_l1_grgsm.c:836-845, feed_agch). With an external DSP it
- * is disabled, so the same thing is done here, on the ARM read of the
- * relevant a_cd word, from the firmware's "last_rach" — the frame the
- * firmware itself memorised and reported in L1CTL_RACH_CONF.
- *
- * The fix is only applied if the assignment's RA is the one of the last
- * d_rach write: otherwise the assignment answers an attempt older than
- * last_rach, and forging a match would be worse than the failure.
- * MONTANT_REQREF=0 disables the correction.
- */
+/* ── Request reference of the IMMEDIATE ASSIGNMENT (DSP setup) ─────────── */
 static uint32_t pont_last_rach_fn(void)
 {
     static uint32_t adr;
@@ -513,19 +439,8 @@ static uint32_t pont_last_rach_fn(void)
     return le32_to_cpu(fn);
 }
 
-/* RA -> transmit frame pairing.
- *
- * The RAs are queued when d_rach is written, and every L1CTL_RACH_CONF (seen
- * by calypso_dcch_tap.c in the sercomm stream) dequeues one. In a burst of
- * attempts the firmware writes the d_rach of the next attempt BEFORE
- * last_rach has moved for the previous one, so sampling last_rach.fn once per
- * frame would attribute the frame to the wrong RA. The queue is the same
- * pairing the mobile does, which stores cr_ra and the RACH_CONF fn together in
- * cr_hist -- exactly the value gsm48_match_ra() will compare. */
-/* calypso_dcch_tap.c has just learnt the mobile's dedicated channel. It is not
- * sent right away: the bridge protocol is synchronous, and a message slipped
- * in while waiting for a PONT_GO would be ignored by the DSP. It goes out
- * just before the next TICK. */
+/* RA -> transmit frame pairing. */
+/* calypso_dcch_tap.c has just learnt the mobile's dedicated channel. */
 void calypso_trx_dcch(int genre, int ss, int tn)
 {
     CalypsoTRX *s = g_trx;
@@ -564,16 +479,11 @@ static bool pont_reqref_corrigee(CalypsoTRX *s, hwaddr woff, uint16_t *out)
         const char *e = getenv("MONTANT_REQREF");
         actif = (e && *e == '0') ? 0 : 1;
     }
-    /* MONTANT_REQREF=0 (max ROM profile): always compare and log, but never
-     * rewrite -- the BTS reference reaches the firmware as is, like on a real
-     * phone (if it does not recognise it, it sends another RACH). */
     if (woff != API_NDB + NDB_A_CD + 14) {
         return false;
     }
 
-    /* a_cd: word 0 = status, the 23 L2 bytes start at word 3 (byte +6).
-     * L3 = [pseudo-length, PD, type, ...] -> 06 3f = IMMEDIATE ASSIGNMENT,
-     * the RA is byte 7 and the request reference bytes 8-9. */
+    /* a_cd: word 0 = status, the 23 L2 bytes start at word 3 (byte +6). */
     const uint8_t *d = (const uint8_t *)s->api_ram + API_NDB + NDB_A_CD + 6;
     if (d[1] != 0x06 || d[2] != 0x3f) {
         return false;
@@ -616,9 +526,8 @@ static bool pont_reqref_corrigee(CalypsoTRX *s, hwaddr woff, uint16_t *out)
                     d[7], at1, at2, at3, t1p, t2, t3, memo);
         }
     } else {
-        /* The ROM's RACH goes out at its own fn (c54x_exe tsp_tx, PONT_UL_RAW): the
-         * BTS reference is already the one the firmware expects, nothing to rewrite.
-         * Logged for the coverage table (99-couverture.sh: ROM path). */
+        /* The ROM's RACH goes out at its own fn (c54x_exe tsp_tx, PONT_UL_RAW): the BTS reference
+         * is already the one the firmware expects, nothing to rewrite. */
         static unsigned n;
         if (n++ < 20)
             fprintf(stderr, "[trx] IMM ASS ra=0x%02x: reference %u/%u/%u same as last_rach (fn=%u), nothing to rewrite\n",
@@ -630,7 +539,6 @@ static bool pont_reqref_corrigee(CalypsoTRX *s, hwaddr woff, uint16_t *out)
 static void pont_echange(CalypsoTRX *s);
 static void pont_boot_pas(CalypsoTRX *s);
 
-/* CALYPSO_PONT_BOOT_POLL (default 1): see api_read, LEAD_READY wait */
 static bool pont_boot_poll(void)
 {
     static int v = -1;
@@ -671,19 +579,6 @@ static uint64_t api_read(void *opaque, hwaddr off, unsigned size)
     }
 
     if (s->pont) {
-        /* The external C54x writes d_task_d / d_burst_d into the read page
-         * itself, and its ROM bootloader (parked at 0xb41c) answers the
-         * BL_CMD_STATUS commands itself. The emulation below, written for the
-         * DSP-less shunt, would force IDLE after three reads, BEFORE the DSP
-         * has seen the command, making it miss the startup COPY_BLOCK. */
-        /* DSP DOWNLOAD TIMED IN LOOP ITERATIONS. The TI firmware (leadapi.c,
-         * LA_LoadPage) waits for LEAD_READY in DOWNLOAD_STATUS (= 0x0FFE) for at most
-         * LA_TIMEOUT = 10000 reads: a few ms on the real Calypso, a few us here, while
-         * the DSP only advances one frame per bridge exchange. Without help the
-         * download may end in LA_ERR_TIMEOUT (DSP left in its bootloader, version read
-         * 4e2a, neither L1 nor audio). Before the TDMA runs, a read of 0x0FFE without
-         * LEAD_READY therefore advances the DSP by one frame every 32 reads.
-         * CALYPSO_PONT_BOOT_POLL=0 disables this. */
         if (off == API_BL_STATUS) {
             s->bl_lu_fn = s->fn + 1;    /* +1: 0 = never read */
         }
@@ -708,12 +603,6 @@ static uint64_t api_read(void *opaque, hwaddr off, unsigned size)
     if (off == API_R_PAGE(0) + RP_D_BURST_D || off == API_R_PAGE(1) + RP_D_BURST_D) {
         val = (uint16_t)((s->burst_cur + 3) & 3);
     }
-    /* EMULATED bootloader, firmware that only WAITS: a TI L1 built without the DSP
-     * patch download (FreeCalypso Magnetite, DWNLD 0: l1_func.c dsp_power_on) never
-     * writes 0 into DOWNLOAD_STATUS; it loops, interrupts masked, until it reads
-     * LEAD_READY (1), which the real ROM bootloader posts by itself after the reset.
-     * The cell starts at 2 here, so that loop never ended (black C139 screen). A long
-     * run of reads without LEAD_READY and without a write is that wait: answer it. */
     if (off == API_BL_STATUS && s->bl_booted && val != BL_STATUS_BOOT &&
         ++s->bl_attente > 1000) {
         s->bl_attente = 0;
@@ -746,22 +635,11 @@ static void api_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
     } else {
         ((uint8_t *)s->api_ram)[off] = (uint8_t)value;
     }
-    /* [2026-09-17] AFC RELAY. The firmware's afc_load_dsp() writes
-     * dsp_api.db_w->d_afc (word 15 of the W page: byte 0x001E on page 0,
-     * 0x0046 on page 1). On silicon the DSP serialises it to the TWL3025 over
-     * the TSP; here this hook is the only relay. Without it the sample
-     * rotation never moves, the frequency error seen by the FB detector never
-     * converges, the firmware never reaches the SB threshold (800 Hz) and
-     * replays FB forever. Measured on a deterministic replay: df ~ thousands
-     * of Hz without the relay, below 100 Hz with it, and the 224 SB attempts
-     * do take place. */
     if ((off == 0x001E || off == 0x0046) && size == 2 && calypso_twl3025_set_afc_dac) {
         calypso_twl3025_set_afc_dac((int16_t)(uint16_t)value);
     }
 
-    /* The whole window, for the L1s that decode it (the C54x). Order matters:
-     * after the store above and before the named hooks below, so an L1 that
-     * reads API RAM back from this callback sees the value just written. */
+    /* The whole window, for the L1s that decode it (the C54x). */
     if (size == 2) {
         calypso_l1_do_api_write_observed((uint32_t)off, (uint16_t)value, size);
     }
@@ -777,9 +655,7 @@ static void api_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
         calypso_l1_do_burst_written((uint16_t)value);
     }
     if (off == API_NDB + NDB_D_RACH && value != 0 && (size == 2 || size == 4)) {
-        /* prim_rach.c:72 writes (uic|bsic)<<2 | ra<<8 just before setting
-         * d_task_ra. The RA is kept: pont_reqref_corrigee() uses it to correct
-         * only the assignment that answers THIS attempt. */
+        /* prim_rach.c:72 writes (uic|bsic)<<2 | ra<<8 just before setting d_task_ra. */
         uint8_t ra = (uint8_t)((value >> 8) & 0xff);
         if (s->rach_file_w - s->rach_file_r >= ARRAY_SIZE(s->rach_file)) {
             s->rach_file_r++;   /* queue full: drop the oldest */
@@ -797,8 +673,8 @@ static void api_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
             s->bl_booted = false;
             s->bl_polls = 0;
         } else if (value == BL_STATUS_READY) {
-            /* With an external DSP this value is in fact BL_CMD_COPY_BLOCK
-             * (2): the real bootloader consumes it, so leave API RAM alone. */
+            /* With an external DSP this value is in fact BL_CMD_COPY_BLOCK (2): the real bootloader
+             * consumes it, so leave API RAM alone. */
             if (!s->pont) {
                 s->api_ram[API_VERSION / 2] = API_VERSION_VALUE;
                 s->api_ram[API_VERSION2 / 2] = 0;
@@ -819,18 +695,9 @@ void calypso_trx_dsp_reset_line(bool active)
     static bool precedent;
     CalypsoTRX *s = g_trx;
     if (s && s->pont && precedent && !active) {
-        /* Reset release: the boot ROM restarts at 0xff80, posts IDLE and
-         * parks at 0xb41c, ready for the ARM COPY_BLOCKs. This is the ONLY
-         * point where the C54x is reset - never on a bootloader command, which
-         * would destroy the pending command. */
-        /* The reset goes to c54x_exe asynchronously. The LEAD_READY (1) left in 0x0FFE
-         * by the bootloader from BEFORE the reset would otherwise be read right away by
-         * the ARM (Magnetite, l1_func.c dsp_power_on), which would write its start command
-         * there (2, address 0x7000); the bootloader restarted by the reset would then
-         * rewrite 1 (ROM b419) and the start would be lost (DSP stuck in its 0xb41c loop).
-         * On the real Calypso the bootloader restarts within a few us, before the ARM
-         * read. The word is therefore cleared: the ARM waits for the LEAD_READY of the
-         * NEW bootloader (api_read advances the DSP during that wait). */
+        /* Reset release: the boot ROM restarts at 0xff80, posts IDLE and parks at 0xb41c, ready for
+         * the ARM COPY_BLOCKs. */
+        /* The reset goes to c54x_exe asynchronously. */
         s->api_ram[API_BL_STATUS / 2] = 0;
         pont_send(s, PONT_RESET, 0, 0, 0);
         fprintf(stderr, "[trx] DSP bridge: RESET_DSP released by the firmware -> "
@@ -856,10 +723,6 @@ static void tpu_done(CalypsoTRX *s)
 
 static void tdma_tick(void *opaque);
 
-/* Externally imposed beat, at a given frame number: the clock master of the
- * C54x L1, where the DSP TINT0 timer drives the TDMA rather than the platform
- * wall clock. L1 -> platform direction, hence a direct symbol and not a vtable
- * entry (see calypso_l1_ops.h): only one implementation is possible. */
 void calypso_trx_force_tick(uint32_t fn)
 {
     if (!g_trx) {
@@ -877,17 +740,6 @@ static uint64_t tpu_read(void *o, hwaddr off, unsigned sz)
     if (off == TPU_IT_DSP_PG) {
         return s->dsp_page;
     }
-    /* [2026-12-03] DSP_EN READ BACK AT LEAST ONCE (CALYPSO_TPU_DSP_EN_RELU=1, the TI firmware).
-     * The TI layer 1 arms the DSP frame interrupt with
-     *     TPU_CTRL |= 0x10;  while (!(TPU_CTRL & 0x10));
-     * (Magnetite, RAM 0x8125da: orr/strh then ldrh / lsr #5 / bcc). On silicon the bit stays set
-     * until the frame. Here the TICK consumes it (pont_tick_b) from the timer, which may run
-     * BETWEEN the write and the first read: the loop then never ends. The ARM stays in it with
-     * its interrupts on - the frames go on, but no task runs any more (keypad dead, no SIM
-     * poll, screen frozen) and DSP_EN is never set again (the DSP gets no frame interrupt:
-     * 0 instruction per frame, d_fn frozen - the call of 22:18 lost its TCH after one second).
-     * Seen live: PC=0x8125e4 on every sample, TPU_CTRL=0x0400. So a DSP_EN consumed before the
-     * firmware read it back is shown ONCE to the next read. */
     if (off == TPU_CTRL) {
         uint16_t v = s->tpu_regs[TPU_CTRL / 2];
         s->dsp_en_a_relire = false;
@@ -905,7 +757,6 @@ static uint64_t tpu_read(void *o, hwaddr off, unsigned sz)
     return (off / 2 < CALYPSO_TPU_SIZE / 2) ? s->tpu_regs[off / 2] : 0;
 }
 
-/* DSP_EN leaves TPU_CTRL: owed to the firmware if it has not read it back yet (see tpu_read). */
 static void tpu_dsp_en_consommer(CalypsoTRX *s)
 {
     static int relu = -1;
@@ -920,10 +771,6 @@ static void tpu_dsp_en_consommer(CalypsoTRX *s)
 static void tpu_write(void *o, hwaddr off, uint64_t val, unsigned sz)
 {
     CalypsoTRX *s = o;
-    /* DSP_EN RISING in this write, and only then (see tpu_read): a later read-modify-write that
-     * merely keeps the bit (TPU_CTRL |= EN) is not followed by a read-back. Counting those made
-     * the bit "owed" on nearly every frame (2100 times in 4576 frames, first try) and the next
-     * read-modify-write then wrote it back: a DSP frame interrupt on frames without a page. */
     bool dsp_en_monte = off == TPU_CTRL && (val & TPU_CTRL_DSP_EN) &&
                         !(s->tpu_regs[TPU_CTRL / 2] & TPU_CTRL_DSP_EN);
     if (off / 2 < CALYPSO_TPU_SIZE / 2) {
@@ -938,12 +785,6 @@ static void tpu_write(void *o, hwaddr off, uint64_t val, unsigned sz)
     if (off == TPU_CTRL && (val & TPU_CTRL_EN)) {
         s->tpu_regs[TPU_CTRL / 2] &= ~(TPU_CTRL_EN | TPU_CTRL_IDLE);
         tpu_done(s);
-        /* The TI layer 1 (FreeCalypso Magnetite, tpudrv.c) never touches
-         * TPU_INT_CTRL: the MCU frame IRQ is enabled at reset and the TDMA runs
-         * as soon as the TPU is enabled (TP_Enable). Nucleus needs this start for
-         * its tick (IQ_FrameHandler -> TMT_Timer_Interrupt), and the UARTs are
-         * pumped by tdma_tick. osmocom-bb writes TPU_INT_CTRL beforehand, so
-         * nothing changes for it. */
         if (!s->tdma_running && !(s->tpu_regs[TPU_INT_CTRL / 2] & ICTRL_MCU_FRAME)) {
             fprintf(stderr, "[trx] TPU enabled (TP_Enable) without a TPU_INT_CTRL write: TDMA starts\n");
             tdma_start(s);
@@ -1084,15 +925,6 @@ static void cpu_idle_park(void)
     if (pc < IDLE_PC_LO || pc >= IDLE_PC_HI) {
         return;
     }
-    /* NO PARKING IN INTERRUPT CONTEXT. The IDLE_PC range (0x823000-0x826000)
-     * contains l1a_l23_handler, mframe_schedule and the puts() of l1_sync:
-     * code that also runs inside the frame IRQ and UART handlers (IRQ mode,
-     * I bit set). With -d exec,nochain the ARM is 5 times slower (2 ms of CPU
-     * per frame instead of 0.4) and is often there, in the middle of an ISR,
-     * when the 1 ms pulse falls; halting it with IRQs masked would leave it
-     * asleep until the next IRQ, the frame EOI would never come and the bridge
-     * would wait up to 2.4 s. The real idle (main's while(1)) runs in SYS/SVC
-     * mode with IRQs enabled: only that one is parked. */
     {
         CPUARMState *env = &ARM_CPU(cs)->env;
         uint32_t cpsr = cpsr_read(env);
@@ -1106,18 +938,6 @@ static void cpu_idle_park(void)
     cpu_exit(cs);
 }
 
-/* ARM PARKED WHEN THE FIRMWARE HAS NOTHING TO DO. layer1's main() polls forever
- * (l1a_compl_execute, osmo_timers_update, sim_handler, l1a_l23_handler): on silicon that costs
- * nothing, here it burnt a host core. Every piece of work that loop serves is produced by an
- * interrupt (completions by l1s in the frame IRQ, the L23 queue by the UART IRQ, the SIM by its
- * IRQ, timer expiry by jiffies in the timer IRQ), and an interrupt wakes a halted CPU. So the CPU
- * is halted, in the vCPU thread between two TBs, when it is in l1a_compl_execute with nothing to
- * complete (entry, or its loop with the scheduled snapshot r7 at 0), IRQs enabled, and the three
- * sources empty. Addresses come from the firmware's symbols; an unknown firmware (code of
- * l1a_compl_execute not the expected one) is never parked. On by default, CALYPSO_ARM_VEILLE=0 turns
- * it off. A/B 2026-12-10 (--rom-free, host vocoder, call to 600, 30 s each): QEMU 73 % -> 41 % of a
- * core, c54x_exe 71 % -> 68 %, DSP frames > 4.62 ms ~130 -> ~86 per 1000, TICK gaps > 5.54 ms 1 -> 0
- * per 7000, 0 bad uplink block and RXQ 0/0 both ways. */
 #define VEILLE_SCRUTE_NS   200000
 static struct {
     uint32_t compl, l1s, l23q, sim_state, sim_len;
@@ -1226,7 +1046,6 @@ static void *wall_clock_loop(void *arg)
     return NULL;
 }
 
-/* CALYPSO_PONT_ARM_LOCK=1: see tdma_tick (wait for the ARM without forced GO). */
 static bool pont_arm_lock(void)
 {
     static int v = -1;
@@ -1237,7 +1056,6 @@ static bool pont_arm_lock(void)
     return v == 1;
 }
 
-/* TICK.b: d_dsp_page plus the one-shot DSP frame interrupt bit, consumed here. */
 static uint32_t pont_tick_b(CalypsoTRX *s)
 {
     uint32_t b = s->dsp_page;
@@ -1250,8 +1068,8 @@ static uint32_t pont_tick_b(CalypsoTRX *s)
     return b;
 }
 
-/* One TICK/DONE exchange with the external DSP: collect the previous frame's
- * DONE without blocking, then send this frame's TICK if the DSP is idle. */
+/* One TICK/DONE exchange with the external DSP: collect the previous frame's DONE without blocking,
+ * then send this frame's TICK if the DSP is idle. */
 static void pont_echange(CalypsoTRX *s)
 {
     if (s->pont_fd < 0) {
@@ -1276,16 +1094,7 @@ static void pont_echange(CalypsoTRX *s)
             }
         }
     }
-    /* [2026-09-20] DSP FRAME INTERRUPT = TPU_CTRL_DSP_EN, ONE-SHOT. The
-     * firmware raises it in dsp_end_scenario() (tpu_dsp_frameirq_enable(),
-     * set again on EVERY scenario) and never lowers it; the ROM never clears
-     * d_task_md nor d_dsp_page, and l1_sync() only flips the write page on
-     * frames carrying a DSP item. So a frame interrupt on every tick made the
-     * ROM re-read the SAME page for 10+ frames: the FB task restarted at each
-     * FCCH and the SB job never got the channel (0xaba4 dispatched, 0xb219
-     * never reached, no 764-byte window). Bit 16 of TICK.b says whether the
-     * ARM armed the interrupt since the last tick; DSP_EN is consumed here.
-     * ICTRL_DSP_FRAME is active-low (tpu_frame_irq_en). */
+    /* DSP FRAME INTERRUPT = TPU_CTRL_DSP_EN, ONE-SHOT. */
     uint32_t b = s->dsp_page;
     if (libre) {
         b = pont_tick_b(s);
@@ -1302,9 +1111,6 @@ static void pont_echange(CalypsoTRX *s)
     }
 }
 
-/* One DSP frame while the ARM waits for LEAD_READY (api_read): like pont_echange,
- * but WAITING for the DONE (20 ms at most), otherwise the ARM loop comes back
- * before the DSP has finished its frame and nothing advances. */
 static void pont_boot_pas(CalypsoTRX *s)
 {
     if (s->pont_fd < 0) {
@@ -1337,11 +1143,8 @@ static bool arm_first(void)
     return v;
 }
 
-/* Before the firmware enables the TPU (which starts tdma_tick) the external
- * DSP must already run: dsp_power_on() waits for its bootloader. This timer
- * does ONLY the DSP exchange - no TPU-frame IRQ, no sequencer, since the ARM
- * has not installed its vectors yet. It stops by itself once the real tick
- * takes over. */
+/* Before the firmware enables the TPU (which starts tdma_tick) the external DSP must already run:
+ * dsp_power_on() waits for its bootloader. */
 static void pont_boot_tick(void *opaque)
 {
     CalypsoTRX *s = opaque;
@@ -1365,12 +1168,8 @@ static void tdma_tick(void *opaque)
         timer_mod_ns(s->tdma_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + GSM_TDMA_NS);
         return;
     }
-    /* [2026-09-21] ARM FIRST, phase 1: the frame IRQ of frame fn went to the
-     * ARM; hand the frame to the DSP once l1_sync(fn) is over. Measured before
-     * this: the DSP wrote the R page of burst N while the ARM was still
-     * reading burst N-2 from it (prim_rx_nb.c "BURST ID 2!=0", "EMPTY"),
-     * with a lag that drifted with the ARM's load. On silicon the ARM reads at
-     * the frame start and the DSP writes after the burst, later in the frame. */
+    /* ARM FIRST, phase 1: the frame IRQ of frame fn went to the ARM; hand the frame to the DSP once
+     * l1_sync(fn) is over. */
     if (s->tick_phase == 1) {
         if (!s->phase_a_recue) {
             CalypsoPontMsg m;
@@ -1386,8 +1185,6 @@ static void tdma_tick(void *opaque)
                 }
             }
             if (s->phase_a_recue) {
-                /* the ROM's ISR is over (page read, R page header written):
-                 * now the ARM's frame, l1_sync(fn) */
                 if (s->eoi_cible < calypso_inth_frame_eoi()) s->eoi_cible = calypso_inth_frame_eoi();
                 s->eoi_cible += 1;
                 calypso_timer_lost_frame_tick(s->fn);
@@ -1399,15 +1196,6 @@ static void tdma_tick(void *opaque)
         bool fini = s->phase_a_recue &&
                     (calypso_inth_frame_eoi() >= s->eoi_cible ||
                      calypso_inth_irq_masked(CALYPSO_IRQ_TPU_FRAME));
-        /* DO NOT FORCE THE GO WHILE THE ARM HAS NOT SERVED THE FRAME IRQ.
-         * Forcing the GO after 256 waits (74 ms) and realigning the EOI target
-         * would make the ROM read a stale W page (a_a5fn of the previous frame)
-         * and, with the frame IRQ lost (1 ms pulse, ARM busy with the UART), the
-         * firmware's frame counter would slip by one for the rest of the channel.
-         * The IRQ is latched in the INTH (calypso_inth.c); it is awaited up to
-         * PONT_ATTENTES_LONG (~2.4 s) and long waits are traced. The lost wall
-         * time costs BTS frames arriving too late at the BSP (radio losses),
-         * not a TDMA slip. */
         if (!fini && s->eoi_attentes + 1 >= (unsigned)PONT_ATTENTES_MAX &&
             s->eoi_attentes + 1 < (unsigned)PONT_ATTENTES_MAX * 32 && s->phase_a_recue) {
             if (s->eoi_attentes + 1 == (unsigned)PONT_ATTENTES_MAX && ++s->eoi_longues <= 20) {
@@ -1428,8 +1216,6 @@ static void tdma_tick(void *opaque)
             timer_mod_ns(s->tdma_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + PONT_RETRY_NS);
             return;
         }
-        /* CALYPSO_PONT_ATTENTE_TRACE=<n>: every wait of n retries or more (1 = 8), with what the ARM
-         * and the interrupt controller were doing at the n-th (first 600). */
         {
             static int tr = -1; static unsigned n_tr; static int64_t t8;
             if (tr < 0) { const char *e = getenv("CALYPSO_PONT_ATTENTE_TRACE"); tr = e ? atoi(e) : 0; if (tr == 1) tr = 8; }
@@ -1464,14 +1250,6 @@ static void tdma_tick(void *opaque)
             timer_mod_ns(s->tdma_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + PONT_RETRY_NS);
             return;
         }
-        /* CALYPSO_PONT_ARM_LOCK=1 (Magnetite): do not force the GO while the ARM has not
-         * finished l1_sync. Forcing makes frames arrive faster than L1 processes them: the
-         * L1 queue fills up (9/9), "IRQ write attempt to L1 queue failed" -> os_SystemError. */
-        /* Bound: at startup (fn=3) the ARM takes the frame IRQ while l1_sync is not running
-         * yet (EOI 2/3); without a bound the bridge would wait for the ARM and the ARM for
-         * the DSP, forever. Beyond 64 x PONT_ATTENTES_MAX (~5 s) the GO goes out anyway. */
-        /* No wait either while the ARM polls DOWNLOAD_STATUS (DSP restart by the firmware,
-         * dsp_power_on): l1_sync is not running, waiting would only freeze the instance. */
         bool arm_relance_dsp = s->bl_lu_fn && (uint32_t)(s->fn + 1 - s->bl_lu_fn) <= 4;
         if (!fini && pont_arm_lock() && !arm_relance_dsp && s->eoi_attentes < (unsigned)PONT_ATTENTES_MAX * 64) {
             if (++s->eoi_attentes == (unsigned)PONT_ATTENTES_MAX * 64) {
@@ -1507,13 +1285,6 @@ static void tdma_tick(void *opaque)
         tdma_pacer(s);
         return;
     }
-    /* [2026-09-17] DSP LOCK-STEP (CALYPSO_PONT_LOCKSTEP=1): advance the frame
-     * (fn + TPU-frame IT to the firmware) ONLY once the external DSP has
-     * finished the previous one. Otherwise QEMU produces frames faster than
-     * the DSP consumes them, ticks are skipped and the firmware frame counter
-     * runs away (fn_offset ~600k): the three clocks (BTS/QEMU/firmware)
-     * diverge and acquisition never locks. In lock-step firmware and DSP stay
-     * on the SAME frame: coherent clocks, stable TOA, native lock possible. */
     if (s->pont && s->pont_fd >= 0 && s->pont_pending) {
         static int ls = -1;
         if (ls < 0) { const char *e = getenv("CALYPSO_PONT_LOCKSTEP"); ls = (e && *e=='1') ? 1 : 0; }
@@ -1523,11 +1294,7 @@ static void tdma_tick(void *opaque)
                 s->pont_pending = false; s->pont_frames++;
                 if (m.a & PONT_DONE_API_IRQ) { s->pont_api_irqs++; qemu_irq_raise(s->irqs[CALYPSO_IRQ_API]); }
             } else {
-                /* DSP not ready yet: do not advance, retry soon.
-                 * [2026-09-20] The UARTs are pumped by this tick (below) and
-                 * do not depend on the DSP: keep serving them here, or the
-                 * serial link only moves at the DSP's pace and osmocon's
-                 * romload, which times out per block, stalls at 38-55 %. */
+                /* DSP not ready yet: do not advance, retry soon. */
                 if (g_uart_modem) {
                     calypso_uart_poll_backend(g_uart_modem);
                     calypso_uart_kick_rx(g_uart_modem);
@@ -1552,15 +1319,7 @@ static void tdma_tick(void *opaque)
         }
     }
 
-    /* [2026-09-19] WHO WRITES a_sch? Every writer on the DSP side has been
-     * eliminated by measurement: the C54x core (instruction probe: 0 stores),
-     * its internal DMA (probe: 0 transfers), the RX_FBFLAGS/POKE crutches
-     * (witnesses silent), the gr-gsm L1 (disabled under CALYPSO_DSP_EXTERN),
-     * PONT_CAN_SB (off). Only the ARM firmware is left, writing through the
-     * shared mapping, which no DSP-side probe can see. a_sch[0] carries plain
-     * numbers (0x1111, 0x1388) where only B_BLUD and B_SCH_CRC mean anything,
-     * so name the ARM PC that puts them there. a_sch = R_PAGE + 0x1E (bytes),
-     * i.e. api_ram words 0x37 (page 0) and 0x4b (page 1). */
+    /* WHO WRITES a_sch? */
     {
         static uint16_t prev[2]; static int first = 1; static unsigned n;
         if (s->api_ram) {
@@ -1590,18 +1349,6 @@ static void tdma_tick(void *opaque)
     }
 
     if (s->pont) {
-        /* The C54x consumes d_task_ra / d_task_u itself (the firmware's
-         * l1s_compl() re-runs dsp_api_memset() on the write page): do NOT
-         * clear them here. */
-        /* [2026-09-17] PIPELINE, NO WAIT. Waiting for DONE here held the
-         * global lock for a whole DSP frame, ~26 ms for 64000 insn, and the
-         * ARM vCPU, which needs that lock for every MMIO access, stopped
-         * advancing (stuck in hwtimer_config). The DONE of frame N is now
-         * collected at tick N+1 without blocking; if it is missing the DSP is
-         * late and this tick is skipped for it. Cost: the API IRQ arrives one
-         * frame later than with the internal DSP. */
-        /* ARM FIRST: the TICK goes out now (phase A, the ROM's frame ISR),
-         * the burst only after l1_sync(fn), with PONT_GO (phase B). */
         if (arm_first()) {
             s->deux_phases = true;
         }
@@ -1613,10 +1360,8 @@ static void tdma_tick(void *opaque)
     }
 
     if (s->pont && s->pont_fd >= 0 && arm_first() && s->pont_pending) {
-        /* Two phases: the ARM frame IRQ waits for DONE|PHASE_A (the ROM's ISR
-         * has read its page), then l1_sync(fn), then PONT_GO. The EOI target
-         * is cumulative: one end of service per frame IRQ raised, so a lagging
-         * l1_sync(N-1) cannot pass for l1_sync(N). Resynchronised on timeout. */
+        /* Two phases: the ARM frame IRQ waits for DONE|PHASE_A (the ROM's ISR has read its page),
+         * then l1_sync(fn), then PONT_GO. */
         s->eoi_attentes = 0;
         s->phase_a_recue = false;
         s->go_inutile = false;
@@ -1628,10 +1373,6 @@ static void tdma_tick(void *opaque)
         timer_mod_ns(s->tdma_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + PONT_RETRY_NS);
         return;
     }
-    /* Without an external DSP (Magnetite: no bridge), nobody clears
-     * TPU_CTRL_DSP_EN: the l1_sync HISR would see "DSP IRQ pending" every frame
-     * and log "MCU CPU overload" in a loop. Here the DSP is considered done
-     * within the frame: the bit is acknowledged before the next frame. */
     if (s->pont_fd < 0) {
         tpu_dsp_en_consommer(s);
     }
@@ -1642,7 +1383,6 @@ static void tdma_tick(void *opaque)
     tdma_pacer(s);
 }
 
-/* Next frame at the TDMA pace of the wall clock (or as soon as we are late). */
 static void tdma_pacer(CalypsoTRX *s)
 {
     static int64_t target;
@@ -1651,14 +1391,6 @@ static void tdma_pacer(CalypsoTRX *s)
         target = now;
     }
     target += GSM_TDMA_NS;
-    /* CATCH UP INSTEAD OF SKIPPING A SLOT. Aligning the next TICK on the
-     * wall-clock grid (`while (target <= now) target += GSM_TDMA_NS`) would
-     * lose a whole frame for every 0.1 ms of lateness; in TCH (DSP ~4.8 ms on
-     * some frames) one frame in four would slip (171 frames/s instead of
-     * 216.7, speech at 40 frames/s for an ALSA at 50). Instead the next frame
-     * starts right away and the lateness is caught up, within a limit of
-     * CALYPSO_PACER_RATTRAPAGE frames of cumulated lateness (20 by default);
-     * beyond that the target is realigned on now. 0 = strict grid. */
     static int rattrapage = -1;
     if (rattrapage < 0) {
         const char *e = getenv("CALYPSO_PACER_RATTRAPAGE");
@@ -1705,8 +1437,8 @@ void calypso_trx_init(MemoryRegion *sysmem, qemu_irq *irqs)
     s->irqs = irqs;
     s->pont_fd = -1;
 
-    /* The API window is page-aligned: the DSP's shm is mmap'ed over its first
-     * 16 KB when the DSP joins, an anonymous page when it leaves (hot plug). */
+    /* The API window is page-aligned: the DSP's shm is mmap'ed over its first 16 KB when the DSP
+     * joins, an anonymous page when it leaves (hot plug). */
     void *base = NULL;
     if (posix_memalign(&base, 4096, CALYPSO_API_SIZE) != 0) {
         fprintf(stderr, "[trx] posix_memalign\n");
@@ -1739,9 +1471,6 @@ void calypso_trx_init(MemoryRegion *sysmem, qemu_irq *irqs)
            CALYPSO_SIM_SIZE);
 
     s->tdma_timer = timer_new_ns(QEMU_CLOCK_REALTIME, tdma_tick, s);
-    /* -D is buffered (QEMU_LOG_BUFFERED): on every VM stop (Ctrl-C from the
-     * gdb console, monitor "stop") the buffer is flushed so that the trace read
-     * at that moment goes up to the last executed block. */
     qemu_add_vm_change_state_handler(calypso_trx_vm_state, s);
     s->frame_irq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, frame_irq_lower, s);
     s->kick_timer = timer_new_ns(QEMU_CLOCK_REALTIME, cpu_kick, s);

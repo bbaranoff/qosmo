@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 
 #include "qemu/osdep.h"
 #include "hw/sysbus.h"
@@ -15,10 +19,6 @@
 #define SPI_REG_RX_LSB   0x0C
 #define SPI_REG_RX_MSB   0x0E
 
-/* The bits as the drivers write them (TI spi_drv.h and osmocom-bb
- * calypso/spi.c): CTRL bit 0 = RDWR_ACTIV (read), bit 1 = WR (write);
- * STATUS bit 0 = RE_ST, bit 1 = WE_ST. ABB_ReadRegister() of TI (FreeCalypso
- * Magnetite) waits for RE_ST. */
 #define SPI_CTRL_RDWR    (1 << 0)
 #define SPI_CTRL_WR      (1 << 1)
 #define SPI_STATUS_RE_ST (1 << 0)
@@ -28,10 +28,8 @@
 #define ABB_ONBSTS       0x01      /* VRPCSTS: powered on by the ON button */
 #define ABB_ONREFLT      0x10      /* VRPCSTS: ON button still pressed */
 
-/* 16-bit TWL3025 frame, the same for TI (abb_inline.h) and osmocom-bb
- * (twl3025.c): bits 15..6 = data (10 bits), 5..1 = register, 0 = read.
- * The answer comes back in RX_LSB with the data in 15..6. The pages (PAGEREG
- * = 0x0001 page 0, 0x0002 page 1) index abb_regs by page << 5 | reg. */
+/* 16-bit TWL3025 frame, the same for TI (abb_inline.h) and osmocom-bb (twl3025.c): bits 15..6 =
+ * data (10 bits), 5..1 = register, 0 = read. */
 static uint16_t twl3025_spi_xfer(CalypsoSPIState *s, uint16_t tx)
 {
     int rd = tx & 1;
@@ -47,10 +45,6 @@ static uint16_t twl3025_spi_xfer(CalypsoSPIState *s, uint16_t tx)
         return 0;
     }
     s->abb_regs[idx] = data;
-    /* VRPCSIM (page 1, reg 23): the TI SIM driver (sim.c SIM_StartVolt, Iota)
-     * writes the SIM regulator mode then expects RSIMRSU (bit 2, "SIM
-     * regulator running") on read-back, 5 tries, otherwise
-     * SIM_ERR_HARDWARE_FAIL = no card. */
     if (idx == ((1 << 5) | 23)) {
         s->abb_regs[idx] = data | 0x04;
     }
@@ -79,8 +73,8 @@ static uint64_t calypso_spi_read(void *opaque, hwaddr offset, unsigned size)
     case SPI_REG_TX_MSB:
         return s->tx_data;
     case SPI_REG_RX_LSB:
-        /* 16-bit frame: the whole answer is in RX_LSB (TI reads
-         * (RX_LSB >> 6) & 0x3ff, osmocom likewise) */
+        /* 16-bit frame: the whole answer is in RX_LSB (TI reads (RX_LSB >> 6) & 0x3ff, osmocom
+         * likewise) */
         return s->rx_data;
     case SPI_REG_RX_MSB:
         return 0;
@@ -116,8 +110,8 @@ static void calypso_spi_write(void *opaque, hwaddr offset, uint64_t value,
         s->tx_lsb = value & 0xFFFF;
         break;
     case SPI_REG_TX_MSB:
-        /* a 16-bit frame fits entirely in TX_MSB (TI SPI_WRITE_TX_MSB,
-         * osmocom spi_xfer left-aligned) */
+        /* a 16-bit frame fits entirely in TX_MSB (TI SPI_WRITE_TX_MSB, osmocom spi_xfer
+         * left-aligned) */
         s->tx_data = value & 0xFFFF;
         break;
     case SPI_REG_RX_LSB:
@@ -161,8 +155,8 @@ static void calypso_spi_reset(DeviceState *dev)
     s->page = 0;
     memset(s->abb_regs, 0, sizeof(s->abb_regs));
 
-    /* powered on by the ON button, button released (no ONREFLT: TI loops in
-     * ABB_Read_Status waiting for its release) */
+    /* powered on by the ON button, button released (no ONREFLT: TI loops in ABB_Read_Status waiting
+     * for its release) */
     s->abb_regs[ABB_VRPCSTS] = ABB_ONBSTS;
     s->abb_regs[ABB_ITSTATREG] = 0x00;
 }

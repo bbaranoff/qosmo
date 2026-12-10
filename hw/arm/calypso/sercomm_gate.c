@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * sercomm_gate.c — Sercomm DLCI router on the modem UART (PTY).
  *
  * The sercomm HDLC stream coming from the host (mobile/ccch_scan) is decoded
@@ -33,10 +37,6 @@
 /* UART captured on the first sercomm_gate_feed() call. */
 static CalypsoUARTState *g_uart;
 
-/* ============================================================
- * 1. PTY side — sercomm HDLC parser (L1CTL only)
- * ============================================================ */
-
 #define SERCOMM_FLAG   0x7E
 #define SERCOMM_ESCAPE 0x7D
 #define SERCOMM_XOR    0x20
@@ -53,11 +53,7 @@ static uint8_t  sc_buf[GATE_BUF_SIZE];
 static int      sc_len;
 static enum gate_rx_state sc_state;
 
-/*
- * Re-wrap a decoded sercomm frame (DLCI + CTRL + payload) and push it
- * back into the UART RX FIFO. The firmware's sercomm driver will parse
- * it again — keeping the firmware code path 100% identical to hardware.
- */
+/* Re-wrap a decoded sercomm frame (DLCI + CTRL + payload) and push it back into the UART RX FIFO. */
 static void gate_push_to_fifo(CalypsoUARTState *s,
                               const uint8_t *frame, int len)
 {
@@ -70,10 +66,8 @@ static void gate_push_to_fifo(CalypsoUARTState *s,
     { uint8_t _b = SERCOMM_FLAG; calypso_uart_inject_raw(s, &_b, 1); }
     for (int i = 0; i < len; i++) {
         uint8_t c = frame[i];
-        /* Standard sercomm HDLC byte stuffing : escape FLAG (0x7e) and
-         * ESCAPE (0x7d) so they survive in payload bytes. Mandatory for
-         * the firmware sercomm parser ; removing this corrupts every
-         * frame whose payload contains 0x7e or 0x7d. */
+        /* Standard sercomm HDLC byte stuffing : escape FLAG (0x7e) and ESCAPE (0x7d) so they
+         * survive in payload bytes. */
         if (c == SERCOMM_FLAG || c == SERCOMM_ESCAPE) {
             { uint8_t _e = SERCOMM_ESCAPE; calypso_uart_inject_raw(s, &_e, 1); }
             { uint8_t _x = c ^ SERCOMM_XOR; calypso_uart_inject_raw(s, &_x, 1); }
@@ -86,8 +80,8 @@ static void gate_push_to_fifo(CalypsoUARTState *s,
 
 #define SERCOMM_DLCI_TRXC 4
 
-/* Wrap a payload in sercomm DLCI 4 (TRXC) and send it back via the
- * chardev TX (→ PTY → calypso-ipc-device → osmo-bts-trx 5701). */
+/* Wrap a payload in sercomm DLCI 4 (TRXC) and send it back via the chardev TX (→ PTY →
+ * calypso-ipc-device → osmo-bts-trx 5701). */
 static void gate_send_trxc_rsp(CalypsoUARTState *s,
                                 const uint8_t *payload, int plen)
 {
@@ -119,9 +113,7 @@ static void gate_send_trxc_rsp(CalypsoUARTState *s,
             plen, pos);
 }
 
-/* Parse a TRXC CMD string and produce a RSP string.
- * Mirrors calypso-ipc-device::trxc_response. Returns response length, or 0 if
- * the command is not a CMD (silently ignored). */
+/* Parse a TRXC CMD string and produce a RSP string. */
 static int gate_trxc_handle(const uint8_t *cmd_buf, int cmd_len,
                              char *rsp, int rsp_size)
 {
@@ -190,10 +182,8 @@ void sercomm_gate_feed(CalypsoUARTState *s, const uint8_t *buf, int size)
         case GATE_IN_FRAME:
             if (b == SERCOMM_FLAG) {
                 if (sc_len >= 2) {
-                    /* DLCI 5 = L1CTL from the mobile (via the bridge):
-                     * trace it, then push it to the firmware FIFO so the
-                     * real sercomm parser dispatches it. Every other DLCI
-                     * (console, debug, ...) goes straight to the FIFO. */
+                    /* DLCI 5 = L1CTL from the mobile (via the bridge): trace it, then push it to
+                     * the firmware FIFO so the real sercomm parser dispatches it. */
                     if (sc_buf[0] == SERCOMM_DLCI_TRXC && sc_len >= 2) {
                         char rsp[512];
                         int rl = gate_trxc_handle(sc_buf + 2, sc_len - 2,
@@ -229,10 +219,6 @@ void sercomm_gate_feed(CalypsoUARTState *s, const uint8_t *buf, int size)
     }
 }
 
-/* ============================================================
- * 2. Clock — no listener
- * ============================================================ */
-
 static int g_clk_fd = -1;
 
 /* ---------- init ---------- */
@@ -242,9 +228,6 @@ void sercomm_gate_init(int base_port)
     if (base_port <= 0) base_port = 6700;
     int clk_port = base_port + 0;
 
-    /* No CLK listener: QEMU is the clock master and sends the ticks straight
-     * to the bridge from calypso_trx.c (port 6700), so the gate never has to
-     * receive a CLK IND. */
     (void)clk_port;
     g_clk_fd = -1;
     GATE_LOG("TRXD: owned by calypso_bsp.c via calypso_orch");

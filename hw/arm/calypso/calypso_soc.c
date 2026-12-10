@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 #include "qemu/osdep.h"
 #include "hw/i2c/i2c.h"
 #include "qapi/error.h"
@@ -24,8 +28,7 @@ CalypsoUARTState *g_uart_irda;
 #define CALYPSO_INTH_BASE     0xFFFFFA00
 #define CALYPSO_TIMER1_BASE   0xFFFE3800
 /* TIMER2 is at TIMER1 + 0x3000 (firmware calypso/timer.c TIMER2_OFFSET): 0xFFFE6800, not
- * 0xFFFE3C00. timer_init() writes there; jiffies, timer_irq(), keypad_poll() and the firmware
- * osmo_timers all depend on this mapping. */
+ * 0xFFFE3C00. */
 #define CALYPSO_TIMER2_BASE   0xFFFE6800
 #define CALYPSO_SPI_BASE      0xFFFE3000
 #define CALYPSO_I2C_BASE      0xFFFE1800
@@ -74,9 +77,7 @@ static void cntl_write(void *opaque, hwaddr offset, uint64_t value, unsigned siz
 {
     CalypsoSoCState *s = CALYPSO_SOC(opaque);
     if (offset == 4) {
-        /* CNTL_RST: dsp_pre_boot() asserts then releases RESET_DSP (bit 1).
-         * On silicon that restarts the DSP boot ROM, which then writes IDLE
-         * into BL_CMD_STATUS. */
+        /* CNTL_RST: dsp_pre_boot() asserts then releases RESET_DSP (bit 1). */
         s->cntl_rst = (uint16_t)value;
         calypso_trx_dsp_reset_line((value & 0x2) != 0);
         return;
@@ -87,10 +88,6 @@ static void cntl_write(void *opaque, hwaddr offset, uint64_t value, unsigned siz
     s->extra_conf = (uint16_t)value;
     bool bootrom_enabled = (value >> 8) & 3;
     MemoryRegion *sysmem = get_system_memory();
-    /* On a C1xx the boot ROM is wired out (nIBOOT): the flash stays at 0
-     * whatever the firmware writes here. Magnetite writes 0x40 into
-     * CNTL_ARM_CLK at startup; without this guard the IRAM (zeros = ARM NOP)
-     * would overlay the flash. */
     if (s->flash_boot) {
         return;
     }
@@ -113,9 +110,6 @@ static const MemoryRegionOps cntl_ops = {
     .impl = { .min_access_size = 2, .max_access_size = 2 },
 };
 
-/* Watchdog: dar_reset() (the only caller of WATCHDOG_TIM_MODE = 0xFFFFF804) writes 0x80F5
- * then waits for the hardware reset of the ARM; without it the firmware loops in dar_reset.
- * The reset is emulated by restarting the machine (flash preserved). */
 static uint64_t wdt_read(void *opaque, hwaddr off, unsigned size)
 {
     return 0;
@@ -124,9 +118,8 @@ static uint64_t wdt_read(void *opaque, hwaddr off, unsigned size)
 static void wdt_write(void *opaque, hwaddr off, uint64_t val, unsigned size)
 {
     if (off == 0x04 && (val & 0xffff) == 0x80F5) {
-        /* cpu_reset alone can loop (the ARM restarts on peripherals left in their previous
-         * state and falls back into dar_reset). Beyond 3 resets in 2 s, full machine reset
-         * (qemu_system_reset_request). */
+        /* cpu_reset alone can loop (the ARM restarts on peripherals left in their previous state
+         * and falls back into dar_reset). */
         static int64_t t0; static int n;
         int64_t t = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
         if (t - t0 > 2000) { t0 = t; n = 0; }
@@ -247,10 +240,6 @@ static void calypso_soc_realize(DeviceState *dev, Error **errp)
     calypso_trx_init(sysmem, irqs);
 #undef INTH_IRQ
 
-    /* ARMIO + C123 matrix keypad (calypso_armio.c), IRQ 8, and the real I2C
-     * controller (calypso_i2c_ctrl.c) with the ST7558 LCD (0x3c,
-     * calypso_st7558.c) behind it: rssi.highram.elf, menu, trx display and
-     * read the keys. */
     {
         DeviceState *armio = qdev_new("calypso-armio");
         sysbus_realize_and_unref(SYS_BUS_DEVICE(armio), &error_fatal);
@@ -261,13 +250,7 @@ static void calypso_soc_realize(DeviceState *dev, Error **errp)
         DeviceState *i2cc = qdev_new("calypso-i2c-ctrl");
         sysbus_realize_and_unref(SYS_BUS_DEVICE(i2cc), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(i2cc), 0, CALYPSO_I2C_CTRL_BASE);
-        /* CALYPSO_LCD=c139: the 96x64 colour LCD of the C139 on uWire CS0
-         * (FreeCalypso Magnetite, c139 target) instead of the C123 ST7558 on
-         * I2C. The uWire controller is present in both cases. */
         const char *lcd = getenv("CALYPSO_LCD");
-        /* [2026-12-03] also the colour panels of the other osmocom-bb boards
-         * (calypso_uwire.c): td014 = c139 (compal_e86), ssd1963 (se_j100), ssd1783
-         * (compal_e99), s6b33b1x (pirelli_dpl10, on CS4). */
         static const char *const types[] = { "", "c139", "ssd1963", "ssd1783", "s6b33b1x", "k2xx" };
         uint32_t type = 0;
         for (uint32_t i = 1; lcd && i < ARRAY_SIZE(types); i++) {
@@ -284,7 +267,6 @@ static void calypso_soc_realize(DeviceState *dev, Error **errp)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(uwire), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(uwire), 0, CALYPSO_UWIRE_BASE);
     }
-    /* no stub at 0xFFFE6800: that is TIMER2 (CALYPSO_TIMER2_BASE), mapped above */
     add_stub(sysmem, "calypso.mmio_80xx", 0xFFFE8000, &stub8_ops, 0x100);
     add_stub(sysmem, "calypso.conf", 0xFFFEF000, &stub16_ops, 0x100);
     add_stub(sysmem, "calypso.dpll", 0xFFFF9800, &stub16_ops, 0x100);

@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_i2c_ctrl.c - the Calypso I2C controller at its real address
  * (0xFFFE2800, firmware calypso/i2c.c), backed by a real QEMU I2C bus.
  *

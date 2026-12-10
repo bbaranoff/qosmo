@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 #ifndef QOSMO_DOUBLURE_TIMER_H
 #define QOSMO_DOUBLURE_TIMER_H
 #include <stdint.h>

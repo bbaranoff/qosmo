@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_debug.c - env-gated probe lookup implementation
  *
  * One env var: CALYPSO_DEBUG="probe1,probe2,probe3,...".
@@ -29,11 +33,8 @@ static bool     s_all = false;
 static bool     s_inited = false;
 static pthread_mutex_t s_mu = PTHREAD_MUTEX_INITIALIZER;
 
-/* Master gate: -1 = not initialised yet, 0 = CALYPSO_DEBUG empty (every probe
- * OFF, fast path inlined in the header), 1 = at least one probe active. */
 int calypso_debug_master = -1;
 
-/* Normalize a probe name in place: upper-case, separators to '_'. */
 static void normalize(char *s)
 {
     for (; *s; s++) {
@@ -81,9 +82,6 @@ static void parse_env_locked(void)
     }
 }
 
-/* One-shot init of the master gate: parses the env and sets
- * calypso_debug_master. Called from the inline calypso_debug_enabled() in the
- * header on first use. */
 void calypso_debug_master_init(void)
 {
     pthread_mutex_lock(&s_mu);
@@ -92,8 +90,7 @@ void calypso_debug_master_init(void)
     pthread_mutex_unlock(&s_mu);
 }
 
-/* Out-of-line implementation. Only reached with master == 1, so
- * parse_env_locked() has already run; the !s_inited block is belt and braces. */
+/* Out-of-line implementation. */
 bool calypso_debug_enabled_(const char *probe_name)
 {
     if (!probe_name) return false;
@@ -121,11 +118,6 @@ bool calypso_debug_enabled_(const char *probe_name)
     return false;
 }
 
-/* calypso_gate - see calypso_debug.h for the semantics and the rationale.
- *
- * No cache: a caller that wants to memoise already does so in its own `static
- * int`. Caching HERE would prevent changing a gate at runtime and would hide
- * the cases where two modules read the same variable at different times. */
 int calypso_gate(const char *nom, int defaut)
 {
     const char *e = nom ? calypso_getenv(nom) : NULL;
@@ -135,10 +127,7 @@ int calypso_gate(const char *nom, int defaut)
     if (!*e) {
         return 0;               /* set but EMPTY = explicitly off */
     }
-    /* Case-insensitive compare over the spellings people actually write in a
-     * .env. Anything that is not a negation counts as yes: better to enable on
-     * "yes" than to silently ignore a value the operator believed was
-     * understood. */
+    /* Case-insensitive compare over the spellings people actually write in a .env. */
     if (!strcasecmp(e, "0")     || !strcasecmp(e, "no") ||
         !strcasecmp(e, "off")   || !strcasecmp(e, "false") ||
         !strcasecmp(e, "n")) {
@@ -147,8 +136,6 @@ int calypso_gate(const char *nom, int defaut)
     return 1;
 }
 
-
-/* ── getenv() memoised, see calypso_debug.h ────────────────────────────── */
 #define GETENV_MEMO 512
 static struct { const char *name; const char *val; } s_env[GETENV_MEMO];
 static int s_env_n;
@@ -157,8 +144,8 @@ static pthread_mutex_t s_env_mu = PTHREAD_MUTEX_INITIALIZER;
 const char *calypso_getenv(const char *name)
 {
     if (!name) return NULL;
-    /* fast path: string literals have one address per call site, and the
-     * same variable is usually asked from the same site */
+    /* fast path: string literals have one address per call site, and the same variable is usually
+     * asked from the same site */
     int n = __atomic_load_n(&s_env_n, __ATOMIC_ACQUIRE);
     for (int i = 0; i < n; i++)
         if (s_env[i].name == name) return s_env[i].val;

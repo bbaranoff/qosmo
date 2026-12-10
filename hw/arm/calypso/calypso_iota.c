@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * TWL3025 / IOTA model — implementation.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -13,10 +17,8 @@
     do { if (calypso_debug_enabled("IOTA")) \
         fprintf(stderr, "[iota] " fmt "\n", ##__VA_ARGS__); } while (0)
 
-/* Pending BDLENA windows queued by the TPU sequencer, waiting for a
- * matching downlink burst to arrive on the BSP. Sized for one full TDMA
- * frame's worth of slots so successive armings on different TNs queue up
- * cleanly. */
+/* Pending BDLENA windows queued by the TPU sequencer, waiting for a matching downlink burst to
+ * arrive on the BSP. */
 #define IOTA_PENDING_MAX 32
 
 static struct {
@@ -81,8 +83,7 @@ uint32_t calypso_iota_bdl_ena_pulses(void) { return iota.bdl_pulses; }
 
 bool calypso_iota_take_bdl_pulse(uint8_t tn)
 {
-    /* Walk the pending queue from oldest to newest looking for a TN
-     * match. Newer pending pulses past the matched one stay queued. */
+    /* Walk the pending queue from oldest to newest looking for a TN match. */
     int n = iota_pending_count();
     for (int i = 0; i < n; i++) {
         int idx = (iota.pending_head + i) % IOTA_PENDING_MAX;

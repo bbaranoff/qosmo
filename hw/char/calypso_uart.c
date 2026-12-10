@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 
 #include "qemu/osdep.h"
 #include "hw/sysbus.h"
@@ -108,10 +112,6 @@ static void calypso_uart_update_irq(CalypsoUARTState *s)
         iir = IIR_TX_EMPTY;
         want = true;
     }
-    /* RX wake-up (TI UART driver, serialswitch_core.c): in sleep the firmware
-     * clears ERBI and arms SCR[4]; on the first RX activity the UART raises the
-     * interrupt with SSR[1] (RX_CTS_WAKE_UP_STS), the firmware disarms it (SCR[4])
-     * and re-enables reception. */
     if (s->wakeup_pending && (s->scr & 0x10)) {
         want = true;
     }
@@ -213,9 +213,6 @@ static struct {
     .payload_size = 1024,
 };
 
-/* Real firmware in flash (FreeCalypso Magnetite, calypso_mb.c without
- * -kernel): no romload, the stub must not swallow anything, so that fc-fsio /
- * fc-shell (ETM through rvinterf) get through instead of ROM_IDLE eating it. */
 void calypso_uart_romload_passthrough(void)
 {
     romload.state = ROM_PASSTHROUGH;
@@ -445,16 +442,7 @@ static uint64_t calypso_uart_read(void *opaque, hwaddr offset, unsigned size)
     return val;
 }
 
-/* TX TOWARDS THE HOST WITHOUT LOSS AND WITHOUT STALLING THE vCPU.
- * [2026-12-03] qemu_chr_fe_write() alone dropped the byte when the pty was full (osmocon reading slower
- * than the firmware prints; compal_dsp_dump's 650 kB came out garbled). qemu_chr_fe_write_all() fixed
- * that but blocks the vCPU, with the BQL, until the reader catches up: measured on the bench
- * (bpftrace on calypso_uart_write, 2026-12-10) 51 bytes = 7.55 ms at the FB/SB resync that ends a call,
- * where the firmware prints from l1_sync -> QEMU frame of 8.16 ms, TICK to the DSP late by 3.5 ms.
- * Now, like hw/char/serial.c: the byte goes straight out while nothing is queued; when the backend
- * refuses it, it is queued in order in a 1 MiB ring that a G_IO_OUT watch of the main loop drains as
- * the reader catches up. Ring full (a reader stalled for 1 MiB): back to the blocking write, so no
- * byte is ever lost. */
+/* TX TOWARDS THE HOST WITHOUT LOSS AND WITHOUT STALLING THE vCPU. */
 #define UART_TX_ANNEAU (1u << 20)
 
 static gboolean uart_tx_vider(void *do_not_use, GIOCondition cond, void *opaque);
@@ -517,10 +505,6 @@ static void calypso_uart_write(void *opaque, hwaddr offset,
         } else {
             uint8_t ch = (uint8_t)value;
 
-
-
-            /* No byte lost on the host side, and no vCPU stalled on it either: see uart_tx_octet.
-             * CALYPSO_UART_TX_BLOQUANT=0 restores the plain non-blocking write (drops when full). */
             {
                 static int bloquant = -1;
                 if (bloquant < 0) { const char *e = getenv("CALYPSO_UART_TX_BLOQUANT"); bloquant = (e && *e == '0') ? 0 : 1; }
@@ -549,7 +533,6 @@ static void calypso_uart_write(void *opaque, hwaddr offset,
                         (unsigned)value, s->scr, s->rx_count);
             }
             s->ier = value & 0x0F;
-
 
             if (!(old & IER_TX_EMPTY) &&
                 (s->ier & IER_TX_EMPTY) &&
@@ -657,7 +640,6 @@ static void calypso_uart_realize(DeviceState *dev, Error **errp)
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
 
     connected = qemu_chr_fe_backend_connected(&s->chr);
-
 
     if (connected) {
         qemu_chr_fe_set_handlers(&s->chr,

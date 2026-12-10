@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_rhea_dma.c - Calypso RHEA DMA controller, MCU side (FFFF:FC00).
  *
  * WHY THIS FILE EXISTS
@@ -100,12 +104,6 @@
 /* Read-only bits: kept by the model, never overwritten by the ARM. */
 #define CTRL_RO_MASK  (CTRL_IDLE | CTRL_IRQ_STATE | CTRL_RHEA_ERROR)
 
-/* HOW MANY TRANSFERS COMPLETE, HOW MANY THE ROM ACKNOWLEDGES.
- * The ROM closes a transfer by READING DMAn_CTRL (IRQ_STATE clears on read,
- * CAL207 §11.3.5). If it reads less often than the DMA completes, its request
- * queues -- 14 circular entries, 0xaa83/0xaaad/0xaad1 -- overflow: that is a
- * permanent `DSP Error Status: 24` (DMA_PROG|DMA_TASK). */
-
 static struct {
     bool     init;
     bool     irq_any;     /* some channel has IRQ_STATE: read on every DSP instruction */
@@ -121,24 +119,11 @@ static void irq_recalc(void)
         if (rd.ch[i].ctrl & CTRL_IRQ_STATE) rd.irq_any = true;
 }
 static C54xState *rd_dsp;   /* the DSP served by the last request (for pumps) */
-/* [2026-09-20] TOA ORIGIN. On silicon the FB search starts consuming the sample
- * stream at a TPU-timed instant inside the frame, and the firmware's constant
- * 23 (prim_fbsb.c "toa -= 23") encodes where a burst aligned on the frame then
- * lands. The bench has no TPU: the DSP arms DMA2 at the frame interrupt and the
- * frame's samples follow, so a burst at frame position 0 read TOA = 144. The
- * gap is closed HERE, where the timing lives: when the channel is armed in
- * continuous mode, the first CALYPSO_RHEA_DMA_ARM_SKIP words of the stream
- * (default 242 = 121 symbols = 144 - 23) are consumed without being stored. */
 static int rd_skip_pending;
 static int arm_skip_words(void)
 {
-    /* Default 0 since the stream carries whole 1250-symbol frames: measured
-     * TOA = 23 + 9 x 1250 + 7 for an FCCH nine frames after the command, i.e.
-     * the ROM's own origin already matches the firmware's 23. (242 was the
-     * calibration for the earlier 156-symbol frames.) */
-    return /*FIGE*/0;
+    return 0;
 }
-
 
 static void rhea_dma_init(void)
 {
@@ -181,16 +166,11 @@ uint64_t calypso_rhea_dma_read(void *opaque, hwaddr off, unsigned size)
             /* DMA_START: "Reading of this bit is always equal to zero" (§11.3.5) */
             case RD_CTRL:
                 v = rd.ch[n].ctrl & (uint16_t)~CTRL_DMA_START;
-                /* ═════════════════════════════════════════════════════════════
-                 * IRQ_STATE and RHEA_ERROR are cleared on read, CAL207 §11.3.5
-                 * for both bits: "0 = cleared after being read". Leaving them
-                 * sticky makes the firmware re-read them forever as if the event
-                 * kept happening.
-                 * ═════════════════════════════════════════════════════════════ */
+                /* IRQ_STATE and RHEA_ERROR are cleared on read, CAL207 §11.3.5 for both bits: "0 =
+                 * cleared after being read". */
                 if (rd.ch[n].ctrl & (CTRL_IRQ_STATE | CTRL_RHEA_ERROR)) {
-                    /* Cap of 4000 lines with the counters attached: the ratio
-                     * "completed / acknowledged transfers" tells whether the
-                     * ROM's queues overflow. */
+                    /* Cap of 4000 lines with the counters attached: the ratio "completed /
+                     * acknowledged transfers" tells whether the ROM's queues overflow. */
                     rd.ch[n].ctrl &= (uint16_t)~(CTRL_IRQ_STATE | CTRL_RHEA_ERROR);
                     irq_recalc();
                 }
@@ -246,16 +226,6 @@ void calypso_rhea_dma_write(void *opaque, hwaddr off, uint64_t val, unsigned siz
             uint16_t keep = rd.ch[n].ctrl & CTRL_RO_MASK;
             uint16_t before = rd.ch[n].ctrl;
             rd.ch[n].ctrl = (uint16_t)((v & ~CTRL_RO_MASK & 0x1FFF) | keep);
-            /* PROM0 0xa640 is an explicit channel disarm, not polling:
-             *     portr *(0x4356), 0xfc28    ; read DMA2_CTRL
-             *     andm  *(0x4356), #0xfffe   ; clear bit 0 = ENABLE
-             *     portw *(0x4356), 0xfc28    ; write back
-             * The write is inert here only because ENABLE is already 0. Count
-             * those passes instead of repeating them, and log everything that
-             * CHANGES the state or sets ENABLE/DMA_START. */
-            /* [dma-arm] every arm/disarm of the RX channel in TI dedicated mode
-             * (CALYPSO_BSP_DMA_TRACE=1): when the ROM opens the NB (151) or measurement
-             * (64) window relative to the bench's deposit. */
             if (n == 1 && ((v ^ before) & (CTRL_ENABLE | CTRL_ONE_SHOT))) {
                 extern uint32_t calypso_trx_get_fn(void);
             }
@@ -282,41 +252,13 @@ void calypso_rhea_dma_write(void *opaque, hwaddr off, uint64_t val, unsigned siz
 
 }
 
-/* ═══════════════════════════════════════════════════════════════════════════
- * THE TRANSFER. On a burst, once the firmware has selected DMA mode (RDMA_MASK=0,
- * its own decision in SPCR - nothing is forced here):
- *   1. drain the RIF receiver into API memory at DMA2_AAD;
- *   2. bound the transfer by DMA2_ALGTH (page length, in BYTES, §11.3.3);
- *   3. set IRQ_STATE, clear DMA_START, raise INT10n when IRQ_MODE=1.
- *
- * Deliberately not done here:
- *   - nothing is armed by this code: with ENABLE=0 there is no transfer. The
- *     point is to serve a firmware request, not to manufacture one;
- *   - SPCR and the masks are left alone: the IT/DMA choice belongs to the
- *     firmware.
- *
- * The firmware itself reports the missing transfer by raising
- * DSP_ERR_DMA_PROG | DSP_ERR_DMA_TASK (d_error_status = 24) on every frame.
- *
- * [2026-09-18] Running the transfer is unconditional. It used to sit behind a
- * gate defaulting to off, as a non-regression precaution; without the transfer
- * the DSP correlates over a buffer nobody fills. Deterministic replay, this
- * behaviour the only change (1200 frames, synthetic cell):
- *     off : FB accepted   0, SB attempted   0, CRC OK  0
- *     on  : FB accepted 119, SB attempted 115, CRC OK  2
- * ═══════════════════════════════════════════════════════════════════════════ */
-
 static void rhea_abort_impl(const char *why)
 {
     rd.ch[1].ctrl |= CTRL_RHEA_ERROR;
 }
 #define rhea_abort(w) rhea_abort_impl(w)
 
-/* DARAM address the ROM actually programs into DMA2 (the RX channel). AAD is in
- * BYTES from the base of the API window; the DSP word is 0x800 + (AAD&0xFFF)/2,
- * the same conversion as the transfer itself. Returns 0 when the channel is not
- * armed. The BSP uses it to drop the burst WHERE the DSP will read it, instead
- * of at a frozen constant. */
+/* DARAM address the ROM actually programs into DMA2 (the RX channel). */
 uint16_t calypso_rhea_dma_get_daram(void)
 {
     if (!(rd.ch[1].ctrl & CTRL_ENABLE) && rd.ch[1].aad == 0) return 0;
@@ -324,18 +266,14 @@ uint16_t calypso_rhea_dma_get_daram(void)
     return (uint16_t)(0x800u + ((rd.ch[1].aad & 0x0FFFu) / 2u));
 }
 
-/* Page length actually programmed by the DSP, in words. ALGTH is in bytes (see
- * max_words below: algth/2). The BSP sizes its burst drop with this instead of a
- * frozen 296-word cap, which truncated the 380-word SB window and cut off the
- * second data block. */
+/* Page length actually programmed by the DSP, in words. */
 uint16_t calypso_rhea_dma_get_len_words(void)
 {
     if (rd.ch[1].algth == 0) return 0;
     return (uint16_t)(rd.ch[1].algth / 2u);
 }
 
-/* INT10n is a LEVEL line (CAL000 §5.1): asserted while any channel holds
- * IRQ_STATE. */
+/* INT10n is a LEVEL line (CAL000 §5.1): asserted while any channel holds IRQ_STATE. */
 bool calypso_rhea_dma_irq_level(void)
 {
     return rd.irq_any;   /* false before init: rd is zero */
@@ -349,27 +287,8 @@ void calypso_rhea_dma_rx_request(C54xState *s)
     uint16_t ctrl = rd.ch[n].ctrl;
     if (s) rd_dsp = s;
 
-    /* ═══════════════════════════════════════════════════════════════════════
-     * The IDLE bit is driven by the HARDWARE, CAL207 §11.3.5: "1 IDLE: 0 = DMA
-     * transfer is running / 1 = DMA channel is idle", access R, reset 1. Never
-     * clearing it leaves the DSP unable to tell "transfer running" from
-     * "transfer done".
-     *
-     * What that costs, traced back into the ROM: 0xaa83 / 0xaaad / 0xaad1 set
-     * DMA_PROG / DMA_TASK / DMA_PEND. All three have the same shape, a 14-entry
-     * CIRCULAR queue (`stm #0x000e`; `stl *AR0+%`; `banz`), and the bit is
-     * raised when it OVERFLOWS: the DSP piles up requests nothing ever closes.
-     * Counted over one run: DMA_PROG 948 times, DMA_PEND 541. On the osmocom
-     * side the L1 only prints and clears d_error_status, so the witness is a
-     * DSP report, not something the ARM corrects.
-     *
-     * ⚠️ The bit is R in the doc: the firmware must never write it. CTRL_RO_MASK
-     * already protects it from software writes; only internal state is touched
-     * here, which is the hardware's role.
-     * ORDERING: it is cleared further down, AFTER every validation, so that an
-     * early return never leaves the channel marked "running" with no transfer
-     * having taken place.
-     * ═══════════════════════════════════════════════════════════════════════ */
+    /* The IDLE bit is driven by the HARDWARE, CAL207 §11.3.5: "1 IDLE: 0 = DMA transfer is running
+     * / 1 = DMA channel is idle", access R, reset 1. */
 
     /* Only serve what the firmware has actually armed. */
     if (!(ctrl & CTRL_ENABLE)) {
@@ -382,8 +301,7 @@ void calypso_rhea_dma_rx_request(C54xState *s)
     /* ALGTH is a length in BYTES (§11.3.3); API memory is addressed in words. */
     int max_words = rd.ch[n].algth ? (int)(rd.ch[n].algth / 2) : 0;
     if (max_words <= 0) {
-        rhea_abort("ALGTH zero");   /* BEFORE the if: the hardware state must not
-                                      * depend on a log cap. */
+        rhea_abort("ALGTH zero");   /* BEFORE the if: the hardware state must not depend on a log cap. */
         return;
     }
 
@@ -393,9 +311,6 @@ void calypso_rhea_dma_rx_request(C54xState *s)
         return;
     }
 
-    /* AAD is a BYTE offset from the API base -> word index into api_ram: the DSP
-     * word is 0x0800 + aad/2 and the api_ram index is that word minus
-     * C54X_API_BASE, so exactly aad/2. */
     unsigned dst_idx = (rd.ch[n].aad & 0x0FFF) / 2;
     if (dst_idx + (unsigned)max_words > C54X_API_SIZE) {
         max_words = (int)(C54X_API_SIZE - dst_idx);
@@ -409,58 +324,20 @@ void calypso_rhea_dma_rx_request(C54xState *s)
     if (max_words > (int)(sizeof(buf) / sizeof(buf[0])))
         max_words = (int)(sizeof(buf) / sizeof(buf[0]));
 
-    /* ─────────────────────────────────────────────────────────────────────────
-     * PAGE CHAINING (§11.3.5 CURRENT_PAGE). One page per request is not enough:
-     * with a 96-word page (ALGTH=192) against a 296-word burst, the leftover
-     * 200 words wait in the RIF staging area and the next burst finds them
-     * there -> RSRFULL -> overrun, measured at 11392 of 13000 bursts (84%). At
-     * that loss rate, assembling 4 consecutive bursts (one CCCH block) is
-     * impossible, which is enough to explain SI=0 without blaming demodulation.
-     * A burst therefore needs about 3 pages, drained in one pass. */
+    /* PAGE CHAINING (§11.3.5 CURRENT_PAGE). */
     rd.ch[n].ctrl &= (uint16_t)~CTRL_IDLE;      /* 0 = transfer running */
-    /* [2026-09-19] What the receiver already held BEFORE this transfer, and how
-     * each page filled. A transfer that opens on a non-zero level starts on the
-     * tail of an earlier burst, so the real burst begins one page further in —
-     * which is what a TOA quantised to multiples of 48 samples (one 96-word
-     * page) looks like from the correlator. */
+    /* What the receiver already held BEFORE this transfer, and how each page filled. */
     calypso_rif_level();
     int got_page[8] = {0};
     int premier_nz = -1;
     int total = 0, pages = 0;
-    /* Non-zero words are accumulated page by page: `buf` holds ONLY the last
-     * page (max_words words), so scanning buf[0..total[ would read leftovers. */
+    /* Non-zero words are accumulated page by page: `buf` holds ONLY the last page (max_words
+     * words), so scanning buf[0..total[ would read leftovers. */
     int nz_total = 0;
     uint16_t head8[8] = {0};
-    /* [2026-09-20] STREAM SEMANTICS. The RIF is a continuous sample stream and
-     * the DMA fires when a PAGE is full, not when a burst was handed over:
-     *   - double-buffer mode (ONE_SHOT=0, the FB search: ALGTH=192 -> 96-word
-     *     pages at 0x0cce and 0x0d2e): only FULL pages are transferred, a partial
-     *     tail stays in the receiver for the next frame; at most the two pages
-     *     are filled per request, then ONE interrupt, and the ROM's ISR consumes
-     *     both halves (0xb2c1 selects the half by the parity of 0x3fb4, which it
-     *     advances by 2 per interrupt = 2 x 48 samples). Refilling page 0 before
-     *     the ISR ran would corrupt the half being processed, so the caller
-     *     pumps the next pages once the DSP is idle (calypso_rhea_dma_pump).
-     *   - one-shot mode (the SB window, ALGTH=764): the single page takes what is
-     *     there, partial or not, and interrupts.
-     * Measured before: a 312-word frame drained in one pass raised one interrupt,
-     * the ROM counted 2 blocks per frame instead of 3.25 and its TOA advanced 96
-     * per frame where the firmware divides by 156. */
     const bool one_shot = (ctrl & CTRL_ONE_SHOT) != 0;
-    /* [2026-09-20] The double buffer is not refilled while its completion is
-     * still pending: IRQ_STATE is cleared when the ISR reads DMA2_CTRL, and
-     * until then both pages belong to the DSP. Transferring anyway raised a
-     * second INT10n on top of the first (one interrupt lost) and overwrote the
-     * pages under the ISR. Measured: 13 pairs handed over per frame, the ROM
-     * counted 6 (0x3fb4 += 12 instead of 26). The words wait in the receiver;
-     * calypso_rhea_dma_pump() moves them once the DSP is idle. */
     if (!one_shot && (ctrl & CTRL_IRQ_STATE)) {
-        /* Restore IDLE before returning. It was cleared above ("transfer in
-         * progress") and EVERY other exit path sets it back: skip_pending,
-         * nothing-to-transfer, end of transfer. Without it the channel would
-         * announce forever a transfer that will not happen -- the ROM, which
-         * polls IDLE to know whether it may reprogram the channel, would then
-         * wait endlessly. */
+        /* Restore IDLE before returning. */
         rd.ch[n].ctrl |= CTRL_IDLE;
         return;
     }
@@ -484,31 +361,13 @@ void calypso_rhea_dma_rx_request(C54xState *s)
         if (got <= 0)
             break;
 
-        /* Pages are written CONTIGUOUSLY, page k -> dst_idx + k*96, not
-         * ping-ponged. CAL207 §11.3.5 DMA_CTRL bit4 says the destination follows
-         * CURRENT_PAGE ("0 = first API page, 1 = second API page, automatically
-         * updated during the transfer"), i.e. page 0 = AAD (dst_idx), page 1 =
-         * AAD+ALGTH. But the FB correlator reads a CONTIGUOUS 296-word buffer
-         * (=148 IQ at 1 SPS, disasm PROM 0xb2c4=0x0cce / 0xb2c9=0x0d2e), and
-         * two 96-word pages fold a 296-word burst back on itself: page 2 over
-         * page 0, page 3 over page 1 -> corrupted FCCH, correlator peaking at
-         * the edge (TOA=39). The hardware double buffer is a REAL-TIME artifact,
-         * the DSP consuming page 0 while the DMA fills page 1; it has no purpose
-         * when the whole burst is drained in one synchronous pass. Contiguous
-         * pages give a flat [0x0cce..0x0df6) the correlator can read whole.
-         * A/B: CALYPSO_RHEA_DMA_PINGPONG=1 restores the 2-page ping-pong. */
-        /* [2026-09-20] Ping-pong is the default again: page 0 at AAD, page 1 at
-         * AAD+ALGTH, following CURRENT_PAGE (§11.3.5). The FB ROM reads exactly
-         * those two 96-word halves (0x0cce / 0x0d2e); contiguous pages 2 and 3
-         * landed past them. CALYPSO_RHEA_DMA_CONTIGU=1 restores the old layout. */
+        /* Pages are written CONTIGUOUSLY, page k -> dst_idx + k*96, not ping-ponged. */
+        /* Ping-pong is the default again: page 0 at AAD, page 1 at AAD+ALGTH, following
+         * CURRENT_PAGE (§11.3.5). */
         unsigned pdst = dst_idx;
         if (rd.ch[n].ctrl & CTRL_CURRENT_PAGE)
             pdst = dst_idx + (unsigned)max_words;   /* 2nd API page = AAD+ALGTH */
-        /* [2026-09-19] Does the burst DMA ever land ON a_sch? a_sch[0..4] sit at
-         * API words 0x37..0x3b (R page 0) and 0x4b..0x4f (R page 1). The cell
-         * carries plain numbers (0x1111, 0x1388) that no firmware and no DSP
-         * probe accounts for -- and an I/Q sample is exactly a plain number.
-         * If a burst is deposited over the SB result, that is the carnage. */
+        /* Does the burst DMA ever land ON a_sch? */
         for (int i = 0; i < got; i++)
             if (pdst + (unsigned)i < C54X_API_SIZE)
                 api[pdst + i] = buf[i];
@@ -517,11 +376,7 @@ void calypso_rhea_dma_rx_request(C54xState *s)
             if (buf[i]) nz_total++;
         if (pages == 0)
             for (int i = 0; i < 8 && i < got; i++) head8[i] = buf[i];
-        /* [2026-09-19] Where the burst actually STARTS inside the window. The
-         * cell injector leaves marge=21 samples of silence on each side of a
-         * 148-symbol burst in a 190-sample window, so the first non-zero word
-         * is expected at index 42 (21 samples x 2 words). Anything else means
-         * the SB task is handed a burst that does not sit where it looks. */
+        /* Where the burst actually STARTS inside the window. */
         if (premier_nz < 0)
             for (int i = 0; i < got; i++)
                 if (buf[i]) { premier_nz = total + i; break; }
@@ -538,7 +393,7 @@ void calypso_rhea_dma_rx_request(C54xState *s)
             break;                                /* both pages full: interrupt, let the ISR consume */
         if (got < max_words)
             break;                                /* receiver emptied before the page filled */
-        if (pages >= 64) {                        /* guard: never loop forever */
+        if (pages >= 64) {
             break;
         }
     }
@@ -557,21 +412,8 @@ void calypso_rhea_dma_rx_request(C54xState *s)
         calypso_rif_flush();             /* window closed: the radio stops receiving */
     }
 
-    /* [2026-09-19] The frame number was missing, and without it a transfer
-     * cannot be put side by side with the firmware's own "=>FB @ FNR X" in
-     * osmocon.log — which is the only way to tell whether the SB window of
-     * frame X+1 really receives the SCH burst. calypso_daram_last_fn is set
-     * by calypso_bsp_rx_burst() for exactly this.
-     *
-     * A 296-word transfer is an ordinary burst; anything else is a window
-     * the firmware armed on purpose (380 words = the SB window), so those
-     * are traced one by one up to 2000 instead of one in 500. */
-    /* Sample the payload, not just the plumbing, on the SAME cadence as the
-     * TRANSFERT line above, so every sample matches a logged transfer.
-     * Capping this at the first 10 transfers only shows startup, where the
-     * input really is empty (measured: bursts #1..#5 at nz=0/2368, then #6
-     * at nz=2211/2368) and invites the wrong conclusion that the DMA carries
-     * only zeros. */
+    /* Sample the payload, not just the plumbing, on the SAME cadence as the TRANSFERT line above,
+     * so every sample matches a logged transfer. */
 
     /* §11.3.5 IRQ_MODE: the firmware decides whether it wants the interrupt. */
     if ((rd.ch[n].ctrl & CTRL_IRQ_MODE) && s) {
@@ -581,7 +423,6 @@ void calypso_rhea_dma_rx_request(C54xState *s)
 
 bool calypso_rhea_dma_rx_armed(void)
 {
-          /* no DMA model: legacy path, keep everything */
     rhea_dma_init();
     uint16_t ctrl = rd.ch[1].ctrl;
     return (ctrl & CTRL_ENABLE) && (ctrl & CTRL_DIRECTION);
@@ -594,10 +435,6 @@ bool calypso_rhea_dma_one_shot(void)
     return (ctrl & CTRL_ENABLE) && (ctrl & CTRL_ONE_SHOT);
 }
 
-/* Stream pump: transfer the next full page(s) of the receiver into the
- * double buffer, if the channel is armed in continuous mode and enough words
- * are waiting. Called by the frame loop once the DSP has gone idle, i.e. once
- * its ISR has consumed the previous pair. Returns 1 when a transfer happened. */
 int calypso_rhea_dma_pump(C54xState *s)
 {
     rhea_dma_init();
@@ -614,21 +451,13 @@ int calypso_rhea_dma_pump(C54xState *s)
     return calypso_rif_level() < avant;
 }
 
-/* XIO bridge: the SAME register bank, seen from the DSP Rhea bus. §11.1 gives
- * both addresses for every register (FFFF:FCxx and XIO:FCxx); which bus reaches
- * them depends on DMA_ALLOC. Since the ARM hands the RIF channels to the DSP
- * (measured ALLOC_CONFIG=0x000C), the receive transfer is programmed through
- * here. */
+/* XIO bridge: the SAME register bank, seen from the DSP Rhea bus. */
 bool calypso_rhea_dma_xio(bool write, uint16_t pa, uint16_t *val, uint16_t pc)
 {
     if (pa < 0xFC00 || pa > 0xFCFF)
         return false;
     hwaddr off = pa - 0xFC00;
-    /* Dedupe, do not cap. The CTRL polling loop (a640/a646/a652) saturates a
-     * fixed line cap within a few frames, and a journal truncated by its own
-     * instrument makes "AAD is never written" unprovable. Each (direction, PA,
-     * PC) triple is logged ONCE and then summarised periodically, so a first AAD
-     * write always shows up however late it comes. */
+    /* Dedupe, do not cap. */
     {
         struct seen { uint16_t pa, pc; uint8_t wr; unsigned long long n; };
         static struct seen tab[64];

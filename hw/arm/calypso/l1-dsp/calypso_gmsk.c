@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_gmsk.c - GSM GMSK modulator (45.004): the bursts handed to the DSP,
  * synthetic cell (c54x_exe) and BTS bursts alike (calypso_bsp.c).
  *
@@ -28,8 +32,6 @@ static double Qf(double x) { return 0.5 * erfc(x / sqrt(2.0)); }
 
 static void q_init(void)
 {
-    /* g(t) = (1/T) [ Q(2 pi BT (t - T/2) / (T sqrt(ln 2))) - Q(2 pi BT (t + T/2) / (T sqrt(ln 2))) ]
-     * q(t) = integral of g from -inf to t, with q(-1.5T) = 0 and q(+1.5T) = 1 (T = 1). */
     double k = 2.0 * M_PI * BT / sqrt(log(2.0));
     double acc = 0.0, dt = 1.0 / OS;
     for (int i = 0; i <= L * OS; i++) {
@@ -55,9 +57,6 @@ static double q_de(double t)   /* t in symbols, relative to the pulse centre */
 
 void gmsk_moduler(const uint8_t *bits, int n, int amp, double phase0, double decalage, int16_t *iq)
 {
-    /* [2026-09-20] CELLULE_MSK_DUR=1: the BSP's hard modulator (calypso_bsp.c
-     * cos_tab/sin_tab, +-90 degrees per bit, samples on the phase points, full
-     * scale), to test on the replay what the BTS bursts look like to the ROM. */
     if (!q_pret) q_init();
     if (n > GMSK_MAX_BITS) n = GMSK_MAX_BITS;   /* alpha[] bound; callers pass 148 */
     int prev = 1;                       /* b_{-1} = 1 (45.004 2.2) */
@@ -67,11 +66,7 @@ void gmsk_moduler(const uint8_t *bits, int n, int amp, double phase0, double dec
         prev = bits[i] & 1;
         alpha[i] = 1.0 - 2.0 * d;
     }
-    /* A symbol whose pulse is over (t - i >= 1.5) contributes exactly (pi/2) alpha[i]: q_de() = 1.
-     * Those terms are the first of the sum, in index order, so their running total is kept from
-     * one sample to the next: the same additions in the same order as the full double loop,
-     * hence the same samples to the last bit, in O(n) instead of O(n^2) (the loop was 11 % of
-     * c54x_exe on the bench: eight bursts of 148 symbols per frame). */
+    /* A symbol whose pulse is over (t - i >= 1.5) contributes exactly (pi/2) alpha[i]: q_de() = 1. */
     double acquis = phase0;             /* phase0 + the finished symbols 0..fini-1 */
     int fini = 0;
     for (int k = 0; k < n; k++) {
@@ -106,15 +101,7 @@ void gmsk_elargir(int16_t *iq, int n, double a)
     }
 }
 
-/* The receive chain, not a three-coefficient box.
- * gmsk_elargir() imitates the receive filter by y = (x[n-1] + x[n] + x[n+1])/3:
- * three equal coefficients, a channel much longer and more symmetric than what
- * a real Calypso sees (causal analog baseband filter, ~100 kHz). The data bits
- * bordering the training sequence (c38, c40) decide the ROM's channel estimate,
- * so the ISI at the edges matters. Here: exact GMSK BT=0.3 at OS samples per
- * symbol, 3rd-order Butterworth low-pass (bilinear), cutoff fc in kHz (symbol =
- * 270.833 kHz), then decimation at instant `decalage` of the symbol. The group
- * delay of the filter is left as is: the ROM realigns its TOA. */
+/* The receive chain, not a three-coefficient box. */
 #define OS_F 8
 static void butter3(double fc_norm, double b[4], double a[4])
 {

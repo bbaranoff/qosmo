@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_armio.c - Calypso ARMIO (0xFFFE4800): GPIO + matrix keypad.
  *
  * The Compal E88 / Motorola C123 keypad is modelled the way the firmware
@@ -69,13 +73,6 @@ struct CalypsoArmioState {
     bool debug;
 };
 
-/* ONE TABLE PER KEYPAD WIRING. The bit of a key is its number in the firmware's keymap
- * (column * 5 + row), and every board family has its own: osmocom-bb board/compal/keymap.h,
- * board/pirelli_dpl10/keymap.h, board/se_k2xx/keymap.h. With the Compal table for every board
- * the Pirelli answered the wrong key to each button ("ok" = bit 0 is its MENU, "1" = bit 15 its
- * UP...). CALYPSO_CLAVIER = compal (default) | pirelli | se_k2xx, set by the launcher from the
- * model. On the Pirelli and the K2xx the power button is not in the matrix (TWL3025, not
- * modelled): "power" is unknown there. */
 struct armio_key { const char *name; int bit; };
 static const struct armio_key keys_compal[] = {
     { "ok", 0 }, { "up", 1 }, { "down", 2 }, { "left", 3 }, { "right", 4 },
@@ -137,10 +134,6 @@ static const char *armio_key_name(int bit)
     return "?";
 }
 
-/* The Magnetite firmware (kpd driver, BOARD 41) masks the source through AI_MaskIT (bit
- * ARMIO_MASKIT_KBD = 1 in ARMIO_KBD_GPIO_MASKIT, 0x18), then activates a HISR that reads the
- * matrix. The mask must therefore gate the IRQ line, otherwise the CPU re-enters the IRQ in a
- * loop and the HISR never runs. The source is also mirrored in ARMIO_GPIO_INT (0x16). */
 static void armio_update_irq(CalypsoArmioState *s)
 {
     int active = (s->keys != 0) && ((s->kbc & 0x1f) == 0);

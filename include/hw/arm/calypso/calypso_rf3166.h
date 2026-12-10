@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_rf3166.h - model of the RF3166 power amplifier.
  *
  * Position in the chain (doc/CHAINE_RF_MATERIELLE.md §3):
@@ -25,26 +29,19 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* Called from calypso_tsp.c on every tsp_act_update(), with the COMPLETE
- * state of the 16 TSPACT lines. */
+/* Called from calypso_tsp.c on every tsp_act_update(), with the COMPLETE state of the 16 TSPACT
+ * lines. */
 void calypso_rf3166_tspact_update(uint16_t tspact, uint32_t fn);
 
-/* APC level, to be called by the ABB model once it produces it.
- * Unit: that of the ABB APC DAC (0..255), 0 = no transmission.
- * As long as nobody calls it, the level stays UNKNOWN and out_dbm() says so. */
+/* APC level, to be called by the ABB model once it produces it. */
 void calypso_rf3166_set_apc(uint8_t apc_level);
 
 /* true = PA_ENABLE asserted. */
 bool calypso_rf3166_enabled(void);
 
-/* Estimated output power, in dBm. Returns INT32_MIN if the APC has never
- * been set (= unknown) or if the PA is off. A MODEL, not a measurement:
- * linear ramp 0..255 -> 0..33 dBm, to be replaced by a real calibration
- * table once the UL is measured. */
+/* Estimated output power, in dBm. */
 int32_t calypso_rf3166_out_dbm(void);
 
-/* Number of times the PA was enabled while the antenna was NOT switched to
- * it (cross-check with calypso_asm4532). Must stay at 0. */
 uint32_t calypso_rf3166_faults(void);
 
-#endif /* HW_ARM_CALYPSO_RF3166_H */
+#endif

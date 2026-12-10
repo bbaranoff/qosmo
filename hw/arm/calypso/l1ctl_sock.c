@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * l1ctl_sock.c - L1CTL unix socket server (legacy QEMU-internal path)
  *
  * Serves a unix socket (default /tmp/osmocom_l2) that speaks L1CTL
@@ -39,9 +43,7 @@
 #define L1CTL_LOG(fmt, ...) \
     fprintf(stderr, "[l1ctl-sock] " fmt "\n", ##__VA_ARGS__)
 
-/* Readable L1CTL message names (l1ctl_proto.h), diagnostics only. This log
- * only ever sees the firmware -> mobile direction via sercomm; the real
- * mobile <-> firmware exchange is in osmocon.log (hdlc). */
+/* Readable L1CTL message names (l1ctl_proto.h), diagnostics only. */
 static inline const char *l1ctl_tname(uint8_t t)
 {
     switch (t) {
@@ -86,7 +88,6 @@ typedef struct L1CTLSock {
 } L1CTLSock;
 
 static L1CTLSock g_l1ctl;
-
 
 /* ---- Sercomm helpers ---- */
 
@@ -161,30 +162,14 @@ static void sercomm_frame_complete(L1CTLSock *s)
     int plen = s->sc_len - 2;
 
     if (dlci == SERCOMM_DLCI_L1CTL && plen > 0) {
-        /* Current dedicated channel -> /dev/shm/calypso_dcch_cfg, for
-         * external tools (l1-grgsm/calypso_l1ctl_tap.c reads it).
-         *
-         * Read it here, in the firmware -> mobile direction, because that is
-         * the only L1CTL flow this file parses. DATA_CONF (0x0f) and DATA_IND
-         * (0x03) carry l1ctl_info_dl.chan_nr in payload[4], filled by the
-         * firmware from its own mframe scheduler, so it is OUR mobile's
-         * channel and not a neighbour's. Not taken from the CCCH IMM ASSIGN,
-         * which carries every subscriber's (68 for RA=0x07 and 12 for RA=0x0a
-         * against a single RACH of ours at RA=0x08): the active subchannel
-         * jumped 60 times per run.
-         *
-         * chan_nr (GSM 08.58 9.3.1): 001SSTTT = SDCCH/4, 01SSSTTT = SDCCH/8.
-         * BCCH (0x80), CCCH (0x90) and TCH (00001TTT) are ignored here. */
+        /* Current dedicated channel -> /dev/shm/calypso_dcch_cfg, for external tools
+         * (l1-grgsm/calypso_l1ctl_tap.c reads it). */
         if ((payload[0] == 0x0f || payload[0] == 0x03) && plen >= 5) {
             uint8_t chan_nr = payload[4];
             int kind = -1, ss = 0;
             if ((chan_nr & 0xE0) == 0x20)      { kind = 0; ss = (chan_nr >> 3) & 0x03; }
             else if ((chan_nr & 0xC0) == 0x40) { kind = 1; ss = (chan_nr >> 3) & 0x07; }
             static uint8_t last_chan_nr = 0xFF;
-            /* Publish on change only: while on a dedicated channel the
-             * mobile also reads neighbour BCCHs for its measurements, so
-             * chan_nr toggles constantly (121 transitions measured for 2
-             * dedicated channels). */
             if (kind >= 0 && chan_nr != last_chan_nr) {
                 static uint32_t dcch_seq;
                 last_chan_nr = chan_nr;
@@ -292,20 +277,12 @@ static void l1ctl_client_readable(void *opaque)
 
         uint8_t *payload = &s->lp_buf[2];
 
-        /* Kc capture (A5 ciphering): L1CTL_CRYPTO_REQ (0x15), mobile -> fw.
-         * payload: [0]=0x15 [1]flags [2..3]pad [4]chan_nr [5]link_id [6..7]pad
-         * [8]algo [9]key_len [10..]Kc. Written to /dev/shm/calypso_kc as
-         * (seq, algo, key_len, Kc); si_bridge.py reads it and restarts grgsm
-         * with -k to decrypt the downlink. The captured Kc is the one the
-         * mobile derived (A8), i.e. exactly the network's. */
+        /* Kc capture (A5 ciphering): L1CTL_CRYPTO_REQ (0x15), mobile -> fw. */
         if (payload[0] == 0x15 && msglen >= 10) {
             uint8_t algo = payload[8];
             uint8_t klen = payload[9];
             if (klen > 16) klen = 16;
-            /* Guard on algo, matching the live writer in osmocon. Without
-             * it an algo=0/klen=0 request still bumps the sequence number, and
-             * a reader would take the file as holding a valid Kc and cipher
-             * with an all-zero key. */
+            /* Guard on algo, matching the live writer in osmocon. */
             if (algo >= 1 && algo <= 3 && 10 + (int)klen <= msglen) {
                 static uint32_t kc_seq = 0;
                 uint8_t kbuf[32];
@@ -328,13 +305,7 @@ static void l1ctl_client_readable(void *opaque)
                           kc_seq);
             }
         }
-        /* Clear the cipher on dedicated channel setup and release: every new
-         * channel starts in the clear until its own CIPHER MODE COMMAND,
-         * otherwise a stale Kc would cipher the next channel's SABM. */
         if (payload[0] == 0x05 || payload[0] == 0x12) {   /* DM_EST_REQ / DM_REL_REQ */
-            /* ⚠️ DEAD IN THE CURRENT SETUP: this mobile -> firmware direction
-             * measured 0 frames, so the Kc reset below never runs. Check this
-             * before enabling A5/1. */
             int kfd = open("/dev/shm/calypso_kc",
                            O_WRONLY | O_CREAT | O_TRUNC, 0666);
             if (kfd >= 0) {

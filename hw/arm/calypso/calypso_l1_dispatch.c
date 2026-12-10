@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * Platform -> layer 1 dispatch.
  *
  * Exists so that calypso_trx.c, calypso_mb.c and calypso_uart.c never name
@@ -21,12 +25,7 @@
 
 static const CalypsoL1Ops *l1;
 
-/* ── The loaded firmware ─────────────────────────────────────────────────
- *
- * calypso_mb.c passes -kernel here; it is kept for the users that need a
- * firmware SYMBOL rather than a hard-coded address. The gr-gsm layer 1 has
- * its own lookup (elf_symbol/arm_read32) but is disabled with an external
- * DSP, and calypso_trx.c needs it for "last_rach". */
+/* ── The loaded firmware ───────────────────────────────────────────────── */
 static const char *g_firmware_elf;
 
 const char *calypso_firmware_elf(void)
@@ -34,8 +33,7 @@ const char *calypso_firmware_elf(void)
     return g_firmware_elf;
 }
 
-/* Address of a symbol of the loaded ELF, 0 if not found. ELF32 little-endian
- * symbol table, as in l1-grgsm/calypso_l1_grgsm.c:elf_symbol(). */
+/* Address of a symbol of the loaded ELF, 0 if not found. */
 uint32_t calypso_firmware_symbol(const char *want)
 {
     if (!g_firmware_elf || !want) {
@@ -96,9 +94,8 @@ uint32_t calypso_firmware_symbol(const char *want)
 void calypso_l1_register(const CalypsoL1Ops *ops)
 {
     if (l1 && ops) {
-        /* Two layer 1 implementations linked into the same binary: the
-         * fork's meson.build picked up the other one's sources. Keep the last
-         * registered so the result stays deterministic, but say so loudly. */
+        /* Two layer 1 implementations linked into the same binary: the fork's meson.build picked up
+         * the other one's sources. */
         fprintf(stderr, "calypso: TWO layer 1s registered (%s then %s) - "
                         "check hw/arm/calypso/meson.build\n",
                 l1->name ? l1->name : "?", ops->name ? ops->name : "?");
@@ -106,10 +103,6 @@ void calypso_l1_register(const CalypsoL1Ops *ops)
     l1 = ops;
 }
 
-/* External DSP (CALYPSO_DSP_EXTERN): the C54x in c54x_exe holds layer 1, so
- * the gr-gsm shunt must neither initialise itself (its UDP listeners would
- * steal the bench's stream) nor substitute anything in the API RAM. Every
- * calypso_l1_do_* then becomes a no-op. */
 void calypso_l1_disable(const char *why)
 {
     if (l1) {
@@ -126,10 +119,7 @@ const char *calypso_l1_name(void)
 
 void calypso_l1_do_init(const char *firmware_elf)
 {
-    g_firmware_elf = firmware_elf;   /* before any return: see calypso_firmware_symbol() */
-    /* First of all: with an external DSP the shunt must not even open its
-     * ports, hence the check here - calypso_mb.c calls this before
-     * calypso_trx_init(). */
+    g_firmware_elf = firmware_elf;
     const char *ext = getenv("CALYPSO_DSP_EXTERN");
     if (ext && *ext && strcmp(ext, "none") != 0) {
         calypso_l1_disable("external DSP, CALYPSO_DSP_EXTERN");
@@ -161,9 +151,7 @@ bool calypso_l1_do_si_valid(void)
 
 uint32_t calypso_l1_do_l1s_fn(void)
 {
-    /* With no layer 1, the only frame number that exists is the platform's
-     * TDMA clock. Returning 0 here breaks the burst ring continuity check in
-     * api_write(). */
+    /* With no layer 1, the only frame number that exists is the platform's TDMA clock. */
     return (l1 && l1->l1s_fn) ? l1->l1s_fn() : calypso_trx_get_fn();
 }
 
@@ -186,9 +174,8 @@ void calypso_l1_do_page_written(uint16_t d_dsp_page)
     if (l1 && l1->page_written) {
         l1->page_written(d_dsp_page);
     }
-    /* Do NOT release the dedicated channel on d_dsp_page == 0: the firmware
-     * does an l1s_dsp_abort() when switching TO the dedicated channel. The
-     * release is inferred from the return to a common channel, in the tap. */
+    /* Do NOT release the dedicated channel on d_dsp_page == 0: the firmware does an l1s_dsp_abort()
+     * when switching TO the dedicated channel. */
 }
 
 void calypso_l1_do_uart_tx_byte(uint8_t ch)
@@ -196,8 +183,8 @@ void calypso_l1_do_uart_tx_byte(uint8_t ch)
     if (l1 && l1->uart_tx_byte) {
         l1->uart_tx_byte(ch);
     } else {
-        /* No layer 1 registered (external DSP): the bridge tap still publishes
-         * the dedicated channel, otherwise pont.py drops the uplink. */
+        /* No layer 1 registered (external DSP): the bridge tap still publishes the dedicated
+         * channel, otherwise pont.py drops the uplink. */
         calypso_dcch_tap_tx_byte(ch);
     }
 }

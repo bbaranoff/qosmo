@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "hw/boards.h"
@@ -37,13 +41,7 @@ typedef struct CalypsoMachineState {
     MemoryRegion cs_ouvert;     /* external chip selects with nothing behind them */
 } CalypsoMachineState;
 
-/* The external memory space (nCS0..CS4, 0x00000000-0x03ffffff) where no model sits.
- * On the real Calypso an access to a chip select never faults: the bus cycle runs
- * whether a chip answers or not. Without this background region QEMU raises a Data
- * Abort on the first write of a board whose peripherals are not modelled (Pirelli
- * DP-L10: display controller on CS4 at 0x02800000, written by board_io_init / fb_init)
- * and the firmware dies in handle_abort right after the load. Reads give 0, writes
- * are dropped: such a board runs blind (no screen), but it runs. */
+/* The external memory space (nCS0..CS4, 0x00000000-0x03ffffff) where no model sits. */
 static uint64_t cs_ouvert_read(void *opaque, hwaddr off, unsigned size)
 {
     return 0;
@@ -64,8 +62,6 @@ static const MemoryRegionOps cs_ouvert_ops = {
 #define TYPE_CALYPSO_MACHINE MACHINE_TYPE_NAME("calypso")
 OBJECT_DECLARE_SIMPLE_TYPE(CalypsoMachineState, CALYPSO_MACHINE)
 
-/* [2026-12-06] Firmware reboot (the external DSP joined or left, calypso_trx.c): a machine
- * reset reloads the ELF (rom_reset) and restarts the ARM at its entry, as at start. */
 static ARMCPU *g_kernel_cpu;
 static uint64_t g_kernel_entry;
 static void calypso_kernel_reset(void *opaque)
@@ -105,21 +101,11 @@ static void calypso_machine_init(MachineState *machine)
     memory_region_add_subregion_overlap(sysmem, 0x00000000, &s->cs_ouvert, -10);
 
     DriveInfo *dinfo = drive_get(IF_PFLASH, 0, 0);
-    /* Real firmware in flash (no -kernel): the Magnetite FFS
-     * (ffs/board/dev.c, CONFIG_TARGET_COMPAL table) recognises the Mot C139
-     * flash by its Intel identifier 0x88C4 (28F320C3B) and places its FFS at
-     * 0x3C0000, 3 x 64 KiB. */
     bool flash_boot = !machine->kernel_filename && dinfo;
-    /* Width 2: the C1xx flash is a 16-bit part. With width 1 (osmocom-bb does
-     * not care) the identifier read returns 0x89c4 at offset 0 and 0 at
-     * offset 2, which the Magnetite FFS (ffs/board/drv.c
-     * ffsdrv_device_id_read) does not recognise. */
+    /* Width 2: the C1xx flash is a 16-bit part. */
     pflash_cfi01_register(CALYPSO_FLASH_BASE, "calypso.flash", CALYPSO_FLASH_SIZE,
                           dinfo ? blk_by_legacy_dinfo(dinfo) : NULL,
                           CALYPSO_FLASH_SECTOR, flash_boot ? 2 : 1,
-                          /* without "device-width", pflash_cfi01 returns ident0<<8|ident1 at
-                           * offset 0 and ident2<<8|ident3 at offset 2: place 0x0089 (Intel)
-                           * and 0x88C4 (28F320C3B) there, as drv.c reads them */
                           flash_boot ? 0x00 : FLASH_MFR_INTEL,
                           flash_boot ? FLASH_MFR_INTEL : FLASH_DEV_28F320J3,
                           flash_boot ? (FLASH_DEV_28F320C3B >> 8) : 0,
@@ -133,10 +119,6 @@ static void calypso_machine_init(MachineState *machine)
     for (int i = 9; i < 16; i++) {
         vectors[i] = 0x0080001C + 4 * (i - 9);
     }
-    /* Without -kernel but with a flash (-drive if=pflash,...), this is a real
-     * firmware (FreeCalypso Magnetite: Compal bootloader in sector 0, image
-     * at 0x10000): no fake vectors to the IRAM, the CPU starts at 0 in the
-     * flash, as on a C1xx (nIBOOT, boot ROM disabled). */
     if (!flash_boot) {
         memory_region_init_ram(&s->bootrom, NULL, "calypso.bootrom", sizeof(vectors),
                                &error_fatal);
@@ -174,9 +156,6 @@ static void calypso_machine_init(MachineState *machine)
 static void calypso_machine_class_init(ObjectClass *oc, void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
-    /* The description names the L1 actually registered, or "none" when qosmo
-     * runs bare (see calypso_l1_ops.h): hard-coding one L1 here is wrong as
-     * soon as the machine runs under another. */
     static char desc[96];
     snprintf(desc, sizeof(desc),
              "TI Calypso baseband (osmocom-bb firmware, layer 1: %s)",

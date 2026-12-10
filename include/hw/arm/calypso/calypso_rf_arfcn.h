@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 /* Fake air: the ARFCN the phone is tuned to, from QEMU to c54x_exe.
  *
  * The synthesizer (TRF6151, PLL/PWR registers) is programmed by the TPU, hence in
@@ -20,14 +24,9 @@ typedef struct {
     uint32_t fn;        /* QEMU frame (the PONT_TICK one) */
     int16_t  qbit;      /* position of the MOVE in the frame (TPU sequencer) */
     int16_t  arfcn;     /* calypso_trf6151_arfcn(), -1 if unknown */
-    /* Total programmed RX gain (calypso_trf6151_total_gain_db): c54x_exe does not
-     * have the TRF6151 registers (only QEMU receives the TSP), so its a_pm model
-     * needs the gain the TI L1 uses to convert the idle-mode PM (l1ctl_pgc,
-     * used_il/used_lna); with the reset gain the cell reads at the floor. */
     int16_t  gain_db;
-    /* calypso_trf6151_rf_flags(): bit 15 RX mode, bit 14 TX mode, bit 13 UPLINK
-     * frequency (ARFCN in bits 0..10). 0: field unused (c54x_exe falls back to
-     * `arfcn` alone). */
+    /* calypso_trf6151_rf_flags(): bit 15 RX mode, bit 14 TX mode, bit 13 UPLINK frequency (ARFCN in
+     * bits 0..10). */
     int16_t  reserve;
 } CalypsoRfProg;
 

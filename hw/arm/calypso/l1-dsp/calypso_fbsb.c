@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_fbsb.c - QEMU-side FBSB state tracking (logs only)
  *
  * No host-side synthesis: FB/SB detection is driven entirely by the DSP
@@ -35,8 +39,7 @@ void calypso_fbsb_init(CalypsoFbsb *s, uint16_t *ndb_word_base,
 void calypso_fbsb_reset(CalypsoFbsb *s)
 {
     if (!s) return;
-    /* Deliberately does NOT clear ndb / api / api_base: those are bindings,
-     * not session state. */
+    /* Deliberately does NOT clear ndb / api / api_base: those are bindings, not session state. */
     s->state       = FBSB_IDLE;
     s->fb0_attempt = 0;
     s->fb1_attempt = 0;
@@ -47,9 +50,8 @@ void calypso_fbsb_reset(CalypsoFbsb *s)
 void calypso_fbsb_on_dsp_task_change(CalypsoFbsb *s, uint16_t d_task_md,
                                      uint64_t fn)
 {
-    /* Dedupe: task and state rarely change between frames, and printing one
-     * line per call produced 2554 lines out of 20000, each with its own
-     * fflush. Print transitions only, plus a periodic repeat count. */
+    /* Dedupe: task and state rarely change between frames, and printing one line per call produced
+     * 2554 lines out of 20000, each with its own fflush. */
     {
         static uint32_t l_key = 0xFFFFFFFFu; static unsigned long long rep = 0;
         uint32_t key = ((uint32_t)d_task_md << 8) ^ (uint32_t)(s ? s->state : 0xFF);
@@ -81,10 +83,7 @@ void calypso_fbsb_on_dsp_task_change(CalypsoFbsb *s, uint16_t d_task_md,
     }
 }
 
-/* Read one NDB cell in either view. `base` is s->api_base (0x0800) for both:
- * data[] is indexed from &data[0x0800] and api_ram from C54X_API_BASE, which
- * is the same value. Returns -1 when the view is absent (null pointer), so
- * that "not bound" stays distinguishable from "read as zero". */
+/* Read one NDB cell in either view. */
 static int fbsb_cell(const uint16_t *view, uint16_t base, uint16_t cell)
 {
     return view ? (int)view[cell - base] : -1;

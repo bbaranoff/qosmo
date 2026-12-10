@@ -1,5 +1,8 @@
-/* calypso_a5.h - coprocesseur A5 du DSP Calypso (ports XIO 0x2800..0x2818).
- * Voir calypso_a5.c. */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/* calypso_a5.h - coprocesseur A5 du DSP Calypso (ports XIO 0x2800..0x2818). */
 #ifndef CALYPSO_A5_H
 #define CALYPSO_A5_H
 

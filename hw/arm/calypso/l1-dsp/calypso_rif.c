@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_rif.c - Calypso Radio InterFace (RIF), DSP side (XIO space).
  *
  * Every PORTR instruction of the DSP firmware reads XIO:0003 (SPCR): the
@@ -88,8 +92,6 @@
 #define SPCR_RDMA_MASK    (1u << 13)
 #define SPCR_CLKLB        (1u << 14)
 
-/* R/W bits are kept verbatim on write; the rest is hardware state recomputed
- * on read. */
 #define SPCR_RW_MASK  (SPCR_DLB | SPCR_RRST | SPCR_THRESHOLD_M | SPCR_XINT_MASK \
                        | SPCR_RINT_MASK | SPCR_XDMA_MASK | SPCR_RDMA_MASK | SPCR_CLKLB)
 
@@ -97,7 +99,7 @@
 #define SPCX_RESET   0x059E
 
 #define RIF_FIFO_DEPTH  4        /* THRESHOLD is capped at 4 (§12.6) */
-#define RIF_STAGE_MAX   8192     /* [2026-09-20] a full 1250-symbol frame is 2500 words */
+#define RIF_STAGE_MAX   8192     /* a full 1250-symbol frame is 2500 words */
 
 static struct {
     bool     init;
@@ -112,7 +114,7 @@ static struct {
     int      stage_n;
     int      stage_pos;
 
-    bool     rsrfull;            /* word shifted in while DRR was unread */
+    bool     rsrfull;
     uint16_t drr;                /* last word popped from the FIFO */
     bool     drr_valid;
 
@@ -120,66 +122,26 @@ static struct {
     unsigned n_wr_arme;      /* SPCR writes that CLEAR a receive mask */
     unsigned n_wr_rrst_on;   /* SPCR writes that release RRST */
 
-    /* [2026-08-04] @BEQUILLE RIF_BACKPRESSURE: bursts refused for lack of
-     * room, and bursts forced through by the anti-stall valve. `bp_run` =
-     * consecutive refusals in progress. */
+    /* @BEQUILLE RIF_BACKPRESSURE: bursts refused for lack of room, and bursts forced through by the
+     * anti-stall valve. */
     unsigned n_bp_skip, n_bp_force, bp_run;
     unsigned n_muets;        /* bursts arriving with no receive window open */
 } rif;
 
-/* Discard whatever the receiver still holds (a one-shot window just closed:
- * the radio stops, the rest of the frame is never received). */
+/* Discard whatever the receiver still holds (a one-shot window just closed: the radio stops, the
+ * rest of the frame is never received). */
 void calypso_rif_flush(void)
 {
     rif.fifo_n = 0;
     rif.stage_pos = rif.stage_n = 0;
 }
 
-
-/* ═══════════════════════════════════════════════════════════════════════════
- * @BEQUILLE — RIF_BACKPRESSURE  (CALYPSO_RIF_BACKPRESSURE, default 0)
- *
- *   (1) THIS IS A CRUTCH. The silicon has no back-pressure: when a burst
- *       arrives while the previous one is unread, the receiver OVERWRITES it
- *       and sets RSRFULL (§12.6). Refusing delivery is a DEVIATION from the
- *       hardware, not a model fix.
- *
- *   (2) WHAT IT MASKS: the c54x interpreter is ~96x too slow. Measured
- *       [2026-08-04] on a native_twl run: 73500 bursts pushed for 54492
- *       overruns — 74% of the bursts overwrite an unconsumed predecessor, and
- *       the DSP drains only ~4 words (RIF_FIFO_DEPTH) out of 296 before the
- *       next overwrite. The DMA therefore carries zeros, `a_cd` is published
- *       empty, and an SI only comes out when fill/drain/RRST happen to line
- *       up. While this gate is 1 the figure measured is NOT the real DSP
- *       throughput, only that of a bench slowed down to suit it.
- *
- *   (3) WHEN TO REMOVE IT: as soon as the DSP consumes a whole burst within
- *       one frame, that is, once the interpreter is fast enough (JIT, or a
- *       revised per-frame budget). Criterion: `overrun` must fall close to 0
- *       with the gate at 0. A non-zero `n_bp_force` means the DSP still does
- *       not consume and the valve had to force: the crutch is not enough, and
- *       that is not progress.
- *
- * RESTRICTED SCOPE: back-pressure applies ONLY when a drain path is armed
- * (RDMA or RINT unmasked). With an unarmed receiver nothing will ever empty
- * the staging buffer, so refusing would discard fresh bursts to protect a dead
- * one; in that case overwrite, like the hardware.
- *
- * ANTI-STALL VALVE: without it, a DSP that stops reading would freeze
- * reception forever. After CALYPSO_RIF_BP_MAX_SKIP consecutive refusals
- * (default 200) the next burst is forced through and logged.
- * ═══════════════════════════════════════════════════════════════════════════ */
-
-/* NUMERIC value: `calypso_gate` only returns 0/1, so it does not fit here.
- * getenv+atoi idiom, like the other thresholds of this model. */
 static unsigned rif_bp_max_skip(void)
 {
-    return /*FIGE*/200;
+    return 200;
 }
 
-/* §12.6 marks bit 2 "Unused" while §12.3 relies on it. RRDY is exposed as "data
- * is available", the only reading that makes §12.3 consistent; the gate restores
- * the letter of §12.6 if a run needs it. */
+/* §12.6 marks bit 2 "Unused" while §12.3 relies on it. */
 
 static void rif_init(void)
 {
@@ -217,7 +179,7 @@ static uint16_t rif_spcr_read(void)
         v |= SPCR_FIFO_FULL;
     if (rif.rsrfull)
         v |= SPCR_RSRFULL;
-    if (/*FIGE*/rif.fifo_n > 0)
+    if (rif.fifo_n > 0)
         v |= SPCR_RRDY;
     return v;
 }
@@ -238,9 +200,8 @@ bool calypso_rif_portr(C54xState *s, uint16_t pa, uint16_t *out)
             rif.drr_valid = true;
             rif_refill();
         }
-        /* On an empty FIFO, DRR keeps its last value: the doc defines no
-         * read-empty value ("Undefined" at reset), and returning 0 would
-         * fabricate a sample. */
+        /* On an empty FIFO, DRR keeps its last value: the doc defines no read-empty value
+         * ("Undefined" at reset), and returning 0 would fabricate a sample. */
         *out = rif.drr;
         if (rif.n_drr_rd++ < 20)
             ;
@@ -273,8 +234,7 @@ bool calypso_rif_portw(C54xState *s, uint16_t pa, uint16_t val)
     case RIF_XIO_SPCR: {
         uint16_t before = rif.spcr;
         rif.spcr = val & SPCR_RW_MASK;
-        /* §12.6: "Writing a zero to RRST clears the RSRFULL bit and RRDY bit".
-         * The FIFO is flushed too: the receiver is in reset. */
+        /* §12.6: "Writing a zero to RRST clears the RSRFULL bit and RRDY bit". */
         if ((before & SPCR_RRST) && !(val & SPCR_RRST)) {
             rif.rsrfull = false;
             rif.fifo_n = 0;
@@ -291,7 +251,6 @@ bool calypso_rif_portw(C54xState *s, uint16_t pa, uint16_t val)
         return true;
 
     case RIF_XIO_DXR:
-        /* TX is not modelled (see header): accept and count. */
         rif.dxr = val;
         return true;
 
@@ -304,11 +263,8 @@ bool calypso_rif_portw(C54xState *s, uint16_t pa, uint16_t val)
     }
 }
 
-/* [2026-09-19] How many words the receiver still holds: the FIFO plus the part
- * of the staging buffer not yet poured into it. A transfer that starts with a
- * non-zero level begins on LEFTOVERS from an earlier burst, which pushes the
- * real burst one page further into DARAM — the mechanism behind the TOA ladder
- * in steps of 48 samples (= one 96-word DMA page) measured on this bench. */
+/* How many words the receiver still holds: the FIFO plus the part of the staging buffer not yet
+ * poured into it. */
 int calypso_rif_level(void)
 {
     rif_init();
@@ -319,7 +275,7 @@ int calypso_rif_level(void)
 
 int calypso_rif_drain(uint16_t *dst, int max)
 {
-    if (/*FIGE*/!dst || max <= 0)
+    if (!dst || max <= 0)
         return 0;
     rif_init();
 
@@ -328,14 +284,13 @@ int calypso_rif_drain(uint16_t *dst, int max)
         if (rif.fifo_n == 0) {
             rif_refill();          /* same refill as a DRR read */
             if (rif.fifo_n == 0)
-                break;             /* receiver empty: return what we have */
+                break;
         }
         dst[got++] = rif.fifo[0];
         memmove(&rif.fifo[0], &rif.fifo[1],
                 (size_t)(rif.fifo_n - 1) * sizeof(uint16_t));
         rif.fifo_n--;
     }
-    /* Receiver drained: RSRFULL no longer applies (§12.6). */
     if (got && rif.fifo_n == 0 && rif.stage_pos >= rif.stage_n)
         rif.rsrfull = false;
     return got;
@@ -343,25 +298,14 @@ int calypso_rif_drain(uint16_t *dst, int max)
 
 void calypso_rif_rx_burst(C54xState *s, const uint16_t *w, int n)
 {
-    if (/*FIGE*/!w || n <= 0)
+    if (!w || n <= 0)
         return;
     rif_init();
 
     if (n > RIF_STAGE_MAX)
         n = RIF_STAGE_MAX;
 
-    /* [2026-09-20] The receiver is a STREAM: words not yet drained stay ahead of
-     * the new ones (the hardware shift register does not forget them because a
-     * new burst arrived). The DMA now transfers full pages only and leaves the
-     * tail of a frame in here, so this append is what carries the 156.25
-     * symbols per frame across frame boundaries. Overrun is a real overflow of
-     * the staging area. CALYPSO_RIF_REPLACE=1 restores the old
-     * replace-and-backpressure behaviour for A/B. */
-    if (/*FIGE*/!calypso_rhea_dma_rx_armed()) {
-        /* [2026-09-20] No receive window open (DMA2 disabled, or its one-shot
-         * window already filled): on silicon the radio is off between windows
-         * and those samples never exist. Queueing them would put a stale
-         * backlog in front of the next window and shift every ToA. */
+    if (!calypso_rhea_dma_rx_armed()) {
         rif.n_muets++;
         return;
     }
@@ -383,7 +327,7 @@ void calypso_rif_rx_burst(C54xState *s, const uint16_t *w, int n)
         rif.stage_n += n;
         rif_refill();
         rif.n_burst++;
-    }   /* CALYPSO_RIF_REPLACE */
+    }
 
     /* §12.6 bits 11/13: the FIRMWARE picked the mode, not this model. */
     bool rint = !(rif.spcr & SPCR_RINT_MASK);
@@ -398,6 +342,5 @@ void calypso_rif_rx_burst(C54xState *s, const uint16_t *w, int n)
         /* The end-of-DMA request of §3.7.1 is served, not just counted. */
         calypso_rhea_dma_rx_request(s);
     }
-
 
 }

@@ -1,3 +1,7 @@
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 /* qosmocon - osmocon for qosmo: the QEMU Calypso and its loader, one program.
  *
  * [2026-12-04] Built by qosmo's ninja (tools/qosmocon/meson.build) from
@@ -91,18 +95,14 @@ struct tool_server *tool_server_for_dlci[256];
 
 #define QOSMOCON_L2_MAX	16	/* qosmocon -N: at most 16 extra L1CTL sockets */
 
-/**
- * a connection from some other tool
- */
+/* a connection from some other tool */
 struct tool_connection {
 	struct tool_server *server;
 	struct llist_head entry;
 	struct osmo_fd fd;
 };
 
-/**
- * server for a tool
- */
+/* server for a tool */
 struct tool_server {
 	struct osmo_fd bfd;
 	uint8_t dlci;
@@ -110,7 +110,6 @@ struct tool_server {
 	struct tool_server *next;	/* qosmocon: another server on the same DLCI */
 	struct llist_head connections;
 };
-
 
 enum dnload_state {
 	WAITING_PROMPT1,
@@ -194,7 +193,6 @@ struct dnload {
 	struct tool_server loader_server;
 };
 
-
 static struct dnload dnload;
 static struct osmo_timer_list tick_timer;
 
@@ -206,31 +204,16 @@ static const uint8_t phone_ack[]     = { 0x1b, 0xf6, 0x02, 0x00, 0x41, 0x03, 0x4
 static const uint8_t phone_nack_magic[]= { 0x1b, 0xf6, 0x02, 0x00, 0x41, 0x03, 0x57 };
 static const uint8_t phone_nack[]    = { 0x1b, 0xf6, 0x02, 0x00, 0x45, 0x53, 0x16 };
 static const uint8_t ftmtool[] = { 0x66, 0x74, 0x6d, 0x74, 0x6f, 0x6f, 0x6c };
-static const uint8_t phone_magic[] = { 0x31, 0x30, 0x30, 0x33 }; /* "1003" */
+static const uint8_t phone_magic[] = { 0x31, 0x30, 0x30, 0x33 };
 
-/* The C123 has a hard-coded check inside the ramloader that requires the
- * following bytes to be always the first four bytes of the image */
+/* The C123 has a hard-coded check inside the ramloader that requires the following bytes to be
+ * always the first four bytes of the image */
 static const uint8_t data_hdr_c123[]    = { 0xee, 0x4c, 0x9f, 0x63 };
 
-/* The C155 doesn't have some strange restriction on what the first four bytes
- *  have to be, but it starts the ramloader in THUMB mode. We use the following
- * four bytes to switch back to ARM mode:
-  800100:       4778            bx      pc
-  800102:       46c0            nop                     ; (mov r8, r8)
- */
+/* The C155 doesn't have some strange restriction on what the first four bytes have to be, but it
+ * starts the ramloader in THUMB mode. */
 static const uint8_t data_hdr_c155[]    = { 0x78, 0x47, 0xc0, 0x46 };
 
-/* small loader that enables the bootrom and executes the TI romloader:
- * _start:
- *	ldr	r1, =0x000a0000
- * wait:
- *	subs	r1, r1, #1
- *	bne	wait
- *	ldr	r1, =0xfffffb10
- *	ldr	r2, =0x100
- *	strh	r2, [r1]
- *	ldr	pc, =0x0
- */
 static const uint8_t chainloader[] = {
 	0x0a, 0x18, 0xa0, 0xe3, 0x01, 0x10, 0x51, 0xe2, 0xfd, 0xff, 0xff,
 	0x1a, 0x08, 0x10, 0x9f, 0xe5, 0x01, 0x2c, 0xa0, 0xe3, 0xb0, 0x20,
@@ -238,23 +221,23 @@ static const uint8_t chainloader[] = {
 };
 
 /* Calypso romloader specific */
-static const uint8_t romload_ident_cmd[] =	{ 0x3c, 0x69 };	/* <i */
-static const uint8_t __attribute__((__unused__)) romload_abort_cmd[] =	{ 0x3c, 0x61 };	/* <a */
-static const uint8_t romload_write_cmd[] =	{ 0x3c, 0x77 };	/* <w */
-static const uint8_t romload_checksum_cmd[] =	{ 0x3c, 0x63 };	/* <c */
-static const uint8_t romload_branch_cmd[] =	{ 0x3c, 0x62 };	/* <b */
-static const uint8_t romload_ident_ack[] =	{ 0x3e, 0x69 };	/* >i */
-static const uint8_t romload_param_ack[] =	{ 0x3e, 0x70 };	/* >p */
-static const uint8_t __attribute__((__unused__)) romload_param_nack[] =	{ 0x3e, 0x50 };	/* >P */
-static const uint8_t romload_block_ack[] =	{ 0x3e, 0x77 };	/* >w */
-static const uint8_t romload_block_nack[] =	{ 0x3e, 0x57 };	/* >W */
-static const uint8_t romload_checksum_ack[] =	{ 0x3e, 0x63 };	/* >c */
-static const uint8_t romload_checksum_nack[] =	{ 0x3e, 0x43 };	/* >C */
-static const uint8_t romload_branch_ack[] =	{ 0x3e, 0x62 };	/* >b */
-static const uint8_t romload_branch_nack[] =	{ 0x3e, 0x42 };	/* >B */
+static const uint8_t romload_ident_cmd[] =	{ 0x3c, 0x69 };
+static const uint8_t __attribute__((__unused__)) romload_abort_cmd[] =	{ 0x3c, 0x61 };
+static const uint8_t romload_write_cmd[] =	{ 0x3c, 0x77 };
+static const uint8_t romload_checksum_cmd[] =	{ 0x3c, 0x63 };
+static const uint8_t romload_branch_cmd[] =	{ 0x3c, 0x62 };
+static const uint8_t romload_ident_ack[] =	{ 0x3e, 0x69 };
+static const uint8_t romload_param_ack[] =	{ 0x3e, 0x70 };
+static const uint8_t __attribute__((__unused__)) romload_param_nack[] =	{ 0x3e, 0x50 };
+static const uint8_t romload_block_ack[] =	{ 0x3e, 0x77 };
+static const uint8_t romload_block_nack[] =	{ 0x3e, 0x57 };
+static const uint8_t romload_checksum_ack[] =	{ 0x3e, 0x63 };
+static const uint8_t romload_checksum_nack[] =	{ 0x3e, 0x43 };
+static const uint8_t romload_branch_ack[] =	{ 0x3e, 0x62 };
+static const uint8_t romload_branch_nack[] =	{ 0x3e, 0x42 };
 
-/* romload_param: {"<p", uint8_t baudrate, uint8_t dpll, uint16_t memory_config,
- * uint8_t strobe_af, uint32_t uart_timeout} */
+/* romload_param: {"<p", uint8_t baudrate, uint8_t dpll, uint16_t memory_config, uint8_t strobe_af,
+ * uint32_t uart_timeout} */
 
 static const uint8_t romload_param[] = { 0x3c, 0x70, 0x00, 0x00, 0x00, 0x04,
 					 0x00, 0x00, 0x00, 0x00, 0x00 };
@@ -355,7 +338,6 @@ int read_file(const char *filename, int chainload)
 		return -ENOMEM;
 	}
 
-	/* copy in the header, if any */
 	switch (dnload.mode) {
 	case MODE_C155:
 		hdr = data_hdr_c155;
@@ -516,8 +498,7 @@ static int romload_prepare_block(void)
 		dnload.romload_state = SENDING_BLOCKS;
 	}
 
-	/* block checksum is lsb of ~(5 + block_size_lsb +  all bytes of
-	 * block_address + all data bytes) */
+	/* block checksum is lsb of ~(5 + block_size_lsb + all bytes of block_address + all data bytes) */
 	for (i = 5; i < ROMLOAD_BLOCK_HDR_LEN + dnload.block_payload_size; i++)
 		block_checksum += dnload.block[i];
 
@@ -552,14 +533,11 @@ static int mtk_prepare_block(void)
 			return -ENOMEM;
 		}
 
-		/* calculate the number of blocks we need to send */
 		dnload.block_count = (dnload.data_len-3) / MTK_BLOCK_SIZE;
 		/* add one more block if no multiple of blocksize */
 		if((dnload.data_len-3) % MTK_BLOCK_SIZE)
 			dnload.block_count++;
 
-		/* divide by 2, since we have to tell the mtk loader the size
-		 * as count of uint16 (odd transfer sizes are not possible) */
 		tmp_size = (dnload.block_count * MTK_BLOCK_SIZE)/2;
 		dnload.mtk_send_size[0] = (tmp_size >> 24) & 0xff;
 		dnload.mtk_send_size[1] = (tmp_size >> 16) & 0xff;
@@ -590,7 +568,6 @@ static int mtk_prepare_block(void)
 		printf("Preparing block %i\n", dnload.block_number+1);
 	}
 
-	/* for the mtk romloader we need to swap MSB <-> LSB */
 	for (i = 0; i < dnload.block_len; i += 2) {
 		tmp_byteswap = dnload.block[i];
 		dnload.block[i] = dnload.block[i+1];
@@ -604,7 +581,6 @@ static int mtk_prepare_block(void)
 	return 0;
 }
 
-/* qosmocon [2026-12-06]: ">w" read while the block was still being written */
 static int romload_early_ack;
 
 /* The phone acked the block: next block, or the checksum after the last one */
@@ -690,7 +666,7 @@ static int handle_write_dnload(void)
 		default:
 			break;
 		}
-	} else if (dnload.write_ptr >= dnload.data + dnload.data_len) { 
+	} else if (dnload.write_ptr >= dnload.data + dnload.data_len) {
 		printf("finished\n");
 		dnload.write_ptr = dnload.data;
 		osmo_fd_write_disable(&dnload.serial_fd);
@@ -744,7 +720,6 @@ static int handle_sercomm_write(void)
 
 static int handle_write(void)
 {
-	/* TODO: simplify this again (global state: downloading, sercomm) */
 	switch (dnload.mode) {
 	case MODE_ROMLOAD:
 		switch (dnload.romload_state) {
@@ -800,7 +775,6 @@ static void hdlc_send_to_phone(uint8_t dlci, uint8_t *data, int len)
 		return;
 	}
 
-	/* copy the data */
 	dest = msgb_put(msg, len);
 	memcpy(dest, data, len);
 
@@ -909,8 +883,8 @@ static int handle_read(void)
 		dnload.write_ptr = dnload.data;
 		dnload.expect_hdlc = 1;
 
-		/* check for romloader chainloading mode used as a workaround
-		 * for the magic on the C139/C140 and J100i */
+		/* check for romloader chainloading mode used as a workaround for the magic on the C139/C140 and
+		 * J100i */
 		if (dnload.do_chainload) {
 			printf("Enabled Compal ramloader -> Calypso romloader"
 				" chainloading mode\n");
@@ -950,8 +924,7 @@ static int handle_read_romload(void)
 {
 	int rc, nbytes, buf_used_len;
 
-	/* virtually limit buffer length for romloader, since responses
-	 * are shorter and vary in length */
+	/* virtually limit buffer length for romloader, since responses are shorter and vary in length */
 
 	switch (dnload.romload_state) {
 	case WAITING_PARAM_ACK:
@@ -964,7 +937,7 @@ static int handle_read_romload(void)
 		buf_used_len = sizeof(buffer);
 		break;
 	default:
-		buf_used_len = 2;	/* ">*" */
+		buf_used_len = 2;
 	}
 
 	nbytes = handle_buffer(buf_used_len);
@@ -995,9 +968,6 @@ static int handle_read_romload(void)
 		if (memcmp(buffer, romload_param_ack,
 			    sizeof(romload_param_ack)))
 			break;
-		/* qosmocon [2026-12-06]: ">p" seen, but the block size (2 more bytes)
-		 * may not have arrived yet: wait for it, or a stale size is taken and
-		 * the download stalls after the first block */
 		if ((bufptr - buffer) + nbytes < 4)
 			break;
 
@@ -1030,9 +1000,6 @@ static int handle_read_romload(void)
 		break;
 	case SENDING_BLOCKS:
 	case SENDING_LAST_BLOCK:
-		/* qosmocon [2026-12-06]: QEMU acks the block the moment its last byte is in,
-		 * before the next write callback has moved us to WAITING_BLOCK_ACK: keep
-		 * that ack (it was dropped here, the download stalled at a random %) */
 		if (!memcmp(buffer, romload_block_ack, sizeof(romload_block_ack)))
 			romload_early_ack = 1;
 		break;
@@ -1068,9 +1035,8 @@ static int handle_read_romload(void)
 			if (!dnload.do_chainload)
 				break;
 
-			/* if using chainloading mode, switch back to the Compal
-			 * ramloader settings to make sure the auto-reload
-			 * feature works */
+			/* if using chainloading mode, switch back to the Compal ramloader settings to make sure the
+			 * auto-reload feature works */
 			bufptr = buffer;
 			dnload.mode = dnload.previous_mode;
 			dnload.romload_state = WAITING_IDENTIFICATION;
@@ -1312,12 +1278,6 @@ static int parse_mode(const char *arg)
 	"\t\t curl -fLO " FW_URL ".bin -O " FW_URL ".elf\n" \
 	"or the whole repository: git clone https://github.com/bbaranoff/firmware /opt/GSM/firmware\n"
 
-/* [2026-12-06] fs.protected_regular: in /dev/shm (sticky), opening with O_CREAT a file that
- * ANOTHER user owns is refused (EACCES), root included, unless the owner is the owner of the
- * directory (root). A bench run once as a user then as root left such files: c54x_exe died on
- * calypso_api_ram, QEMU silently stopped publishing calypso_horloge (no registration: the
- * bridge dated the uplink 300 000 frames off). Root gives them to root, 0666: every account
- * can then reopen them. Another account can only be told. */
 static void shm_partage(void)
 {
 	glob_t g;
@@ -1401,11 +1361,6 @@ static int un_tool_read(struct osmo_fd *fd, unsigned int flags)
 		c += rc;
 	}
 
-	/* === FILTRE Kc en amont du firmware (chiffrement A5) ===
-	 * Capture L1CTL_CRYPTO_REQ (mobile -> L1) et ecrit /dev/shm/calypso_kc
-	 * pour qemu_wrap (cipher UL) + si_bridge/grgsm (decipher DL).
-	 * Layout fichier (32o): [0..3]seq LE [4]algo [5]key_len=8 [6..13]Kc [14]key_seq(CKSN)
-	 * NE TOUCHE PAS au firmware. */
 	if (!con->server->kc_filter) {
 		/* qosmocon: extra L1CTL socket (-N), no Kc filter */
 	} else if (length >= 10 && buf[0] == 0x15 /* L1CTL_CRYPTO_REQ */) {
@@ -1503,9 +1458,7 @@ static int tool_accept(struct osmo_fd *fd, unsigned int flags)
 	return 0;
 }
 
-/*
- * Register and start a tool server
- */
+/* Register and start a tool server */
 static int register_tool_server(struct tool_server *ts,
 				const char *path,
 				uint8_t dlci)
@@ -1714,12 +1667,7 @@ static const char *qemu_start(const char *bin, const char *elf, const char *log,
 	fprintf(stderr, "qosmocon: QEMU did not publish its modem pty (see %s)\n", log);
 	exit(1);
 }
-/* ====================================================================== */
 
-/* [2026-12-06] The interface Osmocom <-> phone (interface repository, `interface --help`):
- * KEY=VALUE lines of /etc/default/osmo-interface (OSMO_INTERFACE), then of its defaults
- * ($GSM_ROOT/interface/interface.env, OSMO_INTERFACE_DEFAULTS). The environment wins, then the
- * first file: setenv(..., 0). no_rf and dspcon/qosmocon read the same files. */
 static int interface_file(const char *path)
 {
 	char line[512];
@@ -1762,12 +1710,6 @@ static int interface_file(const char *path)
 	return n;
 }
 
-/* [2026-12-07] PERF MODE BY DEFAULT. QEMU (the ARM) runs in lockstep with c54x_exe against an osmo-bts-trx on the wall
- * clock (4.615 ms a frame); at nice 0 the load of the machine delays frames and the speech crackles.
- * qosmocon therefore goes to SCHED_RR before starting it, and QEMU inherits it from the first frame.
- * The settings are the module perf's (osmo-banc-perf, banc-rt): /etc/default/osmo-banc-perf, then
- * the environment. BANC_RT=0: nothing. BANC_RT_PRIO (2): SCHED_RR priority, 0 = none. BANC_RT_NICE
- * (-10): when SCHED_RR is refused (no root, no rtprio). Already real time (chrt, isoler.sh): kept. */
 static void perf_rt(void)
 {
 	int actif = 1, prio = 2, nice_v = -10, pol;
@@ -1806,14 +1748,8 @@ static void perf_rt(void)
 	fprintf(stderr, "qosmocon: perf: no priority (root or rtprio needed): under load the speech may crackle\n");
 }
 
-/* [2026-12-07] THE BENCH PROFILE OF osmo-operator, WHAT QEMU READS (hw/arm/calypso/calypso_trx.c), BY DEFAULT
- * AT EVERY RUN. osmo-operator set it (14-demarrage.sh, /etc/default/osmo-banc of dsp-rom-max.sh, perf.sh);
- * it was lost when the bench was split into dspcon / qosmocon / interface. Same values as
- * environnement/bench.env; the DSP's are in dspcon (c54x_exe), the bridge's in interface.env.
- * A value already given (environment, /etc/default/osmo-interface, interface.env) wins: setenv(.., 0).
- *   LOCKSTEP, STREAM, EVENT_WAKE   QEMU advances a frame only when the DSP has finished the previous one,
- *                                  woken at phase A / ARM EOI (perf.sh)
- *   MONTANT_REQREF=0               IMMEDIATE ASSIGNMENT: BTS reference left as is (« ROM max ») */
+/* THE BENCH PROFILE OF osmo-operator, WHAT QEMU READS (hw/arm/calypso/calypso_trx.c), BY DEFAULT AT
+ * EVERY RUN. */
 static const char *const profil_banc[][2] = {
 	{ "CALYPSO_PONT_LOCKSTEP", "1" },
 	{ "CALYPSO_BSP_STREAM", "1" },
@@ -1844,10 +1780,8 @@ static void interface_load(void)
 		fprintf(stderr, "interface : %s illisible : réglages par défaut du programme\n", d);
 }
 
-/* [2026-12-06] Its role, in yellow, on every start (stderr; plain when not a terminal) */
-/* Is someone LISTENING on this unix socket? Read from /proc/net/unix (flag __SO_ACCEPTCON), never
- * by connecting: the one listening would take that for its peer. A file left by a dead process is
- * not a listener. */
+/* Its role, in yellow, on every start (stderr; plain when not a terminal) */
+/* Is someone LISTENING on this unix socket? */
 static int socket_listened(const char *path)
 {
 	char line[512];
@@ -1874,9 +1808,6 @@ static int socket_listened(const char *path)
 	return found;
 }
 
-/* ONE emulated phone per /dev/shm: QEMU and the DSP write fixed /dev/shm/calypso_* files, so a second one - even
- * on another socket - breaks the phone already running. A lock held for the life of the process
- * (and of its children). One more phone has its own /dev/shm: sudo interface instance N qosmocon. */
 static int shm_lock(void)
 {
 	int fd = open("/dev/shm/calypso_qosmocon.lock", O_RDWR | O_CREAT, 0666);
@@ -1903,7 +1834,7 @@ int main(int argc, char **argv)
 	const char *serial_dev = "/dev/ttyUSB1";
 	const char *layer2_un_path = "/tmp/osmocom_l2";
 	const char *loader_un_path = "/tmp/osmocom_loader";
-	int n_l2x = 1;		/* qosmocon -N: <layer2_un_path>_1 .. _n */
+	int n_l2x = 1;		/* qosmocon -N: <layer2_un_path>_1 .. */
 	/* qosmocon -D: the DSP socket QEMU watches (hot plug), "none": no external DSP */
 	const char *dsp_sock = getenv("CALYPSO_DSP_EXTERN") && *getenv("CALYPSO_DSP_EXTERN")
 				? getenv("CALYPSO_DSP_EXTERN") : "/tmp/calypso_dsp.sock";
@@ -1912,7 +1843,7 @@ int main(int argc, char **argv)
 	const char *qemu_opt = NULL, *elf = NULL, *qemu_log = "qemu.log";
 	const char *qemu_pidfile = NULL, *pty_file = NULL;
 	int serial_given = 0, qemu_only = 0, n_extra = 0;
-	int mode_given = 0, beacon_given = 0;	/* [2026-12-06] qosmocon alone: the command of the bench */
+	int mode_given = 0, beacon_given = 0;
 	int dl_l1_web = 0;			/* --dl-l1-web: fetch the firmware first */
 	static char fw_default[PATH_MAX];
 	char **extra = NULL;
@@ -2019,9 +1950,6 @@ int main(int argc, char **argv)
 		n_extra = argc - optind;
 	}
 
-	/* [2026-12-06] qosmocon alone = the command one types on the bench:
-	 *   qosmocon -m romload -i 100 $GSM_ROOT/firmware/board/compal_e88/layer1.highram.bin
-	 * (QOSMOCON_FIRMWARE: another image). Anything given on the command line wins. */
 	if (!serial_given && !qemu_only && !dnload.filename && !elf) {
 		const char *fw = getenv("QOSMOCON_FIRMWARE");
 		const char *root = getenv("GSM_ROOT");
@@ -2032,9 +1960,6 @@ int main(int argc, char **argv)
 		else
 			snprintf(fw_default, sizeof(fw_default), "%s/firmware/board/compal_e88/layer1.highram.bin",
 				 root && *root ? root : "/opt/GSM");
-		/* [2026-12-06] --dl-l1-web: the firmware is in no package (not redistributed with the
-		 * tools): the user asks for it, it is fetched from the firmware repository, .bin and
-		 * .elf, to where the default command looks for it. Paths through the environment. */
 		if (dl_l1_web) {
 			char elfp[PATH_MAX + 8], msg[PATH_MAX + 96];
 			char *dot;
@@ -2055,8 +1980,6 @@ int main(int argc, char **argv)
 				exit(1);
 			}
 			unsetenv("QOSMOCON_DL_BIN"); unsetenv("QOSMOCON_DL_ELF");
-			/* [2026-12-07] --dl-l1-web only fetches, then ends: QEMU is not started (it was
-			 * started before, and had to be stopped with Ctrl-C). Then: qosmocon. */
 			fprintf(stderr, "qosmocon: --dl-l1-web: firmware ready in %s (.bin and .elf). Now: qosmocon\n", fw_default);
 			exit(0);
 		}
@@ -2091,15 +2014,10 @@ int main(int argc, char **argv)
 				"(or -p /dev/ttyXXX for a real phone)\n");
 			exit(2);
 		}
-		/* the DSP, taken hot by QEMU (calypso_trx.c pont_watch): present now or later */
 		setenv("CALYPSO_DSP_EXTERN", dsp_sock, 1);
 		if (strcmp(dsp_sock, "none")) {
 			char msg[160];
 
-			/* [2026-12-06] the pacing of run.sh (MODE=dsp): QEMU advances a frame only
-			 * once the DSP has finished the previous one (LOCKSTEP) and gives it one
-			 * burst per frame (STREAM). Without them the DSP does not follow: frames
-			 * skipped, TOA never settles. Fallback when the interface does not set them. */
 			setenv("CALYPSO_PONT_LOCKSTEP", "1", 0);
 			setenv("CALYPSO_BSP_STREAM", "1", 0);
 			snprintf(msg, sizeof(msg), "qosmocon : DSP pris à chaud sur %s "
@@ -2159,7 +2077,7 @@ int main(int argc, char **argv)
 		exit(1);
 	dnload.layer2_server.kc_filter = 1;
 
-	/* qosmocon: more L1CTL sockets on DLCI 5: <-s path>_1 .. _n */
+	/* qosmocon: more L1CTL sockets on DLCI 5: <-s path>_1 .. */
 	for (i = 0; i < n_l2x; i++) {
 		char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 

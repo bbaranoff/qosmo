@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * c54x_internal.h - internal header of the C54x core.
  *
  * The core is split by role:
@@ -20,25 +25,11 @@
 #ifndef CALYPSO_C54X_INTERNAL_H
 #define CALYPSO_C54X_INTERNAL_H
 
-
 #include "calypso_c54x.h"
-extern int c54x_rapide;   /* fast path, see calypso_c54x.h */
-/* Switch for the PURE probes (those that only read the state and log or
- * count). Hundreds of PC tests, static counters and diagnostic prog_fetch
- * calls per instruction cost too much for real time (13+ M insn/s needed),
- * so they sit behind this switch. Resolved ONCE (c54x_sondes_resoudre, called
- * by c54x_init and at the top of c54x_run): CALYPSO_SONDES=1, or CALYPSO_DEBUG
- * non-empty, or -vvvv and above in c54x_exe (main.c sets it before c54x_init).
- * Default: off.
- *   -1 = not resolved yet (treated as off by C54X_SONDES)
- * Whatever MODIFIES the state (@BEQUILLE, realignments, forcings, OVM, timer,
- * IRQ) and whatever feeds other processes (/dev/shm, side-bands) stays OUTSIDE
- * this switch, executed as is and in the same order. With CALYPSO_SONDES=1 the
- * output is identical to the unswitched one. */
-/* Counter of TAKEN (vectored) interrupts, all paths: replay at the top of
- * c54x_run, c54x_irq_level_check, c54x_interrupt_ex. Pure diagnostic counter,
- * always maintained (one increment per taken interrupt); it tells the
- * ANNEAU-EXEC ring whether an interrupt was taken in the current instruction. */
+extern int c54x_rapide;
+/* Switch for the PURE probes (those that only read the state and log or count). */
+/* Counter of TAKEN (vectored) interrupts, all paths: replay at the top of c54x_run,
+ * c54x_irq_level_check, c54x_interrupt_ex. */
 #include "calypso_rif.h"
 #include "calypso_rhea_dma.h"
 #include "hw/arm/calypso/calypso_xio.h"   /* SAM/HOM arbitration */
@@ -54,24 +45,14 @@ extern int c54x_rapide;   /* fast path, see calypso_c54x.h */
 /* DARAM-FNSTAMP counters, defined in calypso_bsp.c. */
 extern unsigned calypso_daram_last_fn;
 
-
 static int g_boot_trace = 0;
-/* VEC28-STACK-TRACE, gated by CALYPSO_TRACE_VEC28_STACK. READ-ONLY diagnostic:
- * traces the software stack from a vec28 interrupt entry (2-word PC+XPC push by
- * c54x_interrupt_ex) through every RET-family instruction until SP returns to
- * its pre-interrupt level, to show whether a 1-word RET/RCD/RETED pop consumes
- * the orphaned XPC word (expected 0x0000) as if it were a return PC. Observes
- * only; no DSP state is modified. */
 static bool g_vec28_tracing = false;
 static uint16_t g_vec28_sp_entry = 0;
 static unsigned g_vec28_trace_pops = 0;
 
 #include "hw/arm/calypso/calypso_debug.h"
 
-
-/* ================================================================
- * Helpers
- * ================================================================ */
+/* Helpers */
 
 /* Sign-extend 40-bit accumulator */
 static inline int64_t sext40(int64_t v)
@@ -122,9 +103,6 @@ extern bool g_c54x_early_booted;
 uint16_t prog_fetch(C54xState *s, uint16_t pc);
 uint16_t prog_read(C54xState *s, uint32_t addr);
 
-/* Floor of the OVLY alias: 0x0000-0x005F are the memory-mapped registers, 0x0060-0x007F the
- * DARAM scratch pad, which the SCH filter bank reads back through program space (FIRS
- * pmad=0x0061..0x0064). */
 #define C54X_OVLY_BAS 0x0060
 /* 0xE000-0xFFFF is banked in pages 1 and 2 (32K PROM1/PROM2). */
 static inline int c54x_xpc_haut_banque(uint16_t xpc)
@@ -149,13 +127,6 @@ void corr_trace_init_lazy(void);
 uint16_t data_read(C54xState *s, uint16_t addr);
 void data_write(C54xState *s, uint16_t addr, uint16_t val);
 
-/* PLAIN DATA RAM, INLINE. Every DSP instruction reads or writes data memory; most of those accesses
- * land in plain DARAM/SARAM, where data_read/data_write (c54x_mem.c) end in s->data[addr] after a
- * row of special cases. Those cases all sit in: the memory-mapped registers and the scratch pad
- * (< 0x0060), the API RAM (0x0800..0x27FF), the correlator buffer probe (0x2BC0..0x2BFF) and the
- * write-dropped words 0x9000..0xDFFF with (addr & 0x7F) == 7. Outside them the inline path below
- * does exactly what the full path does (mailbox hook included). c54x_mem.c itself keeps the full
- * functions (C54X_MEM_C). */
 #ifndef C54X_MEM_C
 #include "calypso_mailbox.h"
 static inline bool c54x_ram_simple(uint16_t addr)
@@ -197,4 +168,4 @@ void prog_write(C54xState *s, uint32_t addr, uint16_t val);
 
 uint16_t c54x_revcarry(C54xState *s, uint16_t ar, uint16_t ar0, int sub);
 
-#endif /* CALYPSO_C54X_INTERNAL_H */
+#endif

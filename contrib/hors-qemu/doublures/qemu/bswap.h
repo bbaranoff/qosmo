@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 /* Stub for qemu/bswap.h: only the accessors the gr-gsm L1 actually uses.
  * The real header drags in host-utils, then rcu and ramlist. */
 #ifndef QOSMO_DOUBLURE_BSWAP_H

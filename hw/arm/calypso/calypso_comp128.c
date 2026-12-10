@@ -1,3 +1,7 @@
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 /* calypso_comp128.c - COMP128v1 for the emulated SIM card (calypso_sim.c, RUN GSM ALGORITHM).
  * Copy of libosmocore src/gsm/comp128.c (QEMU does not link libosmogsm), so that the Ki loaded
  * from mobile.cfg yields the SRES/Kc the MSC expects (COMP128v1). */
@@ -67,10 +71,6 @@
 #include <stdint.h>
 void comp128v1(const uint8_t *ki, const uint8_t *rand, uint8_t *sres, uint8_t *kc);
 void comp128(const uint8_t *ki, const uint8_t *rand, uint8_t *sres, uint8_t *kc);
-
-/*! \addtogroup auth
- *  @{
- * \file comp128.c */
 
 /* The compression tables (just copied ...) */
 static const uint8_t table_0[512] = {
@@ -144,7 +144,6 @@ static const uint8_t table_0[512] = {
 
 static const uint8_t *_comp128_table[5] = { table_0, table_1, table_2, table_3, table_4 };
 
-
 static inline void
 _comp128_compression_round(uint8_t *x, int n, const uint8_t *tbl)
 {
@@ -188,11 +187,6 @@ _comp128_permutation(uint8_t *x, uint8_t *bits)
 		x[(i>>3)+16] |= bits[(i*17) & 127] << (7-(i&7));
 }
 
-/*! Perform COMP128v1 algorithm
- *  \param[in] ki Secret Key K(i) of subscriber
- *  \param[in] rand Random Challenge
- *  \param[out] sres user-supplied buffer for storing computed SRES value
- *  \param[out] kc user-supplied buffer for storing computed Kc value */
 void
 comp128v1(const uint8_t *ki, const uint8_t *rand, uint8_t *sres, uint8_t *kc)
 {
@@ -237,16 +231,9 @@ comp128v1(const uint8_t *ki, const uint8_t *rand, uint8_t *sres, uint8_t *kc)
 	kc[7] = 0;
 }
 
-
-/*! Perform COMP128v1 algorithm
- *  \param[in] ki Secret Key K(i) of subscriber
- *  \param[in] rand Random Challenge
- *  \param[out] sres user-supplied buffer for storing computed SRES value
- *  \param[out] kc user-supplied buffer for storing computed Kc value */
 void
 comp128(const uint8_t *ki, const uint8_t *rand, uint8_t *sres, uint8_t *kc)
 {
     comp128v1(ki, rand, sres, kc);
 }
 
-/*! @} */

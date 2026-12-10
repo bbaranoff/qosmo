@@ -1,5 +1,8 @@
-/* calypso_vsp.h - voice serial port (VSP) of the Calypso DSP: C54x SP0 to the ABB.
- * See calypso_vsp.c. */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/* calypso_vsp.h - voice serial port (VSP) of the Calypso DSP: C54x SP0 to the ABB. */
 #ifndef CALYPSO_VSP_H
 #define CALYPSO_VSP_H
 
@@ -15,19 +18,16 @@
 #define VSP_IT_VEC  20
 #define VSP_IT_BIT  4
 
-/* Exchange rings with the host (pont/vsp_audio.py): 16-bit PCM, 8 kHz, mono.
- * Header: uint32 written (count of samples written), uint32 size. */
+/* Exchange rings with the host (pont/vsp_audio.py): 16-bit PCM, 8 kHz, mono. */
 #define VSP_SHM_UL  "/dev/shm/calypso_pcm_ul"   /* microphone -> DSP (written by the host) */
-#define VSP_SHM_DL  "/dev/shm/calypso_pcm_dl"   /* DSP -> speaker (written here) */
+#define VSP_SHM_DL  "/dev/shm/calypso_pcm_dl"
 #define VSP_SHM_N   16000                        /* 2 s */
 
 typedef int (*calypso_vsp_courir_fn)(C54xState *dsp, int budget);
 
 bool calypso_vsp_actif(void);
-/* One TDMA frame: delivers the samples due (960 per 26 frames, 36 or 37),
- * each = DRR, interrupt 20, ROM ISR, DXR read-out. Returns the number of
- * instructions executed. No effect if CALYPSO_VSP != 1 or if the ROM has not
- * armed the port (IMR bit 4 and SPC running). */
+/* One TDMA frame: delivers the samples due (960 per 26 frames, 36 or 37), each = DRR, interrupt 20,
+ * ROM ISR, DXR read-out. */
 long calypso_vsp_trame(C54xState *dsp, calypso_vsp_courir_fn courir, uint32_t fn);
 
 #endif

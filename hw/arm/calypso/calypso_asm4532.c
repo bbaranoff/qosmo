@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_asm4532.c - ASM4532 antenna switch.
  *
  * Driven by the TSPACT lines, not by the serial TSP. Line mapping taken
@@ -30,7 +34,7 @@
 static struct {
     bool     init;
     uint16_t tspact;        /* last state seen */
-    bool     tx;            /* TRENA asserted    -> antenna on the PA */
+    bool     tx;            /* TRENA asserted -> antenna on the PA */
     bool     gsm;           /* GSM_TXEN asserted -> GSM900 band */
     uint32_t tx_windows;    /* number of TX windows opened */
 } asm4532;
@@ -58,9 +62,8 @@ void calypso_asm4532_tspact_update(uint16_t tspact, uint32_t fn)
                 tx_new ? "the PA (TX)" : "the Rx path",
                 gsm_new ? "GSM900" : "DCS1800", fn, asm4532.tx_windows);
     } else if (gsm_new != asm4532.gsm && tx_new) {
-        /* Band change DURING a TX window: the firmware does not do this,
-         * rffe_mode() sets both lines together. Report it rather than
-         * absorbing it silently. */
+        /* Band change DURING a TX window: the firmware does not do this, rffe_mode() sets both
+         * lines together. */
         ASM_LOG("⚠ band changed DURING the TX window: %s -> %s fn=%u",
                 asm4532.gsm ? "GSM900" : "DCS1800",
                 gsm_new ? "GSM900" : "DCS1800", fn);

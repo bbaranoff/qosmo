@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_mailbox.c - default data-memory access hook: off.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later

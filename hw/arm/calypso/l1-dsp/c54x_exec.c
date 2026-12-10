@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * c54x_exec.c - execution core: c54x_exec_one and its instruction families.
  *
  * Split out of calypso_c54x.c on 2026-09-18 (one file per role).
@@ -10,43 +15,14 @@
 #include "hw/arm/calypso/calypso_debug.h"
 
 /* 0xF4xx source/destination selectors: bit 9 = src, bit 8 = dst (TI SPRU172C). */
-/* NORM AND TC. SPRU172C: NORM shifts the accumulator by T and does not touch
- * TC. The ROM does `bitf *ar2,#8000h ; ld #1,a ; norm a ; bc ...,ntc` (PROM0
- * 0x909c, uplink speech frame marker): a NORM clearing TC would mean the
- * marker is never set and the 0xb711 gate builds no speech burst.
- * CALYPSO_NORM_TC=0: NORM does not touch TC (silicon). Default: NORM sets TC
- * on bit39 != bit38 (legacy model). */
-/* BC heuristic probe (CALYPSO_BCTC_SONDE=1): see the BC F82x/F83x. */
-/* RELIABLE TC ACROSS A MEMORY WRITE. CMPM/BITF (0x60/0x61) set TC; ANDM/ORM/XORM/ADDM #lk
- * (0x68..0x6B) and ST/STM #k (0x76/0x77) do not touch it (SPRU172C). A bc/bcd tc|ntc right after
- * one of those writes, itself right after the CMPM/BITF, therefore tests the real TC. PROM0 0xb81e
- * `bitf *ar2(9),#8000h` (d_ctrl_tch B_SUBCHANNEL); 0xb821 `andm #-17,*(0x3fbf)`; 0xb824
- * `bc 0xb82f,ntc`: with the ACC heuristic (A=0 -> no jump) `orm #256,*(0x3fab)` would run on every
- * TCH/F frame -> TCH/H sub-channel state table (0xde57), table overrun at the 1st multiframe (list
- * 0xbc5a, call 0x3f8c), DSP reset, Assignment Failure. CALYPSO_C54X_BCTC_RMW=0 falls back to the
- * heuristic. */
-/* A single interposed write is not enough: PROM0 0xb925 `bitf *(0x3fab),#256`; `st #de57,*(0x4366)`;
- * `st #decd,*(0x4367)`; 0xb92e `bc 0xb936,tc` -- the heuristic (tc: jump if A == 0, A = fn%26) would
- * keep base 0xde57 at every fn%26 = 0: same table overrun. g_tc_fiable follows the chain
- * (calypso_c54x.c). */
 int g_tc_fiable;
 
-/* BANZ[D] test value (CALYPSO_BANZ_LKADDR, default 1): for MOD 12..15 the
- * address generator output (ARx+lk, pre-modified ARx, or lk) ; otherwise the
- * pre-modify ARx as before (identical to the generated address for MOD 0..11
- * except *+ARx). =0 restores the old "always ARx" test. */
 static uint16_t c54x_banz_value(uint16_t op, uint16_t pre, uint16_t ea)
 {
-    if (/*FIGE*/((op & 0x80) != 0) && ((op >> 3) & 0x0F) >= 0xC) return ea;
+    if (((op & 0x80) != 0) && ((op >> 3) & 0x0F) >= 0xC) return ea;
     return pre;
 }
 
-/* [2026-10-15] FAR call frame order (CALYPSO_FAR_STACK_SPRU, default 1).
- * SPRU172C FCALL/FCALLD/FCALA/FCALAD: (SP)-1->SP, ret PC->TOS, (SP)-1->SP,
- * XPC->TOS ; FRET/FRETD/FRETE/FRETED: TOS->XPC, SP+1, TOS->PC, SP+1. XPC is on
- * TOP, as in the interrupt entry frame (calypso_c54x.c pushes PC then XPC) and
- * as FRETD/FRETED (F6E4/F6E5) already popped. The legacy order (PC on top,
- * popped first by FRET) was symmetric for FCALL/FRET pairs only; =0 restores it. */
 static void c54x_far_push(C54xState *s, uint16_t ret_pc)
 {
     s->sp = (s->sp - 1) & 0xFFFF; data_write(s, s->sp, ret_pc);
@@ -64,9 +40,6 @@ static inline void c54x_f4_srcdst(uint16_t op, int *src, int *dst)
     *dst = (op >> 8) & 1;
 }
 
-/* Saturation on store (PMST.SST, SPRU131G 4-8 / 4-9): after the shift, the 40-bit value is
- * clamped to 32 bits before STH, STL, STLM, DST and the ST|| forms write it. SXM=1: signed
- * (7FFF FFFFh / 8000 0000h); SXM=0: the value is taken as positive, FFFF FFFFh at most. */
 static inline int64_t st_sat(const C54xState *s, int64_t v)
 {
     if (!(s->pmst & PMST_SST)) return v;
@@ -80,60 +53,23 @@ static inline int64_t st_sat(const C54xState *s, int64_t v)
     return u > 0xFFFFFFFFULL ? 0xFFFFFFFFLL : (int64_t)u;
 }
 
-/* [2026-10-15] NEG/ABS overflow, SPRU172C (NEG, ABS): "Affected by OVM,
- * affects OVdst". The generic post-instruction OVM pass (calypso_c54x.c,
- * CALYPSO_C54X_OVM) only looks at accumulators whose value CHANGED, so it
- * misses the two fixed points of these instructions: NEG 80 0000 0000h
- * (-(-2^39) wraps to itself: OVdst=1, and 00 7FFF FFFFh with OVM=1) and ABS
- * of a positive value above 7FFF FFFFh (|src| = src: OVdst=1, saturated with
- * OVM=1). isa_test 3, 149, 150. Same switch as the generic pass. */
+/* NEG/ABS overflow, SPRU172C (NEG, ABS): "Affected by OVM, affects OVdst". */
 static inline void c54x_neg_abs_ovf(C54xState *s, int dst, int64_t r)
 {
     int64_t *acc = dst ? &s->b : &s->a;
     *acc = sext40(r);
-    if (/*FIGE*/((s->st1 & ST1_C16) != 0)) return;
+    if (((s->st1 & ST1_C16) != 0)) return;
     if (r > 0x7FFFFFFFLL || r < -0x80000000LL) {
         s->st0 |= dst ? ST0_OVB : ST0_OVA;
         if (s->st1 & ST1_OVM) *acc = (r < 0) ? -0x80000000LL : 0x7FFFFFFFLL;
     }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════════
- * FIX_DECODE_BRANCH — MAC/bit handlers made reachable.
- *
- * These handlers were written under `case 0xF:` of switch(hi4) while their
- * opcodes have hi4 = 2 or 3, so they were dead by construction and the opcodes
- * fell through to the blind MAC of `case 0x3:` (`A = A + T*Smem`) or to
- * `case 0x2:`.
- *
- * [2026-08-04] sweep_reach.py: 161 handlers scanned, 11 unreachable, all of
- * them moved here: 0x2800 MAC, 0x2A00/0x2E00 MACR/MASR, 0x3000 LD Smem,T,
- * 0x3100 MPYA, 0x3200 LD Smem,ASM, 0x3300 MASA, 0x3400 BITT, 0x3500 MACA,
- * 0x3700 MACAR.
- *
- * ⚠️ The bodies are verbatim: only reachability is fixed, not the logic, so
- * every mask subtlety that existed before still exists. In particular
- * `0x2800/FC00` spans 0x2800..0x2BFF and therefore swallows the `0x2A00`
- * (MACR) test that follows it; that overlap predates this function and still
- * has to be checked against SPRU172C.
- *
- * ⚠️ Called BEFORE the `resolve_smem` of each case: every handler does its
- * own. Calling it afterwards would double post-increment the ARs.
- *
- * Returns -1 when the opcode is not handled, else the words consumed.
- * ═══════════════════════════════════════════════════════════════════════════ */
 static int c54x_mac_ancien(void)
-{   /* MACR/MASR/MACA[R]/MASA/MPYA per SPRU172C (rounding of the RESULT, A(32-16) on 17 bits,
-     * 40-bit product, MAC mask 0xFE00 which gives MACR its own handler): isa_test 147 -> 152.
-     * [former OPT-IN, default since 2026-12-04] measured then: on the bench the strict variant raises the voice noise floor
-     * (+9.4 dB with, +59.6 dB without, same binary) while the downlink speech decoded by the
-     * ROM is bit-identical to the replay: a downstream defect, outside the replayed channel.
-     * CALYPSO_MAC_ANCIEN=1 forces the legacy variant (CALYPSO_MAC=0 too). */
+{
     static int v = -1;
     if (v < 0) {
-        const char *e = /*FIGE*/NULL, *n = /*FIGE*/"1";
-        /* [2026-12-04] the SPRU172C variant is the DEFAULT, as on the bench since run.sh exported
-         * CALYPSO_MAC=1 (isa_test 210/210); CALYPSO_MAC=0 or CALYPSO_MAC_ANCIEN=1 restores the legacy one. */
+        const char *e =NULL, *n ="1";
         v = (e && *e == '1') ? 1 : (n && *n == '0') ? 1 : 0;
     }
     return v;
@@ -146,36 +82,23 @@ static inline int64_t c54x_ahi17(const C54xState *s)
 }
 static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
 {
-            /* MAC/MAS family Smem,SRC (0x28xx..0x2Fxx, mask FE00, 1 word).
-             * Per tic54x-opc.c:
-             *   0x2800 mac Smem,SRC      SRC = SRC + T * data[Smem]
-             *   0x2A00 macr Smem,SRC     SRC = SRC + T * data[Smem] + 0x8000
-             *   0x2C00 mas Smem,SRC      SRC = SRC - T * data[Smem]
-             *   0x2E00 masr Smem,SRC     SRC = SRC - T * data[Smem] + 0x8000
-             * bit 8 = SRC selector (0=A, 1=B). FRCT (ST1) shifts the product
-             * left by one (Q15*Q15 -> Q31).
-             * Smem forms only; the dual-MAC Xmem/Ymem variants
-             * (0xA000..0xBFFF) are not covered. */
-            /* [2026-10-03] binutils : mac 0x2800/0xFE00, macr 0x2A00/0xFE00 (mas 0x2C00, masr 0x2E00).
-             * The old mask 0xFC00 took 0x2A (MACR) here with bit 9 read as "subtract": MACR ran as
-             * an unrounded MAS (isa_test 104). Only MAC itself belongs here now ; CALYPSO_MAC_ANCIEN=1
-             * restores the old mask. */
+            /* MAC/MAS family Smem,SRC (0x28xx..0x2Fxx, mask FE00, 1 word). */
+            /* binutils : mac 0x2800/0xFE00, macr 0x2A00/0xFE00 (mas 0x2C00, masr 0x2E00). */
             if ((op & (c54x_mac_ancien() ? 0xFC00 : 0xFE00)) == 0x2800) {
                 int mac_sub = (op >> 9) & 1;       /* 0=add, 1=subtract */
-                int mac_rnd = (op >> 8) & 0; /* not used here, separate below */
+                int mac_rnd = (op >> 8) & 0;
                 (void)mac_rnd;
                 bool mac_ind;
                 uint16_t mac_addr = resolve_smem(s, op, &mac_ind);
                 int16_t mac_mem = (int16_t)data_read(s, mac_addr);
                 /* 17 x 17 product on 64 bits: in fractional mode 8000h x 8000h is +2^31, which an
-                 * int32 turned into -2^31 (SPRU131G 4-19). SMUL=1 with OVM=1 and FRCT=1 saturates
-                 * that product to 7FFF FFFFh before the addition (4-23). */
+                 * int32 turned into -2^31 (SPRU131G 4-19). */
                 int64_t mac_prod = (int64_t)(int16_t)s->t * (int64_t)mac_mem;
                 if (s->st1 & ST1_FRCT) mac_prod <<= 1;
                 if ((s->pmst & PMST_SMUL) && (s->st1 & ST1_OVM) && (s->st1 & ST1_FRCT) && mac_prod == 0x80000000LL)
                     mac_prod = 0x7FFFFFFFLL;
-                /* 0x2800/FE00 encoding per tic54x-opc.c: bits 15..9 op family
-                 * (mac/mas/macr/masr), bit 8 SRC (0=A, 1=B), bits 7..0 Smem. */
+                /* 0x2800/FE00 encoding per tic54x-opc.c: bits 15..9 op family (mac/mas/macr/masr),
+                 * bit 8 SRC (0=A, 1=B), bits 7..0 Smem. */
                 int mac_dst = (op >> 8) & 1;
                 int64_t *mac_acc = mac_dst ? &s->b : &s->a;
                 int64_t mac_term = mac_prod;
@@ -184,8 +107,8 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                 *mac_acc = mac_new;
                 return (int)(consumed + s->lk_used);
             }
-            /* MACR/MASR (mask FE00, base 0x2A00/0x2E00): MAC/MAS plus the
-             * +0x8000 round, low half cleared. */
+            /* MACR/MASR (mask FE00, base 0x2A00/0x2E00): MAC/MAS plus the +0x8000 round, low half
+             * cleared. */
             if ((op & 0xFE00) == 0x2A00 || (op & 0xFE00) == 0x2E00) {
                 int macr_sub = ((op & 0xFE00) == 0x2E00) ? 1 : 0;
                 bool macr_ind;
@@ -194,7 +117,7 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                 int64_t macr_prod = (int64_t)(int16_t)s->t * (int64_t)macr_mem;
                 if (s->st1 & ST1_FRCT) macr_prod <<= 1;
                 if ((s->pmst & PMST_SMUL) && (s->st1 & ST1_OVM) && (s->st1 & ST1_FRCT) && macr_prod == 0x80000000LL)
-                    macr_prod = 0x7FFFFFFFLL;   /* SMUL, SPRU131G 4-23 */
+                    macr_prod = 0x7FFFFFFFLL;
                 int macr_dst = (op >> 8) & 1;
                 int64_t *macr_acc = macr_dst ? &s->b : &s->a;
                 if (c54x_mac_ancien()) {
@@ -207,8 +130,7 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                 return (int)(consumed + s->lk_used);
             }
 
-            /* 0x3500 MACA Smem[,B] (mask FF00, 1 word): B = B + A.hi * data[Smem].
-             * The multiplier is A.hi (A[31:16]), not T. */
+            /* 0x3500 MACA Smem[,B] (mask FF00, 1 word): B = B + A.hi * data[Smem]. */
             if ((op & 0xFF00) == 0x3500) {
                 bool maca_ind;
                 uint16_t maca_addr = resolve_smem(s, op, &maca_ind);
@@ -271,17 +193,6 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
                 return (int)(consumed + s->lk_used);
             }
 
-            /* [2026-08-23] MPY Smem,dst (0x2000/0xFE00) and LTD Smem
-             * (0x4C00/0xFF00) were decoded nowhere, while the neighbouring
-             * LD Smem,T (0x3000) and ST T,Smem (0x8C00) were.
-             * Critical path: the loop feeding blocks 3 and 4 of the SCH bank is
-             * 0x81e3 LD #1,ASM; 0x81e4 MPY Smem,dst; 0x81e5/0x81e6 ST A,*ARx+
-             * (parallel stores). Without MPY, A stayed zero and the stores
-             * overwrote the correlator's sane copies with zeros: 112 non-zero
-             * writes from the MVDD at 0x7ce0/0x7ce4, then 210 zeros.
-             * Semantics: MPY Smem,dst -> dst = T * Smem (bit 8 = accumulator)
-             *            LTD Smem     -> T = Smem; data[Smem+1] = Smem
-             * ⚠️ Global effect: alters the DSP instruction set as a whole. */
             if ((op & 0xFE00) == 0x2000) {
                 bool mp_ind;
                 uint16_t mp_addr = resolve_smem(s, op, &mp_ind);
@@ -321,28 +232,8 @@ static int c54x_mac_bit_family(C54xState *s, uint16_t op, int consumed)
     return -1;
 }
 
-
-/* ═══════════════════════════════════════════════════════════════════════════
- * FIX_SFTA_CARRY — SFTA sets the carry.
- *
- * TI SPRU172C, SFTA page:
- *     If SHIFT < 0 : (src((-SHIFT)-1)) -> C ; src << SHIFT -> dst
- *                    high fill = src(39) when SXM=1, else 0
- *     Else         : (src(39 - SHIFT)) -> C ; src << SHIFT -> dst
- *     Status Bits  : Affected by SXM and OVM / Affects C and OVdst
- *
- * [2026-08-04] Without the carry, the DSP firmware bit-transfer loop at
- * 0x9ac7..0x9ace (`sfta A` -> carry, `rol B` -> B = B<<1 | C,
- * `stl *AR2+, B`) left B at 0, so `stl` wrote 0x0000 to 0x2c3c and the `mvdd`
- * at 0x9723 published that hole into a_cd[3..14], the 12 payload words the ARM
- * lifts up to L2. The real opcode is `f47f`: shift = 0x1F - 32 = -1, i.e. move
- * bit 0 of A into C.
- *
- * ⚠️ The SXM-dependent fill belongs to the same SPRU172C rule and is applied
- * here too; a right shift is arithmetic only when SXM=1.
- * ═══════════════════════════════════════════════════════════════════════════ */
-/* [2026-09-21] Carry of the 40-bit adder, SPRU172C: ADD sets C on a carry out
- * of the accumulator, SUB (A + ~B + 1) resets C on a borrow. */
+/* Carry of the 40-bit adder, SPRU172C: ADD sets C on a carry out of the accumulator, SUB (A + ~B +
+ * 1) resets C on a borrow. */
 static inline void c54x_carry_add40(C54xState *s, int64_t a, int64_t b)
 {
     uint64_t ua = (uint64_t)a & 0xFFFFFFFFFFULL, ub = (uint64_t)b & 0xFFFFFFFFFFULL;
@@ -362,16 +253,8 @@ static void c54x_sfta_exec(C54xState *s, uint16_t op)
     if (shift > 15) shift -= 32;
     int64_t sv = sext40(src ? s->b : s->a);
 
-    /* [2026-09-21] left shift: C = the last bit shifted out of the 40-bit
-     * accumulator, src(40 - SHIFT) - the SFTL rule (src(31-(SHIFT-1)), i.e.
-     * 32 - SHIFT) transposed to 40 bits. Measured on the ROM's Fire-code LFSR
-     * (PROM0 0xa168-0xa175: `sfta A,1` then `xc 1,C -> xor #0x0482,16,A /
-     * xor @60(=9),A`): the 40-bit syndrome register only reaches zero on a
-     * correct 224-bit block when C is the old bit 39; with bit 31 (or the
-     * manual's literal src(39-SHIFT) = bit 38) every block reads FIRE1 and
-     * the ARM drops it. The SPRU172C example (80AA001234 << 5 -> C = 1) fits
-     * bit 39 or 27 but not 35, so isa_test 188 now fails: manual example vs
-     * silicon, the ROM wins. */
+    /* left shift: C = the last bit shifted out of the 40-bit accumulator, src(40 - SHIFT) - the
+     * SFTL rule (src(31-(SHIFT-1)), i.e. */
     int cbit = (shift < 0) ? (int)((sv >> ((-shift) - 1)) & 1)
              : (shift > 0) ? (int)((sv >> (40 - shift)) & 1) : ((s->st0 & ST0_C) ? 1 : 0);
     if (cbit) s->st0 |= ST0_C;
@@ -388,34 +271,12 @@ static void c54x_sfta_exec(C54xState *s, uint16_t op)
     else     s->a = sext40(sv);
 }
 
-
-/* ═══════════════════════════════════════════════════════════════════════════
- * FIX_ROL_CARRY_BIT — ROR/ROL read the carry from the right bit.
- *
- * `ST0_C` is `(1 << 11)` (calypso_c54x.h), but the ROR/ROL handlers read
- * `(s->st0 >> 8) & 1`, i.e. bit 8, which belongs to `ST0_DP_MASK` (bits 8-0,
- * data page pointer), while writing the carry correctly through
- * `s->st0 |= ST0_C`. Read and write named different bits, so ROL rotated a
- * page-pointer bit instead of the carry.
- *
- * [2026-08-04] Measured: even with FIX_SFTA_CARRY posting the carry at bit 11,
- * the firmware loop at 0x9ac7..0x9ace (`sfta A` then `rol B`) kept B at zero,
- * `stl *AR2+, B` wrote 0x0000 to 0x2c3c and the `mvdd` at 0x9723 published that
- * hole into a_cd[3..14].
- * ═══════════════════════════════════════════════════════════════════════════ */
 static inline uint16_t c54x_carry_in(C54xState *s)
 {
     return (s->st0 & ST0_C) ? 1 : 0;
 }
 
-/* SFTL src, SHIFT [, dst] — SPRU172C 4-158. A 32-bit LOGICAL shift of src(31-0):
- *   SHIFT < 0 : src((-SHIFT)-1) -> C ; src(31-0) >> -SHIFT -> dst(31-0), zero fill
- *   SHIFT = 0 : 0 -> C ; dst(31-0) = src(31-0)
- *   SHIFT > 0 : src(32-SHIFT) -> C ; (src(31-0) << SHIFT) & 0xFFFFFFFF -> dst(31-0)
- *   always     0 -> dst(39-32)
- * [2026-09-20] The three former copies shifted the 40-bit accumulator and never
- * set C. Manual example SFTL A, -5, B: A = 00 8765 0055 -> B = 00 043B 2802, C = 1.
- * One body, called from every dispatch copy. */
+/* SFTL src, SHIFT [, dst] — SPRU172C 4-158. */
 static void c54x_sftl_exec(C54xState *s, uint16_t op)
 {
     int src, dst;
@@ -431,16 +292,6 @@ static void c54x_sftl_exec(C54xState *s, uint16_t op)
     if (dst) s->b = (int64_t)r; else s->a = (int64_t)r;
 }
 
-/* AND/OR/XOR src,SHIFT,dst (F0xx..F3xx, mask FCE0, 1 word): the shift is LOGICAL over the whole 40-bit
- * accumulator (guard bits included, ZERO fill on a right shift). [2026-10-03] The three copies shifted the
- * sign-extended int64 with C's arithmetic >>, so a right shift of an accumulator whose bit 39 is set
- * (the uplink convolutional encoder keeps its data in the guard byte : PROM0 0x8ece `sfta a,8`, then
- * 0x8ec7..0x8eca `xor b,-6,a` `xor b,-8,a` `xor a,-1,a` `xor b,-3,a`) filled the vacated bits with ones.
- * Measured with injected one-bit L2 blocks: 77 of the 413 varying bits of the 0x4280 output buffer were
- * not the GSM 05.03 coded bits (a code tap missing at every word-boundary lane) ; with the zero fill the
- * second coded word of a block with data bit 28 set is 0xC000, as the standard encoder gives, instead
- * of 0x4000. A first attempt that also dropped the guard bits (32-bit shift) broke FB detection : the
- * guard byte takes part. CALYPSO_LOGIC40=1 restores the old arithmetic behaviour. */
 static inline int64_t c54x_logic_shifted(int64_t acc, int shift)
 {
     const uint64_t M = 0xFFFFFFFFFFULL;
@@ -450,15 +301,9 @@ static inline int64_t c54x_logic_shifted(int64_t acc, int shift)
 }
 static inline int64_t c54x_logic_result(int64_t r) { return r; }
 
-/* LD/SUB Smem,16,dst (0x40-0x45): SPRU172C — the 16-bit operand is sign-extended into the guard bits only when
- * SXM=1 ; with SXM=0 it is zero-extended. [2026-10-03] Both handlers always sign-extended. Measured on the
- * uplink convolutional encoder (PROM0 0x8ec2 `ld *ar4+,16,a`, SXM=0, word 0x8000) : A came out 0xFF80000000
- * instead of 0x0080000000, and the guard ones fed by the XOR-with-shift ladder that follows put wrong bits in
- * the first coded word of every 16-bit chunk (one input bit of the L2 block -> 4 of the expected 7 coded bits).
- * CALYPSO_LD16_SEXT=1 restores the old behaviour. */
 static inline int64_t c54x_smem16_shifted(C54xState *s, uint16_t w)
 {
-    int64_t v = /*FIGE*/((s->st1 & ST1_SXM) != 0) ? (int64_t)(int16_t)w : (int64_t)(uint16_t)w;
+    int64_t v =((s->st1 & ST1_SXM) != 0) ? (int64_t)(int16_t)w : (int64_t)(uint16_t)w;
     return v << 16;
 }
 
@@ -467,7 +312,7 @@ bool calypso_fix_enabled(const char *name)
     static char buf[1024];
     static int  init = 0;
     if (!init) {
-        snprintf(buf, sizeof(buf), "%s", /*FIGE*/NULL ? /*FIGE*/NULL : "");
+        snprintf(buf, sizeof(buf), "%s",NULL ?NULL : "");
         init = 1;
     }
     if (!buf[0]) return false;
@@ -485,57 +330,19 @@ bool calypso_fix_enabled(const char *name)
     return false;
 }
 
-/* CAL000 §5.1: the DSP timer is TINT = IMR bit 3 = vector 19, not vec20/bit4
- * (RINT, SPI receive). The generic C54x table in SPRU131 lists FOUR external
- * lines before TINT where the Calypso has THREE, hence the off-by-one.
- *
- * ⚠️ Unmeasured behaviour change: the observed IMR (0x52ed) has bit 3 unmasked
- * and bit 4 masked, so the timer interrupt used to be dropped silently by
- * c54x_interrupt_ex (which honours the IMR) and is now really dispatched on
- * vec19 at every underflow. The vec19 ROM handler is a RETE stub, so the effect
- * should be benign, but RETE stack symmetry is a known weak spot: if the stack
- * drifts under load, look here first. */
+/* CAL000 §5.1: the DSP timer is TINT = IMR bit 3 = vector 19, not vec20/bit4 (RINT, SPI receive). */
 void c54x_fire_tint(C54xState *s)
 {
     c54x_interrupt_ex(s, C54X_IT_TINT_VEC, C54X_IT_TINT_BIT);
 }
 
-/* op: the word at s->pc, already fetched by the caller (c54x_run). The interrupt check below only
- * changes the PC when it vectors, and then returns before op is used. Inlined into its only caller,
- * c54x_run, at the end of this file: no call, no prologue per DSP instruction. */
+/* op: the word at s->pc, already fetched by the caller (c54x_run). */
 static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, uint16_t op)
 {
     if (c54x_irq_level_check(s)) {
         return 1;   /* per-instruction IRQ vectoring consumed this step */
     }
-    /* [fft-dp] the codec FFT (PDROM 0xf0d0..0xf19c, called by 0xc13c `ld #112,dp` -> fcall 0xf0c1 ->
-     * 0xf439 -> call 0xf0d0) keeps its variables at DP+0x0b/0x16/0x17/0x18 and expects DP=0x70
-     * (with DP=0 at 0xf15c the stack ends at SP=0x001f and the DSP is lost). At the entry and at
-     * 0xf150, if DP is not 0x70: DP, SP, the stack and the path (once each). */
-    /* B1 probe (CALYPSO_B1): at the MAC kernel 0xa076, dump the correlator
-     * reference table data[0x2c00..0x2c0f] plus a checksum, which tells whether
-     * the boot copy 0x76f8 -> 0x2c00 ran or the table is still zero.
-     * [2026-09-23] Sonde pure, derriere l'interrupteur C54X_SONDES. */
-    /* @BEQUILLE — CORR_BANK  (CALYPSO_CORR_BANK, VALUE, default -1/OFF)
-     *   masks   : the overlay/bank selection of the FB handler. s->xpc is
-     *             OVERWRITTEN at every instruction in [0x8d00..0xa200]
-     *             instead of the native dispatcher setting the right bank.
-     *   remove  : once the CALA dispatcher at 0xb01e resolves the bank on its
-     *             own (observed XPC == expected bank without forcing).
-     *   TRAP    : the value "0" does NOT turn this off, it forces XPC=0.
-     *             Only leaving the variable unset disables it.
-     */
        /* -1 = off; 0..3 = forced XPC */
-    /* @BEQUILLE — FORCE_3FAE  (CALYPSO_FORCE_3FAE, EXISTS, default OFF)
-     *   masks   : the FB handshake flags that nothing implements yet --
-     *             data[0x3faa] bit2/bit8, [0x3fab] bit8, [0x3fae] bit8. Set at
-     *             EVERY instruction of the handler (xpc=0, pc 0x8d00..0xa200).
-     *   remove  : once the RX/BRINT0 chain writes those flags itself.
-     */
-    /* CORR-FLOW probe (CALYPSO_CORR_FLOW): traces the FB handler flow in bank 0
-     * (0x8600..0xa200, XPC=0) -- raw PC/opcode, ST0 TC/C, AR1..AR5 -- to check
-     * against SPRU172C where and why the flow leaves the MAC kernel at 0xa076.
-     * Marks 0xa076 and 0x9a80. [2026-09-23] sonde pure. */
     uint16_t op2;
     bool ind;
     uint16_t addr;
@@ -545,20 +352,11 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
     uint8_t hi4 = (op >> 12) & 0xF;
     uint8_t hi8 = (op >> 8) & 0xFF;
 
-    /* Instruction-length fixes, gated by CALYPSO_FIXES (see calypso_fix_enabled).
-     * Each entry quotes binutils tic54x-opc.c, whose second field IS the word
-     * count. The decoder consumed 2 words for these one-word instructions, which
-     * desynchronises every instruction decoded after them. */
     /* High bytes that one of the overrides below can match (every test there is on the high byte):
-     * the other opcodes go straight past the block. Generated from the tests of the block; a new
-     * override on another high byte must be added here. */
+     * the other opcodes go straight past the block. */
     static const uint8_t surcharge_possible[256] = {0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,0,0,0,0,1,1,0,0,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,1,1,1,0,1,1,1,1,0,0,0,0,0,0,1,1,0,0,0,0,1,1,0,0,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
     if (surcharge_possible[hi8])
-    {   /* The fixes below without a calypso_fix_enabled() call are validated and
-         * unconditional. Those still behind calypso_fix_enabled("FIX_...") are
-         * formally correct but contradicted by measurement; see each comment. */
-        /* LD Xmem,SHFT,dst — binutils { "ld", 1,3,3, 0x9400, 0xFE00,
-         * {OP_Xmem,OP_SHFT,OP_DST} }; was decoded as a 2-word MVDK/MVKD. */
+    {
         if ((op & 0xFE00) == 0x9400) {
             uint16_t a = resolve_xmem(s, op);
             uint16_t v = data_read(s, a);
@@ -568,8 +366,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             if (d) s->b = sext40(x); else s->a = sext40(x);
             return 1;
         }
-        /* BIT Xmem,BITC: TC = Xmem(15-BITC) — binutils
-         * { "bit", 1,2,2, 0x9600, 0xFF00 }; was decoded as a 2-word MVDP. */
         if ((op & 0xFF00) == 0x9600) {
             uint16_t a = resolve_xmem(s, op);
             uint16_t v = data_read(s, a);
@@ -577,8 +373,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             if ((v >> (15 - bitc)) & 1) s->st0 |= ST0_TC; else s->st0 &= ~ST0_TC;
             return 1;
         }
-        /* SUB Xmem,Ymem,dst: dst = (Xmem - Ymem) << 16 — binutils
-         * { "sub", 1,..., 0xA200, 0xFE00 }; was decoded as a 2-word ADD/SUB #lk. */
         if ((op & 0xFE00) == 0xA200) {
             uint16_t xa = resolve_xmem(s, op);
             uint8_t ym = op & 0xF; int yar = (ym & 3) + 2, ymod = (ym & 0xC) >> 2;
@@ -594,11 +388,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             if ((op >> 8) & 1) s->b = sext40(r); else s->a = sext40(r);
             return 1;
         }
-        /* LD Xmem,dst || MAC/MAS/MASR Ymem — binutils
-         * { "ld", 1,..., 0xA800/0xAC00/0xAE00, 0xFE00 }; were decoded as 2-word
-         * AND #lk / MACP / MACD. Only the LD half runs, the parallel half is
-         * dropped: the RESULT is approximate but the LENGTH is right again, so
-         * the instruction stream stops drifting. */
         if (((op & 0xFE00) == 0xA800 || (op & 0xFE00) == 0xAC00 || (op & 0xFE00) == 0xAE00)
             && calypso_fix_enabled("FIX_LD_PARALLEL")) {
             uint16_t a = resolve_xmem(s, op);
@@ -608,42 +397,25 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return 1;
         }
 
-        /* LDM MMR,dst — binutils { "ldm", 1,2,2, 0x4800, 0xFE00, {OP_MMR,OP_DST} }.
-         * An MMR is an UNSIGNED 16-bit value (pointer, counter, status register):
-         * sign-extending turns AR=0x8000 into a negative 40-bit value. SPRU172C
-         * gives "LDM MMR, dst : dst = MMR" with no sign extension (LDU is the
-         * explicitly unsigned form; LDM has no signed variant). */
-        /* [2026-09-20] Gate removed: SPRU172C example LDM AR4, A with AR4=FFFF
-         * gives A = 00 0000 FFFF. Unconditional. */
+        /* LDM MMR,dst — binutils { "ldm", 1,2,2, 0x4800, 0xFE00, {OP_MMR,OP_DST} }. */
         if ((op & 0xFE00) == 0x4800) {
             int mmr = resolve_mmr(s, op);   /* direct or *ARx / *ARx- / *ARx+ */
             uint16_t v = data_read(s, mmr);
             if ((op >> 8) & 1) s->b = (int64_t)(uint16_t)v; else s->a = (int64_t)(uint16_t)v;
             return 1 + s->lk_used;
         }
-        /* DST src,Lmem — binutils { "dst", 1,2,2, 0x4E00, 0xFE00, {OP_SRC1,OP_Lmem} }.
-         * Lmem is a LONG (2-word) operand, so the pointer advances by 2, not 1.
-         * A post-modification of 1 shifts every later element of a long-word
-         * array; the error is silent and cumulative. */
+        /* DST src,Lmem — binutils { "dst", 1,2,2, 0x4E00, 0xFE00, {OP_SRC1,OP_Lmem} }. */
         if ((op & 0xFE00) == 0x4E00) {
             int src = (op >> 8) & 1;
             int64_t v = src ? s->b : s->a;
-            /* [2026-09-20] All Lmem addressing modes through resolve_lmem (the old
-             * code knew *ARx+ and *ARx- only, and ignored CPL for the direct form),
-             * high word AT the address, low word at address ^ 1 (SPRU172C DST
-             * example, AR3 = 0101h: data[0101h] = hi, data[0100h] = lo). */
             uint16_t a = resolve_lmem(s, op);
             v = st_sat(s, v);
             data_write(s, a,                 (uint16_t)((v >> 16) & 0xFFFF));
             data_write(s, (uint16_t)(a ^ 1), (uint16_t)(v & 0xFFFF));
             return 1 + s->lk_used;
         }
-        /* STL/STH src,SHFT,Xmem — binutils { "stl"/"sth", 1,.., 0x9800/0x9A00,
-         * 0xFE00, {OP_SRC1,OP_SHFT,OP_Xmem} }. The SHFT field (bits 3-0) was
-         * ignored, so the stored value had the wrong scale.
-         * Per SPRU172C 4-169/4-172, "syntax 3: when SHFT = 0 the opcode assembles
-         * as syntax 1", so every 0x98/0x9A encountered has SHFT != 0. The SB
-         * demodulator has 4 such sites (0x7694/0x7697 `9a91/9a11`, 0x8217). */
+        /* STL/STH src,SHFT,Xmem — binutils { "stl"/"sth", 1,.., 0x9800/0x9A00, 0xFE00,
+         * {OP_SRC1,OP_SHFT,OP_Xmem} }. */
         if ((op & 0xFE00) == 0x9800 || (op & 0xFE00) == 0x9A00) {
             uint16_t a = resolve_xmem(s, op);
             int shft = op & 0xF;
@@ -656,9 +428,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return 1;
         }
         /* SUB Smem,16,src[,dst] — binutils { "sub", 1,.., 0x4000, 0xFC00,
-         * {OP_Smem,OP_16,OP_SRC,OPT|OP_DST} }. Two distinct fields: bit 9 = SRC
-         * (source accumulator), bit 8 = DST. Bit 9 was ignored, so the
-         * subtraction always started from the same accumulator. */
+         * {OP_Smem,OP_16,OP_SRC,OPT|OP_DST} }. */
         if ((op & 0xFC00) == 0x4000) {
             bool ind2; uint16_t a = resolve_smem(s, op, &ind2);
             uint16_t v = data_read(s, a);
@@ -668,9 +438,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             if (dstb) s->b = sext40(r); else s->a = sext40(r);
             return 1 + s->lk_used;
         }
-        /* STL B,ASM,Smem — binutils { "stl", 1,..., 0x8400, 0xFE00 } also covers
-         * 0x85 (src = B); was decoded as a 2-word MVPD. Exact mirror of the
-         * already validated 0x84 handler. */
         if ((op & 0xFF00) == 0x8500) {
             bool ind2; uint16_t a = resolve_smem(s, op, &ind2);
             int shift = asm_shift(s);
@@ -680,8 +447,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, a, (uint16_t)(v & 0xFFFF));
             return 1 + s->lk_used;
         }
-        /* ST TRN,Smem — binutils { "st", 1,..., 0x8D00, 0xFF00 }; was decoded as
-         * a 2-word MVDD. */
         if ((op & 0xFF00) == 0x8D00) {
             bool ind2; uint16_t a = resolve_smem(s, op, &ind2);
             data_write(s, a, s->trn);
@@ -689,28 +454,11 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         }
     }
 
-
-    /* DISP-TRACE (CALYPSO_DEBUG=DISP-TRACE): traces the task dispatcher
-     * 0x8341..0x8353, which computes the CALAD target (0x8353 = CALAD A). When it
-     * fails, A_L ends up at 0x70c3 instead of an entry of the branch table at
-     * 0x8359 (B 0x8365/0x8394/...). A at the ENTRY (0x8341) is the index
-     * preloaded by the caller (task selector / d_task_md): if A is already
-     * garbage there, the fault is upstream and the dispatcher is innocent. */
-
-    /* Coarse default: any MMR write happening inside this opcode handler
-     * gets attributed to the opcode family so we can read the trace. */
-
-
     switch (hi4) {
     case 0xF:
         /* 0xF --- large group: branches, misc, short immediates */
         if (op == 0xF495) return consumed + s->lk_used;  /* NOP */
 
-        /* XC n, cond — Execute Conditionally (SPRU172C p.4-198)
-         * Opcode: 1111 11N1 CCCCCCCC
-         * 0xFDxx = XC 1, cond (N=0, execute next 1 instruction)
-         * 0xFFxx = XC 2, cond (N=1, execute next 2 instructions)
-         * If condition true: execute normally. If false: skip n instructions. */
         if (hi8 == 0xFD || hi8 == 0xFF) {
             int n_insns = (hi8 == 0xFF) ? 2 : 1;
             uint8_t cc = op & 0xFF;
@@ -718,9 +466,9 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             /* Evaluate condition code per SPRU172C condition table */
             /* Conditions can be combined (OR'd bits), but common single conditions: */
             if (cc == 0x00)      cond = true;                          /* UNC */
-            else if (cc == 0x0C) cond = (s->st0 & ST0_C) != 0;       /* C */
-            else if (cc == 0x08) cond = !(s->st0 & ST0_C);            /* NC */
-            else if (cc == 0x30) cond = (s->st0 & ST0_TC) != 0;       /* TC */
+            else if (cc == 0x0C) cond = (s->st0 & ST0_C) != 0;
+            else if (cc == 0x08) cond = !(s->st0 & ST0_C);
+            else if (cc == 0x30) cond = (s->st0 & ST0_TC) != 0;
             else if (cc == 0x20) cond = !(s->st0 & ST0_TC);           /* NTC */
             else if (cc == 0x45) cond = (sext40(s->a) == 0);          /* AEQ */
             else if (cc == 0x44) cond = (sext40(s->a) != 0);          /* ANEQ */
@@ -771,49 +519,21 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
 
         /* F4E2 = BACC A, F5E2 = BACC B (per tic54x-opc.c, mask 0xFEFF) */
         /* F4E3 = CALA A, F5E3 = CALA B — push next-PC, jump to acc low 16 bits */
-        /* DYN-CALL tracer: targets are computed at runtime, invisible to static
-         * disasm. Log every BACC/CALA, plus an extra hot tag when the target
-         * lands in any FB-det zone (PROM0 0x77xx-0x79xx, 0x88xx, 0xa0xx-0xa1xx). */
         if (op == 0xF4E2 || op == 0xF5E2 || op == 0xF4E3 || op == 0xF5E3) {
             int is_b = (op & 0x0100) != 0;
             int is_call = (op & 1) != 0;
             uint16_t tgt = (uint16_t)((is_b ? s->b : s->a) & 0xFFFF);
             uint16_t src_pc = s->pc;
-            /* [bacc-soi] DSP stuck at 0x01f6 (DARAM copy of PROM0 0x71f6, `bacc a` with A=0x01f6),
-             * busy 120000 insn/frame: the path leading there, once. */
-            /* [liste-tache] the PROM0 dispatcher 0xbc2e..0xbc36 calls a 0-terminated list of routines;
-             * the list comes from be3e: base (0xde27/0xde57, b928) + data[0x3fba]*12 + data[0x4365]/2.
-             * A list read outside the table yields entries such as 0x01f6 (DROM coefficients). Logged:
-             * every call outside the ROM, and the first 40 after entering dedicated mode. */
             if (is_call && src_pc == 0xbc36) {
                 bool hors_rom = tgt < 0x7000;
-                /* GUARD: END OF LIST ON AN ENTRY OUTSIDE THE ROM. At every end of TCH, 0xb456 resets the
-                 * TCH state data[0x3fba] to -1 and the dispatcher runs once more on base + (-1)*12:
-                 * entries 0x1b04, 0x5213 then 0x01f6 (`bacc a` onto itself, [bacc-soi]) -> DSP busy
-                 * forever, 25 ms per frame, 1000+ frames late. A task routine is always in the ROM: an
-                 * entry outside the ROM is treated as the 0 that terminates the list (exit through the
-                 * `bc pmad,aeq` of 0xbc32, pmad at 0xbc33). CALYPSO_C54X_GARDE_LISTE=0 disables. */
-                if (/*FIGE*/(hors_rom != 0)) {
+                if ((hors_rom != 0)) {
                     uint16_t sortie = s->prog[0xbc33];
                     s->pc = sortie;
                     return 0;
                 }
             }
-            /* FB-ENERGY reroute: the live FB dispatch (CALA at 0xb01e) resolves to
-             * the SYMBOL correlator 0x8d00 / stub 0xab38, which never touches the
-             * IQ buffer 0x2a00 nor the 0xa076 kernel. The CALA is redirected to
-             * the FB ENERGY correlator entry 0x94f5 (0x9500 sets AR4=0x2a00 ->
-             * f274 a033 -> a040 -> f273 a076). On that path AR5=0x2c00 is the
-             * reference and the IQ 0x2a00 sits in AR4/AR1, NOT in AR5.
-             * Gate CALYPSO_FB_ENERGY; entry override CALYPSO_FB_CORR_ENTRY. */
-            /* Self-CALA black hole: fires ONCE when a CALA targets its own PC in
-             * 0x7000-0x70FF (the 0x70c3 black hole). Reports the inherited DP, the
-             * LUT slot read by the dispatcher at 0x834d (ea and value), and the
-             * POPM ST0 and LDP that set that DP: the whole culprit chain in one
-             * line, unlike DISP-TRACE. */
-            /* When OVLY=1 and src_pc in [0x80, 0x2800], the executed opcode
-             * comes from data[] (DARAM), not prog[]. Reflect this in the
-             * dump so we see the *actual* bytes that drove the CALA. */
+            /* When OVLY=1 and src_pc in [0x80, 0x2800], the executed opcode comes from data[]
+             * (DARAM), not prog[]. */
             if (is_call) {
                 uint16_t ret_pc = src_pc + 1;
                 s->sp = (s->sp - 1) & 0xFFFF;
@@ -822,19 +542,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             s->pc = tgt;
             return 0;
         }
-        /* F4E6 = FBACC A   FL_FAR  (far branch on acc, no push, no delay)
-         * F4E7 = FCALA A   FL_FAR  (far call on acc, pushes 2 words, no delay)
-         * F5E6 = FBACC B / F5E7 = FCALA B  (accumulator B variants)
-         *
-         * Per binutils tic54x-opc.c (FL_FAR flag) and SPRU172C:
-         *   XPC = A(22:16), PC = A(15:0). FCALA pushes XPC then ret_pc (PC+1),
-         *   the order FRET (F4E4) expects when popping PC first, then XPC.
-         * Same semantics as the existing FCALAD/FBACCD (F6E6/F6E7), without the
-         * delay slots.
-         *
-         * ⚠️ This test must stay AHEAD of the F4E0-F4FF block below, which would
-         * otherwise swallow these four opcodes as NOPs and derail control flow
-         * silently. */
         if (op == 0xF4E6 || op == 0xF4E7 || op == 0xF5E6 || op == 0xF5E7) {
             int is_b    = (op & 0x0100) != 0;
             int is_call = (op & 1) != 0;
@@ -850,15 +557,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             s->pc  = tgt;
             return 0;
         }
-        /* F4E0-F4FF catch-all: NOP by default, except for the opcodes in that
-         * range that have their own handler -- F4E1 IDLE 1, F4E2 BACC A,
-         * F4E3 CALA A, F4E4 FRET, F4E6 FBACC, F4E7 FCALA, F4EB RETE.
-         * ⚠️ Without the F4E1 exception, IDLE 1 is silently swallowed as a NOP,
-         * the DSP never raises s->idle, the IRQ handler never dispatches and
-         * INTM stays stuck at 1. */
-        /* FIX_RETF — F49B RETF (binutils 0xF49B exact; SPRU172C p.4-147):
-         * (RTN = TOS) -> PC, SP+1 -> SP, 0 -> INTM. It was not decoded at all
-         * and fell through as a 1-word NOP. No F49B word in PROM0..3/PDROM. */
         if (op == 0xF49B) {
             s->pc = data_read(s, s->sp);
             s->sp = (s->sp + 1) & 0xFFFF;
@@ -869,81 +567,29 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             op != 0xF4E1 && op != 0xF4E4 && op != 0xF4E5 && op != 0xF4EB) {
             return consumed + s->lk_used;
         }
-        /* F4EB = RETE (return from interrupt). Pop PC, pop XPC iff APTS=1.
-         * Symmetric with c54x_interrupt_ex push order. */
+        /* F4EB = RETE (return from interrupt). */
         if (op == 0xF4EB) {
-            /* @BEQUILLE — CALYPSO_RETE_POP2 (default 0).
-             *
-             * Both interrupt entry paths in calypso_c54x.c push UNCONDITIONALLY:
-             *     s->sp--; data_write(s, s->sp, s->pc + 1);
-             *     s->sp--; data_write(s, s->sp, s->xpc);
-             *     g_sp_ledger.net_words += 2;
-             * so entry is always 2 words, while the pop below stayed conditional on
-             * a heuristic (does the top of stack look like an XPC?). An
-             * unconditional push against a guessed pop cannot be symmetric in every
-             * case.
-             *
-             * [2026-07-30] Reference bench, no crutch enabled:
-             *   ORPHAN-RETURN pc=0x0107 op=0xf4eb SP=0x5aa8 -> ret_tgt=0xddfb
-             *   net_words=-18880, i.e. -4 words PER FRAME (events spaced 65536
-             *   instructions apart), reported as over-pop above SP_base. 0x0107 is
-             *   the return of the frame interrupt itself, so the context is damaged
-             *   once per frame and no task survives from one frame to the next.
-             *
-             * masks   : the asymmetry itself. =1 pops 2 words unconditionally, an
-             *           exact mirror of the entry.
-             * remove  : once the default is flipped. It stays 0 for now because it
-             *           changes the interrupt return of every profile; validate
-             *           with CALYPSO_RETE_POP2=1 and CALYPSO_ORPHAN=1, where the
-             *           ORPHAN probe must go silent and net_words stay bounded.
-             */
             uint16_t top = data_read(s, s->sp);
-            if (top <= 3) {          /* historical heuristic */
+            if (top <= 3) {
                 s->xpc = top & 3; s->sp++;
             }
             uint16_t ra = data_read(s, s->sp); s->sp++;   /* pop PC */
             s->st1 &= ~ST1_INTM;
-            
 
-            /* RETE-AUDIT (CALYPSO_RETE_AUDIT=1, default 0).
-             *
-             * Are there MORE RETURNS THAN ENTRIES? Interrupt entry pushes 2 words
-             * and RETE pops 2, so equal counts balance exactly. ORPHAN however
-             * measures a constant over-pop of -4 words per frame: a RETE executed
-             * without a preceding interrupt pops 2 words nobody pushed, and two
-             * such per frame give exactly -4.
-             *
-             * Both sides are counted here and the gap printed; `irq_entries` is
-             * already kept by the ledger at each real dispatch. Capped at one line
-             * every 500 RETE, 40 lines total.
-             */
-            /* net_words comes from the SP ring, fed only under C54X_SONDES:
-             * the probe follows the same switch. */
                 if (g_vec28_tracing) {
                     g_vec28_trace_pops++;
                     if (s->sp >= (uint16_t)(g_vec28_sp_entry + 2)) {
                         g_vec28_tracing = false;
                     }
                 }
-            /* INT3-CYCLE-TRACE end-good hook NOT here : firmware exits ISR via
-             * POPM ST1 + RCD (not RETE 0xF4EB), so this path is dead. Hook
-             * moved to generic INTM 1→0 detector below — catches all idioms. */
             s->pc = ra; return 0;
         }
-        /* 0xF4E4 = FRET (far return). Pops PC and XPC unconditionally.
-         * Per binutils tic54x-opc.c (FL_FAR flag) and SPRU172C Table 2-15:
-         *   FRET[D]: XPC = TOS, ++SP, PC = TOS, ++SP
-         * Symmetric with the FCALL/FCALLD push, which is unconditional too.
-         * ⚠️ The pop must NOT be made conditional on PMST bit 4: that bit is AVIS
-         * (address visibility) per SPRU131G, not APTS, and has no stack
-         * semantics. Gating on it made FRET skip the XPC pop when AVIS=0 and
-         * unbalanced the stack against FCALL FAR, which always pushes 2. */
+        /* 0xF4E4 = FRET (far return). */
         if (op == 0xF4E4 || op == 0xF4E5) {
-            /* F4E5 = FRETE: same pop, plus 0 -> INTM (SPRU172C). It used to fall
-             * into the F4E0-F4FF NOP catch-all; no PROM0..3 site uses it. */
+            /* F4E5 = FRETE: same pop, plus 0 -> INTM (SPRU172C). */
             uint16_t ra, nx;
             nx = data_read(s, s->sp); s->sp++;   /* TOS -> XPC */
-            ra = data_read(s, s->sp); s->sp++;   /* TOS -> PC  */
+            ra = data_read(s, s->sp); s->sp++;   /* TOS -> PC */
             if (op == 0xF4E5) s->st1 &= ~ST1_INTM;
                 if (g_vec28_tracing) {
                     g_vec28_trace_pops++;
@@ -964,14 +610,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             s->idle_vu = true;
             return 0;
         }
-        /* ================================================================
-         * F[4-7]xx generic accumulator family — promoted from F4 block
-         * to handle F5/F6/F7 variants. Handlers use bits 8/9 for src/dst,
-         * with masks FCE0/FCFF/FEFF naturally covering all 4 combinations
-         * (A->A, B->A, A->B, B->B). The matching handler bodies remain
-         * inside the F4 block as dead code (never reached for arith ops
-         * because of the early return here). 2026-04-28.
-         * ================================================================ */
+        /* F[4-7]xx generic accumulator family — promoted from F4 block to handle F5/F6/F7 variants. */
             /* F483/F583: SAT src (mask FEFF, 1 word) */
             if ((op & 0xFEFF) == 0xF483) {
                 int src = (op >> 8) & 1;
@@ -986,7 +625,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
 
             /* F484/F584: NEG src[,dst] (mask FCFF, 1 word) */
             if ((op & 0xFCFF) == 0xF484) {
-                int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int64_t val = sext40(src ? s->b : s->a);
                 c54x_neg_abs_ovf(s, dst, -val);   /* exact: 2^39 for 80 0000 0000h */
                 return consumed + s->lk_used;
@@ -994,22 +633,14 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
 
             /* F485/F585: ABS src[,dst] (mask FCFF, 1 word) */
             if ((op & 0xFCFF) == 0xF485) {
-                int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int64_t val = sext40(src ? s->b : s->a);
                 if (val < 0) val = -val;
                 c54x_neg_abs_ovf(s, dst, val);
                 return consumed + s->lk_used;
             }
 
-            /* F48C/F58C: MPYA dst (mask FEFF, 1 word).
-             * SPRU172C: `MPYA dst` -> dst = T x A(32-16). It ASSIGNS, it does not
-             * accumulate; MAC accumulates, MPY/MPYA assigns. The Smem form
-             * `MPYA Smem` (0x3100) and `SQUR A,dst` (0xF48D) below both assign too.
-             * [2026-08-22] Where accumulating bites: the TOA chain in PROM0
-             *   0x7944 add *AR4,A ; 0x7945 sub #2,A ; 0x7947 mpya A ; 0x7948 add B
-             *   ... 0x795a stl B -> a_sync_demod[D_TOA]
-             * A is non-zero at 0x7947, so accumulating falsifies the published TOA.
-             * (At 0x7920 `mpya B` the difference is nil: B holds d_fb_mode = 0.) */
+            /* F48C/F58C: MPYA dst (mask FEFF, 1 word). */
             if ((op & 0xFEFF) == 0xF48C) {
                 int dst = (op >> 8) & 1;
                 int64_t prod = (int64_t)(int16_t)s->t * (int64_t)(int16_t)((s->a >> 16) & 0xFFFF);
@@ -1028,8 +659,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
 
-            /* F48E/F58E: EXP src (mask FEFF, 1 word)
-             * Count leading sign bits of accumulator, store in T */
+            /* F48E/F58E: EXP src (mask FEFF, 1 word) Count leading sign bits of accumulator, store
+             * in T */
             if ((op & 0xFEFF) == 0xF48E) {
                 int src = (op >> 8) & 1;
                 int64_t val = sext40(src ? s->b : s->a);
@@ -1050,55 +681,29 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
 
-            /* F486/F586: MAX src (mask FEFF, 1 word) — keep max of A,B.
-             * binutils tic54x-opc.c: "max" 1,1,1, 0xF486, 0xFEFF (0xF492 is roltc).
-             */
+            /* F486/F586: MAX src (mask FEFF, 1 word) — keep max of A,B. */
             if ((op & 0xFEFF) == 0xF486) {
-                /* FIX_MAXMIN_DST — MAX dst, bit 8 (0=A, 1=B). SPRU172C 4-99:
-                 * dst = max(A,B); C=0 when the max is A, C=1 otherwise.
-                 * ⚠️ Ignoring the destination bit and always writing A means
-                 * `max B` never updates B. [2026-09-17] That froze the argmax of
-                 * the SCH correlator (0x84e8 `max B`, B stayed 0): the peak landed
-                 * at the edge (index 43), the 78 bits were misframed and the SB CRC
-                 * failed. */
                 int64_t sa = sext40(s->a), sb = sext40(s->b);
-                int a_is_max = (sa > sb);     /* [2026-09-21] equal: dst = B, C = 1 (isa_test 128 for MIN) */
+                int a_is_max = (sa > sb);
                 int64_t mx = a_is_max ? sa : sb;
                 if ((op >> 8) & 1) s->b = sext40(mx); else s->a = sext40(mx);
                 if (a_is_max) s->st0 &= ~ST0_C; else s->st0 |= ST0_C;
                 return consumed + s->lk_used;
             }
 
-            /* F487/F587: MIN src (mask FEFF, 1 word) — keep min of A,B.
-             * binutils: "min" 1,1,1, 0xF487, 0xFEFF (0xF493 is cmpl). */
+            /* F487/F587: MIN src (mask FEFF, 1 word) — keep min of A,B. */
             if ((op & 0xFEFF) == 0xF487) {
-                /* FIX_MAXMIN_DST — MIN dst, bit 8. SPRU172C 4-100:
-                 * dst = min(A,B); C=0 when the min is A, C=1 otherwise. Same
-                 * destination bit as MAX above. */
                 int64_t sa = sext40(s->a), sb = sext40(s->b);
-                int a_is_min = (sa < sb);     /* [2026-09-21] equal: dst = B, C = 1 (isa_test 128) */
+                int a_is_min = (sa < sb);
                 int64_t mn = a_is_min ? sa : sb;
                 if ((op >> 8) & 1) s->b = sext40(mn); else s->a = sext40(mn);
                 if (a_is_min) s->st0 &= ~ST0_C; else s->st0 |= ST0_C;
                 return consumed + s->lk_used;
             }
 
-            /* ⛔ The MAC/MACR/MASR/MACA/MASA/MACAR/MPYA/LD-T/LD-ASM and BITT
-             * handlers do NOT belong here. Their opcodes have hi4 = 2 or 3, so
-             * inside `case 0xF:` they are unreachable. The live bodies are in
-             * c54x_mac_bit_family() (called from `case 0x2:` and `case 0x3:`) and,
-             * for BITT, in `case 0x3:` under FIX_BITT_CASE3. Do not move them
-             * back: they would be dead code again, and any probe placed with them
-             * would go silent without saying so. */
-
-            /* F492/F592: ROLTC src (rotate left through TC, mask FEFF, 1 word).
-             * binutils: "roltc" 1,1,1, 0xF492, 0xFEFF.
-             * SPRU172C semantics: src bit 31 -> TC, src << 1, src bit 0 <- old TC. */
+            /* F492/F592: ROLTC src (rotate left through TC, mask FEFF, 1 word). */
             if ((op & 0xFEFF) == 0xF492) {
-                /* SPRU172C 4-149: 32-bit rotate. (TC) -> src(0); src(30-0) -> src(31-1);
-                 * src(31) -> C (the CARRY, TC is only read); 0 -> src(39-32).
-                 * [2026-09-20] Was a 40-bit rotate that wrote bit 31 back into TC.
-                 * Example ROLTC A, A = 00 0000 5555, TC = 1 -> 00 0000 AAAB, C = 0. */
+                /* SPRU172C 4-149: 32-bit rotate. */
                 int src = (op >> 8) & 1;
                 int64_t *acc = src ? &s->b : &s->a;
                 int64_t v = *acc & 0xFFFFFFFFLL;
@@ -1106,12 +711,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 int old_tc = (s->st0 & ST0_TC) ? 1 : 0;
                 *acc = (int64_t)(((uint32_t)v << 1) | (uint32_t)old_tc);
                 if (new_tc) s->st0 |= ST0_C; else s->st0 &= ~ST0_C;
-                /* BITT-WATCH, leg 2 of 2 (same gate and window as leg 1 in the
-                 * BITT handler). Shows whether the TC set by `bitt` really enters
-                 * the accumulator: `after` must equal `before<<1 | old_tc`. An
-                 * old_tc always 0 while leg 1 counts TC=1 means TC is overwritten
-                 * between the two; both legs seeing TC=0 means the source is empty
-                 * and the fault is upstream. */
                 return consumed + s->lk_used;
             }
 
@@ -1125,40 +724,15 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
 
-            /* F48F/F58F: NORM src[, dst] (mask FEFF, 1 word)
-             * Per SPRU172C p.4-118: if the two MSBs of src accumulator
-             * are different (not sign-extended), shift src left by 1
-             * and decrement T. Otherwise do nothing. Used by the FB-det
-             * correlator to normalize results; the loop exits when
-             * NORM stops shifting (MSBs match = value is normalized). */
-            /* FIX_NORM_SD — NORM is `norm src[,dst]`, opcode 0xF48F mask 0xFCFF
-             * (tic54x-opc.c): bit 9 = src, bit 8 = dst, hence FOUR encodings
-             * F48F/F58F/F68F/F78F. A 0xFEFF mask catches only F48F/F58F and reads
-             * F58F as NORM B where it is NORM A,B, while F68F/F78F fall into the
-             * F7 "LD #k8" block, which does not exist in this ISA.
-             * [2026-09-17] Measured with c54x_exe --arm, step by step: 0x75cf
-             * `f78f` NORM B wrote T=0xff8f, BRC became 0xff88 and the FB division
-             * (0x75db SUBC) ran 65000 times per frame. PROM0..3 hold 78 x f78f and
-             * 157 x f48f. */
             if ((op & 0xFCFF) == 0xF48F) {
                 int src, dst;
                 c54x_f4_srcdst(op, &src, &dst);
                 int64_t val = sext40(src ? s->b : s->a);
                 int bit39 = (val >> 39) & 1;
                 int bit38 = (val >> 38) & 1;
-                /* FIX_NORM_T — a real C54x NORM shifts the accumulator by T (the
-                 * exponent produced by EXP) in one cycle and does NOT write T
-                 * (SPRU172C). Shifting by 1 bit and decrementing T instead leaves
-                 * isolated exp;norm pairs (correlator reference 0x796c/0x796d, SNR
-                 * division 0x79b1) never rescaled to full scale: the reference
-                 * collapses to {0,-1} and the SNR is tiny. The firmware confirms
-                 * it: 0x79ca stores #1 into T then runs `rptb norm A`, a
-                 * data-dependent variable shift that only makes sense if NORM
-                 * shifts by T. */
                 {
-                    /* SPRU172C 4-122: the shift is T(5-0), a 6-bit two's complement
-                     * count (-16..31). Example NORM B, A with T = 0FF9h shifts by
-                     * 39h = -7, not by 4089. */
+                    /* SPRU172C 4-122: the shift is T(5-0), a 6-bit two's complement count
+                     * (-16..31). */
                     int t = s->t & 0x3F;
                     if (t & 0x20) t -= 64;
                     if (t >= 0) val = sext40(val << t);
@@ -1172,8 +746,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
 
             /* F490/F590: ROR src (mask FEFF, 1 word) */
             if ((op & 0xFEFF) == 0xF490) {
-                /* SPRU172C 4-150: 32-bit rotate. C -> src(31); src(31-1) -> src(30-0);
-                 * src(0) -> C; 0 -> src(39-32). [2026-09-20] Was a 40-bit rotate. */
+                /* SPRU172C 4-150: 32-bit rotate. */
                 int src = (op >> 8) & 1;
                 int64_t *acc = src ? &s->b : &s->a;
                 uint32_t v = (uint32_t)(*acc & 0xFFFFFFFFULL);
@@ -1186,9 +759,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
 
             /* F491/F591: ROL src (mask FEFF, 1 word) */
             if ((op & 0xFEFF) == 0xF491) {
-                /* SPRU172C 4-148: 32-bit rotate. C -> src(0); src(30-0) -> src(31-1);
-                 * src(31) -> C; 0 -> src(39-32). [2026-09-20] Was a 40-bit rotate:
-                 * example ROL A with A = 00 B000 1234, C = 0 gives 00 6000 2468, C = 1. */
+                /* SPRU172C 4-148: 32-bit rotate. */
                 int src = (op >> 8) & 1;
                 int64_t *acc = src ? &s->b : &s->a;
                 uint32_t v = (uint32_t)(*acc & 0xFFFFFFFFULL);
@@ -1199,14 +770,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
 
-            /* F488-F48B (mask FCFF, 1 word): MACA T,src[,dst] / MACAR / MASA T / MASAR.
-             * SPRU172C 4-86, 4-95: dst = src +/- T x A(32-16), rounded for the R
-             * forms. The multiplier is ALWAYS A's high word, whatever src is, and
-             * the base is src (not dst). [2026-09-20] The old MACA multiplied T by
-             * src's high word and accumulated into dst; MACAR/MASA/MASAR had no
-             * handler and fell into the F7 "LD #k8" block, which wrote T. Manual
-             * example MACA T, B, B (A=1234 0000, B=2 0000, T=0444, FRCT=1) gives
-             * B = 00 009D 4BA0. */
+            /* F488-F48B (mask FCFF, 1 word): MACA T,src[,dst] / MACAR / MASA T / MASAR. */
             if ((op & 0xFCFC) == 0xF488) {
                 int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int64_t ahi  = (int64_t)(int16_t)((s->a >> 16) & 0xFFFF);
@@ -1219,24 +783,19 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
 
-            /* F493/F593: CMPL src (complement, mask FCFF, 1 word). binutils:
-             * "cmpl" 1,1,2, 0xF493, 0xFCFF, {OP_SRC,OPT|OP_DST}. The FCFF mask
-             * (not FEFF) is what admits the SRC=B variant through bit 9. */
+            /* F493/F593: CMPL src (complement, mask FCFF, 1 word). */
             if ((op & 0xFCFF) == 0xF493) {
-                /* [2026-10-15] src = bit 9, dst = bit 8 (c54x_f4_srcdst, binutils
-                 * SRC/DST), as for NEG/ABS/RND: `CMPL A, B` (F593) complemented
-                 * B into B. isa_test 39. The ROM only uses F493 (src = dst = A). */
+                /* src = bit 9, dst = bit 8 (c54x_f4_srcdst, binutils SRC/DST), as for NEG/ABS/RND:
+                 * `CMPL A, B` (F593) complemented B into B. */
                 int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int64_t v = sext40(~(src ? s->b : s->a) & 0xFFFFFFFFFFULL);
                 if (dst) s->b = v; else s->a = v;
                 return consumed + s->lk_used;
             }
 
-            /* F49F/F59F: RND src (round, mask FCFF, 1 word). binutils:
-             * "rnd" 1,1,2, 0xF49F, 0xFCFF, {OP_SRC,OPT|OP_DST}. */
+            /* F49F/F59F: RND src (round, mask FCFF, 1 word). */
             if ((op & 0xFCFF) == 0xF49F) {
-                /* [2026-09-21] src/dst bits as for NEG/ABS (c54x_f4_srcdst):
-                 * `RND A, B` (F59F) rounded B into B. isa_test 170. */
+                /* src/dst bits as for NEG/ABS (c54x_f4_srcdst): `RND A, B` (F59F) rounded B into B. */
                 int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int64_t v = sext40((src ? s->b : s->a) + 0x8000);
                 if (dst) s->b = v; else s->a = v;
@@ -1245,12 +804,9 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
 
             /* F480/F580: ADD src,ASM,dst (mask FCFF, 1 word) */
             if ((op & 0xFCFF) == 0xF480) {
-                int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int64_t sv = sext40(src ? s->b : s->a);
-                /* ADD src,ASM,dst: dst = dst + (src << ASM) (SPRU172C). The ROM's FR encoder (RPE,
-                 * PDROM 0xeac1 `add b,asm,a` = xM << (6 - exp)) relies on the ASM shift; without it
-                 * every pulse comes out at 3/4 (~0) and uplink speech is reduced to noise.
-                 * CALYPSO_ADDASM_ANCIEN=1: shift ignored. */
+                /* ADD src,ASM,dst: dst = dst + (src << ASM) (SPRU172C). */
                 { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
                 if (dst) s->b = sext40(s->b + sv); else s->a = sext40(s->a + sv);
                 return consumed + s->lk_used;
@@ -1258,36 +814,23 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
 
             /* F481/F581: SUB src,ASM,dst (mask FCFF, 1 word) */
             if ((op & 0xFCFF) == 0xF481) {
-                int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int64_t sv = sext40(src ? s->b : s->a);
-                /* SUB src,ASM,dst: dst = dst - (src << ASM) (SPRU172C). Same ASM shift as ADD
-                 * src,ASM,dst above (the ROM's FR encoder relies on it).
-                 * CALYPSO_ADDASM_ANCIEN=1: shift ignored. */
+                /* SUB src,ASM,dst: dst = dst - (src << ASM) (SPRU172C). */
                 { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
                 if (dst) s->b = sext40(s->b - sv); else s->a = sext40(s->a - sv);
                 return consumed + s->lk_used;
             }
 
-            /* F482/F582: LD src,ASM,dst (mask FCFF, 1 word).
-             * The ASM shift (ST1[4:0], two's complement, -16..15; SPRU172C "LD src, ASM [, dst]:
-             * dst = src << ASM") is applied. The ROM's uplink burst transmitter (PROM0 0x8613/0x8625
-             * `ld b,asm` after `ld DP+0x48,asm`) accumulates its bits through this shift; without it
-             * the 16 BULDATA words of the burst all come out as 0xff06.
-             * CALYPSO_LDASM_ANCIEN=1: shift ignored (dst receives src as is). */
+            /* F482/F582: LD src,ASM,dst (mask FCFF, 1 word). */
             if ((op & 0xFCFF) == 0xF482) {
-                int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int64_t sv = sext40(src ? s->b : s->a);
                 { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; }
                 if (dst) s->b = sext40(sv); else s->a = sext40(sv);
                 return consumed + s->lk_used;
             }
 
-            /* CMPR CC, ARx -- binutils tic54x-opc.c {"cmpr", 0xF4A8, mask 0xFCF8, {OP_CC3, OP_ARX}}:
-             * compares ARx (bits 2-0) with AR0, 16 bits unsigned, and sets TC; CC = bits 9-8: 0 EQ, 1 LT,
-             * 2 GT, 3 NEQ (SPRU172C). The ROM's uplink burst transmitter (PROM0 0x8608 `cmpr eq,ar2 ;
-             * rc tc`, AR0 = end of buffer) depends on it: with a stale TC it returns at once and never
-             * writes the 16 BULDATA words of the burst (RACH, NB, TCH). 78 CMPR sites in PROM0.
-             * CALYPSO_CMPR_ANCIEN=1: F4A8-F4AF treated as `unimpl` (NOP, TC unchanged). */
             if ((op & 0xFCF8) == 0xF4A8) {
                 {
                     unsigned cc = (op >> 8) & 3, arx = op & 7;
@@ -1298,32 +841,32 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 }
             }
 
-            /* F4xx accumulator shift/load (1-word, mask FCE0):
-             * F400: ADD src,shift,dst  F420: SUB  F440: LD  F460: SFTA */
+            /* F4xx accumulator shift/load (1-word, mask FCE0): F400: ADD src,shift,dst F420: SUB
+             * F440: LD F460: SFTA */
             if ((op & 0xFCE0) == 0xF400) {
-                int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int shift = op & 0x1F; if (shift > 15) shift -= 32;
                 int64_t sv = sext40(src ? s->b : s->a);
                 if (shift >= 0) sv <<= shift; else sv >>= (-shift);
                 int64_t dv = sext40(dst ? s->b : s->a);
-                c54x_carry_add40(s, dv, sv);                     /* [2026-09-21] isa_test 6 */
+                c54x_carry_add40(s, dv, sv);
                 if (dst) s->b = sext40(dv + sv); else s->a = sext40(dv + sv);
                 return consumed + s->lk_used;
             }
 
             if ((op & 0xFCE0) == 0xF420) {
-                int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int shift = op & 0x1F; if (shift > 15) shift -= 32;
                 int64_t sv = sext40(src ? s->b : s->a);
                 if (shift >= 0) sv <<= shift; else sv >>= (-shift);
                 int64_t dv = sext40(dst ? s->b : s->a);
-                c54x_carry_sub40(s, dv, sv);                     /* [2026-09-21] isa_test 227 */
+                c54x_carry_sub40(s, dv, sv);
                 if (dst) s->b = sext40(dv - sv); else s->a = sext40(dv - sv);
                 return consumed + s->lk_used;
             }
 
             if ((op & 0xFCE0) == 0xF440) {
-                int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                int src, dst; c54x_f4_srcdst(op, &src, &dst);
                 int shift = op & 0x1F; if (shift > 15) shift -= 32;
                 int64_t sv = sext40(src ? s->b : s->a);
                 if (shift >= 0) sv <<= shift; else sv >>= (-shift);
@@ -1332,35 +875,16 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
 
             if ((op & 0xFCE0) == 0xF460) {
-                /* SFTA body lives in c54x_sfta_exec() (FIX_SFTA_CARRY): two
-                 * identical sites call it, so a fix applied to one cannot make
-                 * them diverge. */
                 c54x_sfta_exec(s, op);
                 return consumed + s->lk_used;
             }
 
-            /* ⚠️ SFTL must exclude the RSBX/SSBX encodings. Per binutils
-             * tic54x-opc.c, a low-byte high nibble of 0xB (bits 7:4 = 1011) is
-             * ALWAYS rsbx/ssbx for every hi8 in {F4,F5,F6,F7} (bit 9 = ST0/ST1,
-             * bit 8 = rsbx/ssbx) and NEVER a legal SFTL shift amount. The 0xFCE0
-             * mask below leaves bit 4 don't-care and is not keyed on hi8, so
-             * without the explicit exclusion it swallows 0xF4Bx/F5Bx/F6Bx/F7Bx
-             * (including RSBX INTM=0xF6BB and SSBX INTM=0xF7BB) as a bogus
-             * accumulator shift, BEFORE the real hi8==0xF6/0xF7 handlers further
-             * down ever run, and INTM is never cleared.
-             * The exclusion is unconditional. */
-            /* [2026-09-20] 0xF4A0-0xF4A7 is LD #k3, ARP (binutils {"ld", 0xF4A0,
-             * 0xFFF8, {OP_k3, OP_ARP}}), NOT an SFTL: SFTL is 0xF0E0/0xFCE0 and is
-             * handled with AND/OR/XOR src,shift,dst. Manual example LD 3, ARP -> ARP = 3. */
             if ((op & 0xFFF8) == 0xF4A0) {
                 s->st0 = (s->st0 & ~ST0_ARP_MASK) | ((op & 7) << ST0_ARP_SHIFT);
                 return consumed + s->lk_used;
             }
 
-        /* F494/F594: SFTC src (mask FEFF, 1 word).
-         * Per SPRU172C p.4-264: shift src left by 1 if src(31)==src(30)
-         * and src!=0. Used by FB-det normalisation around PC=0x10e5..0x10f4
-         * — without it the correlator sums never normalise. */
+        /* F494/F594: SFTC src (mask FEFF, 1 word). */
         if ((op & 0xFEFF) == 0xF494) {
             int src = (op >> 8) & 1;
             int64_t *acc = src ? &s->b : &s->a;
@@ -1374,16 +898,14 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         }
 
         if (hi8 == 0xF4) {
-            /* F4xx: unconditional branch/call and special instructions.
-             * Some F4xx instructions are 1-word (FRET, FRETE, RETE, TRAP, NOP, etc.)
-             * Must check specific opcodes BEFORE the 2-word switch. */
+            /* F4xx: unconditional branch/call and special instructions. */
 
             /* NOP — F495 per SPRU172C p.4-121 */
             if (op == 0xF495) {
                 return 1; /* 1-word NOP */
             }
-            /* TRAP K — F4C0-F4DF per SPRU172C p.4-195:
-             * SP-1, PC+1 → TOS, vector(IPTR*128 + K*4) → PC */
+            /* TRAP K — F4C0-F4DF per SPRU172C p.4-195: SP-1, PC+1 → TOS, vector(IPTR*128 + K*4) →
+             * PC */
             if ((op & 0xFFE0) == 0xF4C0) {
                 int k = op & 0x1F;
                 s->sp--;
@@ -1393,8 +915,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return 0;
             }
 
-            /* F4xx arithmetic instructions (1-word, per tic54x-opc.c).
-             * These MUST be checked before the 2-word branch/call switch. */
+            /* F4xx arithmetic instructions (1-word, per tic54x-opc.c). */
             {
                 /* F483/F583: SAT src (mask FEFF, 1 word) */
                 if ((op & 0xFEFF) == 0xF483) {
@@ -1407,21 +928,20 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 }
                 /* F484/F584: NEG src[,dst] (mask FCFF, 1 word) */
                 if ((op & 0xFCFF) == 0xF484) {
-                    int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                    int src, dst; c54x_f4_srcdst(op, &src, &dst);
                     int64_t val = sext40(src ? s->b : s->a);
                     if (dst) s->b = sext40(-val); else s->a = sext40(-val);
                     return consumed + s->lk_used;
                 }
                 /* F485/F585: ABS src[,dst] (mask FCFF, 1 word) */
                 if ((op & 0xFCFF) == 0xF485) {
-                    int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                    int src, dst; c54x_f4_srcdst(op, &src, &dst);
                     int64_t val = sext40(src ? s->b : s->a);
                     if (val < 0) val = -val;
                     if (dst) s->b = sext40(val); else s->a = sext40(val);
                     return consumed + s->lk_used;
                 }
-                /* F48C/F58C: MPYA dst (mask FEFF, 1 word)
-                 * Multiply T * A(high), accumulate into dst */
+                /* F48C/F58C: MPYA dst (mask FEFF, 1 word) Multiply T * A(high), accumulate into dst */
                 if ((op & 0xFEFF) == 0xF48C) {
                     int dst = (op >> 8) & 1;
                     int64_t prod = (int64_t)(int16_t)s->t * (int64_t)(int16_t)((s->a >> 16) & 0xFFFF);
@@ -1438,8 +958,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     if (dst) s->b = sext40(prod); else s->a = sext40(prod);
                     return consumed + s->lk_used;
                 }
-                /* F48E/F58E: EXP src (mask FEFF, 1 word)
-                 * Count leading sign bits of accumulator, store in T */
+                /* F48E/F58E: EXP src (mask FEFF, 1 word) Count leading sign bits of accumulator,
+                 * store in T */
                 if ((op & 0xFEFF) == 0xF48E) {
                     int src = (op >> 8) & 1;
                     int64_t val = sext40(src ? s->b : s->a);
@@ -1482,24 +1002,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     else { *acc = sext40(val << 1); }
                     return consumed + s->lk_used;
                 }
-                /* F48F/F58F: NORM src[, dst] (mask FEFF, 1 word)
-                 * Per SPRU172C p.4-118: if the two MSBs of src accumulator
-                 * are different (not sign-extended), shift src left by 1
-                 * and decrement T. Otherwise do nothing. Used by the FB-det
-                 * correlator to normalize results; the loop exits when
-                 * NORM stops shifting (MSBs match = value is normalized). */
-              /* Widened NORM mask. binutils: norm 0xF48F/0xFCFF, {OP_SRC, OP_DST}
-               * -- bit 9 = source, bit 8 = destination, hence FOUR encodings
-               * 0xF48F 0xF58F 0xF68F 0xF78F. A `(op & 0xFEFF)` test frees bit 8
-               * only, so 0xF68F and 0xF78F go undecoded.
-               * [2026-08-23] PROM0 holds 29 NORM, of which 10 were missed: 0x75cf
-               * (the EXP/NORM sequence that builds B just before 0x75d3
-               * STLM B,BRC, hence the absurd BRC and the ~50000-iteration SUBC
-               * loop), 0x796d and 0x79ad (correlator reference, SNR division), and
-               * 0x9a08 0x9a27 0x9a4c in the Viterbi region.
-               * ⚠️ Global effect: correlator, division and Viterbi all shift. */
               if ((op & 0xFCFF) == 0xF48F && (op & 0xFEFF) != 0xF48F) {
-                  /* the two encodings the narrow mask missed */
                   int nsrc = (op >> 9) & 1, ndst = (op >> 8) & 1;
                   int64_t nv = sext40(nsrc ? s->b : s->a);
                   int b39 = (nv >> 39) & 1, b38 = (nv >> 38) & 1;
@@ -1514,8 +1017,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                   int64_t val = sext40(src ? s->b : s->a);
                     int bit39 = (val >> 39) & 1;
                     int bit38 = (val >> 38) & 1;
-                    /* Second copy: NORM shifts by T, not by 1 bit, and does not
-                     * write T. */
                     {
                         int16_t t = (int16_t)s->t;
                         if (t >= 0) val = sext40(val << t);
@@ -1549,7 +1050,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 }
                 /* F488/F588: MACA T,src[,dst] (mask FCFF, 1 word) */
                 if ((op & 0xFCFF) == 0xF488) {
-                    int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                    int src, dst; c54x_f4_srcdst(op, &src, &dst);
                     int64_t prod = (int64_t)(int16_t)s->t * (int64_t)(int16_t)((src ? s->b : s->a) >> 16);
                     if (s->st1 & ST1_FRCT) prod <<= 1;
                     if (dst) s->b = sext40(s->b + prod); else s->a = sext40(s->a + prod);
@@ -1571,38 +1072,31 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 }
                 /* F480/F580: ADD src,ASM,dst (mask FCFF, 1 word) */
                 if ((op & 0xFCFF) == 0xF480) {
-                    int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                    int src, dst; c54x_f4_srcdst(op, &src, &dst);
                     int64_t sv = sext40(src ? s->b : s->a);
-                    /* ADD src,ASM,dst: dst = dst + (src << ASM) (SPRU172C), 2nd copy of the
-                     * handler above (the ROM's FR encoder relies on the ASM shift).
-                     * CALYPSO_ADDASM_ANCIEN=1: shift ignored. */
                     { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
                     if (dst) s->b = sext40(s->b + sv); else s->a = sext40(s->a + sv);
                     return consumed + s->lk_used;
                 }
                 /* F481/F581: SUB src,ASM,dst (mask FCFF, 1 word) */
                 if ((op & 0xFCFF) == 0xF481) {
-                    int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                    int src, dst; c54x_f4_srcdst(op, &src, &dst);
                     int64_t sv = sext40(src ? s->b : s->a);
-                    /* SUB src,ASM,dst: dst = dst - (src << ASM) (SPRU172C), 2nd copy of the
-                     * handler above. CALYPSO_ADDASM_ANCIEN=1: shift ignored. */
                     { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; sv = sext40(sv); }
                     if (dst) s->b = sext40(s->b - sv); else s->a = sext40(s->a - sv);
                     return consumed + s->lk_used;
                 }
-                /* F482/F582: LD src,ASM,dst (mask FCFF, 1 word) -- 2nd copy, same ASM shift as the
-                 * 1st one (see above). */
                 if ((op & 0xFCFF) == 0xF482) {
-                    int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                    int src, dst; c54x_f4_srcdst(op, &src, &dst);
                     int64_t sv = sext40(src ? s->b : s->a);
                     { int sh = asm_shift(s); if (sh >= 0) sv <<= sh; else sv >>= -sh; }
                     if (dst) s->b = sext40(sv); else s->a = sext40(sv);
                     return consumed + s->lk_used;
                 }
-                /* F4xx accumulator shift/load (1-word, mask FCE0):
-                 * F400: ADD src,shift,dst  F420: SUB  F440: LD  F460: SFTA */
+                /* F4xx accumulator shift/load (1-word, mask FCE0): F400: ADD src,shift,dst F420:
+                 * SUB F440: LD F460: SFTA */
                 if ((op & 0xFCE0) == 0xF400) {
-                    int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                    int src, dst; c54x_f4_srcdst(op, &src, &dst);
                     int shift = op & 0x1F; if (shift > 15) shift -= 32;
                     int64_t sv = sext40(src ? s->b : s->a);
                     if (shift >= 0) sv <<= shift; else sv >>= (-shift);
@@ -1610,7 +1104,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     return consumed + s->lk_used;
                 }
                 if ((op & 0xFCE0) == 0xF420) {
-                    int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                    int src, dst; c54x_f4_srcdst(op, &src, &dst);
                     int shift = op & 0x1F; if (shift > 15) shift -= 32;
                     int64_t sv = sext40(src ? s->b : s->a);
                     if (shift >= 0) sv <<= shift; else sv >>= (-shift);
@@ -1618,7 +1112,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     return consumed + s->lk_used;
                 }
                 if ((op & 0xFCE0) == 0xF440) {
-                    int src, dst; c54x_f4_srcdst(op, &src, &dst);   /* FIX_F4XX_SRCDST */
+                    int src, dst; c54x_f4_srcdst(op, &src, &dst);
                     int shift = op & 0x1F; if (shift > 15) shift -= 32;
                     int64_t sv = sext40(src ? s->b : s->a);
                     if (shift >= 0) sv <<= shift; else sv >>= (-shift);
@@ -1626,32 +1120,21 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     return consumed + s->lk_used;
                 }
                 if ((op & 0xFCE0) == 0xF460) {
-                    /* SFTA body lives in c54x_sfta_exec() (FIX_SFTA_CARRY). */
                     c54x_sfta_exec(s, op);
                     return consumed + s->lk_used;
                 }
-                /* ⚠️ Second copy of the SFTL guard, inside the hi8==0xF4 block.
-                 * Here there is NO RSBX/SSBX exclusion, so 0xF4Bx reaches this
-                 * SFTL path and returns before the RSBX handler below. See the
-                 * unconditional guard higher up for the encoding rule (low-byte
-                 * high nibble 0xB is always rsbx/ssbx per tic54x-opc.c, never a
-                 * legal shift amount). */
-                if ((op & 0xFFF8) == 0xF4A0) {      /* LD #k3, ARP (see the first copy) */
+                if ((op & 0xFFF8) == 0xF4A0) {
                     s->st0 = (s->st0 & ~ST0_ARP_MASK) | ((op & 7) << ST0_ARP_SHIFT);
                     return consumed + s->lk_used;
                 }
             }
-                        /* F4Bx: RSBX -- reset bit in ST0 (bit 9=0, bit 8=0).
-             * Per tic54x-opc.c: RSBX 0xF4B0 mask 0xFDF0. */
+                        /* F4Bx: RSBX -- reset bit in ST0 (bit 9=0, bit 8=0). */
             if ((op & 0xFFF0) == 0xF4B0) {
                 int bit = op & 0x0F;
                 s->st0 &= ~(1 << bit);
                 return consumed + s->lk_used;
             }
-            /* F494/F594: SFTC src (mask FEFF, 1 word).
-             * Per SPRU172C p.4-264: shift src left by 1 if src(31)==src(30)
-             * and src!=0. Used by FB-det normalisation around PC=0x10e5..0x10f4
-             * — without it the correlator sums never normalise. */
+            /* F494/F594: SFTC src (mask FEFF, 1 word). */
             if ((op & 0xFEFF) == 0xF494) {
                 int src = (op >> 8) & 1;
                 int64_t *acc = src ? &s->b : &s->a;
@@ -1667,94 +1150,18 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if (hi8 == 0xF0 || hi8 == 0xF1) {
-            /* ═══════════════════════════════════════════════════════════════
-             * FIX_F1XX_ALU_LK — ADD/SUB/LD/AND/OR/XOR #lk with DST=B.
-             *
-             * The long-immediate ALU handlers exist, but they are nested inside
-             * `if (hi8 == 0xF2)` and `if (hi8 == 0xF3)`, so an `0xF1xx` opcode can
-             * never reach them, and this block holds no FCF0/FCE0/FCFF mask test,
-             * only exact matches (F072/F073/F074...). The family with DST=B (bit 8)
-             * was therefore not decoded at all.
-             *
-             * [2026-08-03] Measured with the CHAIN-B05F probe on the task
-             * dispatcher:
-             *     0xb060  LD          A = 0x000018   (correct)
-             *     0xb062  f130 7fff   A = 0x005294   <- A clobbered
-             *     0xb066  f843     -> 0xb077          bailout, 33 of 33 passes
-             * `0xF130` is `AND #0x7fff, A, B` (subop=3, src_b=0 -> A, dst_b=1 -> B):
-             * it must write B and leave A untouched. With the fix, 0xa5cd (RX arming)
-             * runs for the first time, the dispatch chain gets past 0xb066 to 0xb070
-             * and then the CALA; no observable was lost (SI 8 vs 7, camp 46 vs
-             * 30/42, CHAN_REQ 15 vs 10/14).
-             *
-             * ⚠️ Still unexplained: where `0x5294` comes from. It is constant and
-             * independent of the input, and an undecoded opcode should leave A alone
-             * rather than write a constant into it. This fix makes the decoding
-             * correct; it does not prove it was the only cause. If A is still
-             * clobbered with the fix on, the fallback itself is at fault.
-             *
-             * ⚠️ Scope: this touches EVERY 0xF1xx instruction of the firmware, not
-             * just the task dispatcher. The only bench that reaches SMS runs with
-             * CALYPSO_DSP_RUN_C54X=0, so this path is never exercised there.
-             *
-             * The implementation is deliberately a conformant copy of the
-             * `hi8 == 0xF3` branch (mask FCF0): same arithmetic, same shift and
-             * sign handling, same src/dst selection. Any divergence between the two
-             * would be one more bug, not an improvement. */
             if ((op & 0xFCF0) == 0xF000 ||  /* ADD #lk, SHIFT, src, [dst] */
                 (op & 0xFCF0) == 0xF010 ||  /* SUB */
-                (op & 0xFCF0) == 0xF020 ||  /* LD  */
+                (op & 0xFCF0) == 0xF020 ||
                 (op & 0xFCF0) == 0xF030 ||  /* AND */
-                (op & 0xFCF0) == 0xF040 ||  /* OR  */
+                (op & 0xFCF0) == 0xF040 ||
                 (op & 0xFCF0) == 0xF050) {  /* XOR */
                 op2 = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
                 consumed = 2;
                 int subop     = (op >> 4) & 0xF;
                 int shift_raw = op & 0xF;
-                /* [2026-09-20] SHFT is a 4-bit UNSIGNED field (0..15) for all six
-                 * forms, ADD included: SPRU172C 4-4 "ADD #lk [, SHFT], src [, dst]",
-                 * and the manual's own example ADD #4568h, 8, A, B gives
-                 * B = A + (lk << 8). The signed reading turned SHFT=8..15 into a
-                 * right shift. The ISA suite (tools/isa_test) caught it. */
                 int shift     = shift_raw;
-                /* ─────────────────────────────────────────────────────────────
-                 * FIX_LK_SHFT — the shift field of these #lk forms is FOUR bits
-                 * (`op & 0xF`) and must not be given the sign rule of a five-bit
-                 * field: -16..15 does not fit in four bits. At 0x7d19
-                 * (`f02f 0001` = LD #1, SHFT=15, A) the signed reading turns the
-                 * shift into -1, lk_val becomes 1 >> 1 = 0 and the accumulator
-                 * stays zero.
-                 *
-                 * Authority: tic54x-opc.c gives these forms OP_SHFT (unsigned),
-                 * not OP_SHIFT:
-                 *   { "ld",  0xF020, 0xFEF0, {OP_lk, OPT|OP_SHFT,  OP_DST} }
-                 *   { "sub"/"and"/"or"/"xor" ... OPT|OP_SHFT ... }
-                 *   { "add", 0xF000, 0xFCF0, {OP_lk, OPT|OP_SHIFT, ...} }  <- only
-                 * hence the subop 1..5 range: ADD (subop 0) keeps the signed rule.
-                 *
-                 * Physical argument: the sequence is the C54x reciprocal idiom
-                 *     0x7d19  ld   #0x0001, A
-                 *     0x7d1b  sfta A
-                 *     0x7d1c  rpt  #15
-                 *     0x7d1d  subc @0x0b, A     ; 16-step division
-                 * SUBC needs a left-aligned dividend or the quotient is zero by
-                 * construction, so loading 1 in order to shift it RIGHT would make
-                 * the whole block dead. Shifted left by 15: 0x8000 / 0x0481 = 28,
-                 * a Q15 reciprocal, which is what the firmware expects.
-                 *
-                 * [2026-09-19] Validated on the deterministic replay fed with real
-                 * SCH bursts (ptrkrysik capture, BSIC 32):
-                 *   without: 0x7d19 `LD #1,SHFT=15,A` yields A = 0 -> zero dividend
-                 *            -> zero quotient -> zero T -> empty coefficients
-                 *   with:    A = 0x0010000000, quotient 13737 then 11987, and the
-                 *            0x01dbf46a attractor -- reproduced identically by the
-                 *            synthetic fixture and by the real capture -- is gone. */
                 if (subop >= 1 && subop <= 5 && (shift_raw & 0x8)) {
-                    /* Coverage counter: an A/B comparison is only meaningful if
-                     * the fix actually fires on the bench under test. Count the
-                     * cases where it changes the result (shift_raw >= 8, the only
-                     * range where signed and unsigned diverge) and report
-                     * periodically. */
                     shift = shift_raw;          /* OP_SHFT: unsigned, 0..15 */
                 }
                 int src_b     = (op >> 9) & 1;
@@ -1771,32 +1178,19 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 case 0x1: c54x_carry_sub40(s, src, lk_val); result = src - lk_val; break;  /* [retenue] C */   /* SUB */
                 case 0x2: result = lk_val;       break;   /* LD (src ignored) */
                 case 0x3: result = src & lk_val; break;   /* AND */
-                case 0x4: result = src | lk_val; break;   /* OR  */
+                case 0x4: result = src | lk_val; break;
                 case 0x5: result = src ^ lk_val; break;   /* XOR */
                 }
                 if (dst_b) s->b = sext40(result); else s->a = sext40(result);
-                /* Bounded trace, 40 lines: an ISA fix has to be observable
-                 * rather than assumed. */
                 return consumed + s->lk_used;
             }
-            /* ⚠️ Do not add a catch-all `if (hi8 == 0xF1) { FIRS }` here: per
-             * binutils tic54x-opc.c the real FIRS is 0xE000 mask 0xFF00, handled
-             * in the 0xE0 case, never 0xF1xx. A catch-all doing
-             * `s->a = sext40((int64_t)sum << 16)` zeroes A_low unconditionally, and
-             * STL A,*AR2- at PC=0x9ac0 then writes 0 into MMR_IMR, clearing the
-             * interrupt mask and wedging the DSP. 0xF1xx belongs to SFTL/AND/OR/XOR
-             * (mask FCE0, base 0xF0E0), e.g. 0x9abd `f1fe` = SFTL A,-2,B. */
-            /* F073: B pmad — unconditional branch (2-word).
-             * Per tic54x-opc.c: 0xF073 mask 0xFFFF. */
+            /* F073: B pmad — unconditional branch (2-word). */
             if (op == 0xF073) {
                 op2 = prog_fetch(s, s->pc + 1);
                 s->pc = op2;
                 return 0;
             }
-            /* F074: CALL pmad — unconditional call (2-word).
-             * Per tic54x-opc.c: call 0xF074 mask 0xFFFF.
-             * Push PC+2 (return address), branch to pmad.
-             * NOTE: RETE is 0xF4EB (already handled above), NOT F074. */
+            /* F074: CALL pmad — unconditional call (2-word). */
             if (op == 0xF074) {
                 op2 = prog_fetch(s, s->pc + 1);
                 s->sp--;
@@ -1805,15 +1199,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return 0;
             }
 
-
-
-
-
-
-
-            /* F072: RPTB pmad — block repeat (2-word, non-delayed).
-             * Per tic54x-opc.c: 0xF072 mask 0xFFFF.
-             * RSA = PC+2, REA = pmad. */
+            /* F072: RPTB pmad — block repeat (2-word, non-delayed). */
             if (op == 0xF072) {
                 op2 = prog_fetch(s, s->pc + 1);
                 consumed = 2;
@@ -1833,14 +1219,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 s->pc += 2;
                 return 0;
             }
-            /* RPTZ needs the binutils mask 0xFEFF (bit 8 = accumulator), not an
-             * exact equality:
-             *     { "rptz", 2, ..., 0xF071, 0xFEFF, {OP_DST, OP_lku} }
-             * 0xF071 = RPTZ A, 0xF171 = RPTZ B. [2026-08-23] With an exact test the
-             * B variant fell through to `unimpl:` at 8 sites in PROM0, with three
-             * consequences at once: B was not zeroed, RC was not armed (the loop ran
-             * ONCE instead of lk+1 times), and 1 word was consumed instead of 2, so
-             * the #lk word executed as an instruction and desynchronised the stream. */
             if ((op & 0xFEFF) == 0xF071 && op != 0xF071) {
                 op2 = prog_fetch(s, s->pc + 1);
                 consumed = 2;
@@ -1865,18 +1243,9 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 /* F075-F07F: undefined, treat as 1-word NOP */
                 return consumed + s->lk_used;
             }
-            /* F0Bx/F1Bx are NOT RSBX/SSBX: per binutils tic54x-opc.c those are 0xF4B0/0xF5B0 mask 0xFDF0.
-             * F0B0-F1BF is `OR A,SHIFT,dst` with SHIFT=-16..-1 (mask FCE0, base F0A0), handled by the
-             * alu_op >= 8 block below. [2026-10-03] This catch-all skipped the OR and flipped an ST1 bit
-             * instead. Measured on the uplink FIRE parity store (PROM0 0x8bc4 `ld *+ar3(11),16,b`,
-             * 0x8bc6 `f1b0` = `or a,-16,b`, then sth/stl b, stl a): the routine 0x9013 returns
-             * A = 0x673a2f3ae7, the correct 40-bit parity, but B stayed 0 so the 24 high parity bits
-             * were stored as 0 -> 56 coded bits of every SDCCH block wrong. CALYPSO_F0BX_SBIT=1
-             * restores the old behaviour. */
-            /* F0xx/F1xx ALU with #lk immediate (2-word).
-             * Per tic54x-opc.c: bits 7:4 = op (0=ADD,1=SUB,2=LD,3=AND,4=OR,5=XOR),
-             * bit 8 = SRC (ADD/SUB/AND/OR/XOR) or DST (LD), bit 9 = DST,
-             * bits 3:0 = shift. Second word = lk. */
+            /* F0Bx/F1Bx are NOT RSBX/SSBX: per binutils tic54x-opc.c those are 0xF4B0/0xF5B0 mask
+             * 0xFDF0. */
+            /* F0xx/F1xx ALU with #lk immediate (2-word). */
             {
                 uint8_t alu_op = (op >> 4) & 0xF;
                 if (alu_op <= 5) {
@@ -1897,9 +1266,9 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     switch (alu_op) {
                     case 0: *dst = sext40(src_val + lk_val); break; /* ADD */
                     case 1: *dst = sext40(src_val - lk_val); break; /* SUB */
-                    case 2: *dst = sext40(lk_val); break;           /* LD  */
+                    case 2: *dst = sext40(lk_val); break;
                     case 3: *dst = src_val & lk_val; break;         /* AND */
-                    case 4: *dst = src_val | lk_val; break;         /* OR  */
+                    case 4: *dst = src_val | lk_val; break;
                     case 5: *dst = src_val ^ lk_val; break;         /* XOR */
                     }
                     return consumed + s->lk_used;
@@ -1909,21 +1278,15 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     uint8_t sub6 = op & 0xF;
                     op2 = prog_fetch(s, s->pc + 1);
                     consumed = 2;
-                    /* [2026-10-15] binutils: add/sub/and/or/xor #lk,16,SRC,DST and mac #lk,SRC,DST
-                     * are 0xF06x mask FCFF with SRC = bit 9, DST = bit 8 (same as the F2/F3 branches);
-                     * ld #lk,16,DST (F062) and mpy #lk,DST (F066) are mask FEFF, DST = bit 8.
-                     * The swapped reading ran F16x (`sub #94,16,a,b`, `and #7,16,a,b`, ...: 33 ROM
-                     * sites in PROM1/PROM2) as src=B, dst=A. isa_test 101 (MAC #345h,A,B).
-                     * CALYPSO_F16X_ANCIEN=1 restores the swapped reading. */
-                    int src_sel = /*FIGE*/((op >> 9) & 1);
-                    int dst_sel = /*FIGE*/((op >> 8) & 1);
+                    int src_sel =((op >> 9) & 1);
+                    int dst_sel =((op >> 8) & 1);
                     int dst8    = (op >> 8) & 1;   /* LD #lk,16 / MPY #lk : DST = bit 8 */
                     int64_t src_val = src_sel ? s->b : s->a;
                     int64_t *dst = dst_sel ? &s->b : &s->a;
                     switch (sub6) {
-                    case 0: c54x_carry_add40(s, src_val, (int64_t)(int16_t)op2 << 16);   /* [synthesis] C, see carry */
+                    case 0: c54x_carry_add40(s, src_val, (int64_t)(int16_t)op2 << 16);
                             *dst = sext40(src_val + ((int64_t)(int16_t)op2 << 16)); break;
-                    case 1: c54x_carry_sub40(s, src_val, (int64_t)(int16_t)op2 << 16);   /* [synthesis] C, see carry */
+                    case 1: c54x_carry_sub40(s, src_val, (int64_t)(int16_t)op2 << 16);
                             *dst = sext40(src_val - ((int64_t)(int16_t)op2 << 16)); break;
                     case 2: dst = dst8 ? &s->b : &s->a;
                             *dst = sext40((int64_t)(int16_t)op2 << 16); break;
@@ -1944,15 +1307,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     return consumed + s->lk_used;
                 }
                 if (alu_op >= 8) {
-                    /* F08x-F0Fx: accumulator-to-accumulator ops (1-word).
-                     * bits 7:5 = op (100=AND,101=OR,110=XOR,111=SFTL)
-                     * bits 4:0 = shift (signed 5-bit), bit 9 = SRC, bit 8 = DST
-                     * (binutils tic54x convention).
-                     * ⚠️ Swapping the two makes 0xf1fe (SFTL A,-2,B) compute
-                     * A = B>>2 instead of B = A>>2; with B=0 that zeroes A, and
-                     * STL A,*AR2- then writes 0 into the IMR. Measured with the
-                     * A-AT-PC tracer: 8454 fires with A_low=0 and
-                     * last_writer=0xf1fe at PC=0x9abd. */
+                    /* F08x-F0Fx: accumulator-to-accumulator ops (1-word). */
                     int src_sel = (op >> 9) & 1;   /* bit 9 = SRC */
                     int dst_sel = (op >> 8) & 1;   /* bit 8 = DST */
                     int64_t sv = src_sel ? s->b : s->a;
@@ -1963,41 +1318,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     int64_t shifted;
                     if (aop == 7) { if (shift >= 0) shifted = sv << shift; else shifted = sv >> (-shift); }
                     else          shifted = c54x_logic_shifted(sv, shift);
-                    /* First operand of AND/OR/XOR is the DESTINATION
-                     * (TI SPRU172C); see the block comment below. */
                     int64_t first = *dst;
                     switch (aop) {
-                    /* ═══════════════════════════════════════════════════════
-                     * AND/OR/XOR READ THE DESTINATION.
-                     *
-                     * `*dst = sv OP shifted` computes `dst = src OP (src<<SHIFT)`
-                     * and throws the destination away. That is right only when
-                     * D == S, wrong as soon as D != S.
-                     *
-                     * TI SPRU172C (Mnemonic Instruction Set, March 2001):
-                     *     AND src [,SHIFT] [,dst]   dst = dst & src << SHIFT
-                     *     OR  src [,SHIFT] [,dst]   dst = dst | src << SHIFT
-                     *     XOR src [,SHIFT] [,dst]   dst = dst ^ src << SHIFT
-                     *     Execution: (src or [dst]) OP (src) << SHIFT -> dst
-                     * Form 4 encoding (1 word), verified bit by bit:
-                     *     15..10 = 111100   bit9 = S   bit8 = D
-                     *     7..6 = 10  bit5 = 1  4..0 = SHIFT
-                     *
-                     * [2026-08-04] Measured case: `0xf1a5` = 111100 0 1 10 1 00101
-                     * -> src=A, dst=B, SHIFT=5, i.e. `or A, 5, B`. At 0x9719 B held
-                     * 0x8000 (1<<B_BLUD, "data block present", set at 0x96dd); the
-                     * old computation destroyed it, `stl *AR3,B` wrote 0x0000 into
-                     * a_cd[0] and the ARM never saw a block. The real scope is every
-                     * read-modify-write in the firmware, far beyond a_cd.
-                     *
-                     * ⚠️ `case 7` (SFTL) stays as it is: SPRU172C gives
-                     *     SFTL src, SHIFT [,dst]  ->  dst = src << SHIFT
-                     * SFTL is a shift and does NOT read the destination.
-                     *
-                     * ⚠️ Distinct from FIX_F1XX_ALU_LK, which covers only mask
-                     * 0xFCF0 subops 0..5, the 2-word long-immediate forms. Here the
-                     * subop is 0xA, a 1-word form.
-                     * ═══════════════════════════════════════════════════════ */
                     case 4: *dst = c54x_logic_result(sext40(first) & sext40(shifted)); break;
                     case 5: *dst = c54x_logic_result(sext40(first) | sext40(shifted)); break;
                     case 6: *dst = c54x_logic_result(sext40(first) ^ sext40(shifted)); break;
@@ -2011,9 +1333,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         }
         /* F272/F274/F273: RPTBD/CALLD/RETD — must check BEFORE LMS */
         if (op == 0xF272) {
-            /* RPTBD pmad — delayed block repeat (2 words).
-             * Delayed: 2 delay slots after the 2-word instruction.
-             * RSA = PC + 4 (skip RPTBD + 2 delay slot words). */
+            /* RPTBD pmad — delayed block repeat (2 words). */
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
             s->rea = op2;
@@ -2023,13 +1343,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if (op == 0xF274) {
-            /* CALLD pmad — delayed call (2 words, 2 delay slots).
-             * Pushes PC+4 (return past CALLD and its 2 delay slots), then arms
-             * delayed_pc/delay_slots so the 2 slots execute BEFORE the branch.
-             * ⚠️ Branching immediately (s->pc = op2; return 0) skips the delay
-             * slots; when a slot holds a push or a pop, the stack drifts by one
-             * word, POPM ST0 picks up an orphan PC, DP turns to garbage and the
-             * CALA lands in the 0x70c3 black hole. */
+            /* CALLD pmad — delayed call (2 words, 2 delay slots). */
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
             s->sp--;
@@ -2039,46 +1353,21 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if (op == 0xF273) {
-            /* BD pmad — delayed branch (2 words, 2 delay slots), NO stack access.
-             * Per tic54x-opc.c: bd 0xF273 mask 0xFFFF. The real RETD is 0xFE00
-             * (hi8==0xFE, handled further down with its pop and delay slots).
-             * ⚠️ Two ways to get this wrong, both seen: treating it as RETD adds a
-             * spurious pop, and branching immediately skips the 2 delay slots.
-             * Either drifts SP by one word, POPM ST0 then reads an orphan PC and
-             * the dispatcher CALAD ends in the 0x70c3 black hole. Like B (F073):
-             * a branch, no stack, but with delay_slots = 2. */
+            /* BD pmad — delayed branch (2 words, 2 delay slots), NO stack access. */
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
             s->delayed_pc  = op2;
             s->delay_slots = 2;
             return consumed + s->lk_used;
         }
-        /* F2xx dispatch =====================================================
-         *
-         * Per binutils tic54x-opc.c the ALU masks FCF0/FCFF/FCE0 span
-         * F0xx/F1xx/F2xx/F3xx with bit 9 = SRC and bit 8 = DST. F2xx was the one
-         * gap: F0/F1 have a legacy handler (reversed convention, bit 8 = src, kept
-         * for compatibility because the firmware is aligned on it), F3 has its own
-         * dispatch, and F2 fell through to `unimpl`, which turned 0xf210 into a
-         * tight loop at PC=0xfbd9. That opcode is `SUB #8,B,A` (op2=0x0008),
-         * followed by BC fbe2, ALEQ: the pre-correlator wait loop. Confirmed on
-         * three silicon ROM dumps (3416, 3606 and the local one).
-         *
-         * Coverage:
-         *   - F260-F267 mask FCFF: ALU #lk,16 + MAC
-         *   - F200/F210/F220/F230/F240/F250 mask FCF0: ADD/SUB/LD/AND/OR/XOR
-         *     #lk,shift
-         *   - F280-F2FF mask FCE0: 1-word AND/OR/XOR/SFTL src,shift,dst
-         *
-         * F272/F273/F274 (exact-match RPTBD/BD/CALLD) are handled above and stay
-         * out of this dispatch. */
+        /* F2xx dispatch ===================================================== */
         if (hi8 == 0xF2) {
             /* F260-F267 : 2-word ALU #lk,16 + MAC #lk (mask FCFF) */
             if ((op & 0xFCFF) == 0xF060 ||  /* ADD */
                 (op & 0xFCFF) == 0xF061 ||  /* SUB */
-                (op & 0xFCFF) == 0xF062 ||  /* LD  */
+                (op & 0xFCFF) == 0xF062 ||
                 (op & 0xFCFF) == 0xF063 ||  /* AND */
-                (op & 0xFCFF) == 0xF064 ||  /* OR  */
+                (op & 0xFCFF) == 0xF064 ||
                 (op & 0xFCFF) == 0xF065 ||  /* XOR */
                 (op & 0xFCFF) == 0xF067) {  /* MAC */
                 op2 = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
@@ -2106,16 +1395,16 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
             /* F200/F210/F220/F230/F240/F250 : 2-word ALU #lk,shift (mask FCF0) */
             if ((op & 0xFCF0) == 0xF000 ||  /* ADD */
-                (op & 0xFCF0) == 0xF010 ||  /* SUB  <- 0xF210 matches here */
-                (op & 0xFCF0) == 0xF020 ||  /* LD   */
-                (op & 0xFCF0) == 0xF030 ||  /* AND  */
-                (op & 0xFCF0) == 0xF040 ||  /* OR   */
-                (op & 0xFCF0) == 0xF050) {  /* XOR  */
+                (op & 0xFCF0) == 0xF010 ||
+                (op & 0xFCF0) == 0xF020 ||
+                (op & 0xFCF0) == 0xF030 ||  /* AND */
+                (op & 0xFCF0) == 0xF040 ||
+                (op & 0xFCF0) == 0xF050) {  /* XOR */
                 op2 = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
                 consumed = 2;
                 int subop = (op >> 4) & 0xF;
                 int shift_raw = op & 0xF;
-                int shift = shift_raw;          /* SHFT: 4-bit unsigned (SPRU172C), see the F0/F1 copy */
+                int shift = shift_raw;
                 int src_b = (op >> 9) & 1;
                 int dst_b = (op >> 8) & 1;
                 int64_t src = src_b ? s->b : s->a;
@@ -2137,7 +1426,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
             /* F280-F2FF : 1-word shift class (AND/OR/XOR/SFTL src,shift,dst) FCE0 */
             if ((op & 0xFCE0) == 0xF080 ||  /* AND */
-                (op & 0xFCE0) == 0xF0A0 ||  /* OR  */
+                (op & 0xFCE0) == 0xF0A0 ||
                 (op & 0xFCE0) == 0xF0C0 ||  /* XOR */
                 (op & 0xFCE0) == 0xF0E0) {  /* SFTL */
                 int sub = (op >> 5) & 0x7;
@@ -2164,82 +1453,25 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 if (dst_b) s->b = sext40(result); else s->a = sext40(result);
                 return consumed + s->lk_used;
             }
-            /* F2xx unmapped: log once, then NOP. This log firing means an F2xx
-             * bit pattern is still uncovered. */
+            /* F2xx unmapped: log once, then NOP. */
             return consumed + s->lk_used;
         }
-        /* ⚠️ No LMS handler belongs in the F2xx/F3xx range. Per binutils
-         * tic54x-opc.c, LMS is { "lms", 1,2,2, 0xE100, 0xFF00, {OP_Xmem,OP_Ymem} },
-         * i.e. hi8 == 0xE1, and that handler already exists. An LMS catch-all here
-         * steals every F3xx instruction before the F3 dispatch sees it: for 0xF3E1
-         * (SFTL B,1,B, 4872 sites in the firmware) it computed a junk Ymem value
-         * and wrote it through data_write(s, AR1, ...), which with AR1=0 lands on
-         * MMR_IMR. Measured: IMR writes 0x0000 -> {0x0540, 0x0525, 0x082b, 0xfd57,
-         * 0xfacf, ...}, all at PC=0x8eb9 op=0xf3e1 with XPC=0, i.e. genuine PROM0
-         * execution. F2xx outside F272/F273/F274 falls through to the F-class NOP
-         * fallback; the firmware does not appear to use it. */
         /* F8xx: branches, RPT, BANZ, CALL, RET variants */
         if (hi8 == 0xF8) {
             uint8_t sub = (op >> 4) & 0xF;
-            /* F820 (624 sites) and F830 (543 sites) are BC pmad,cond per
-             * tic54x-opc.c (bc = 0xF800 mask 0xFF00). The dispatcher at
-             * PROM0 0xb968-0xb9a4 relies on these branching when the ACC
-             * comparison succeeds. Cond 0x20 = C set, cond 0x30 = ?
-             * (we treat both via ACC compare for now since dispatcher uses
-             * cmp-style behaviour). The full F8xx range is BC per binutils
-             * but historically the firmware tolerates the legacy decode
-             * for the other sub-codes — surgical override here only.
-             *
-             * ⚠️ Switching F82x/F83x to strict SPRU172C condition evaluation
-             * (cond 0x20 = NTC, cond 0x30 = TC) wedged the DSP (stuck at
-             * PC=0xcc51 or 0xfa95 depending on the run, task 24 dropping to 0).
-             * Check that BITF (0x61) really sets TC before trying it again. */
+            /* F820 (624 sites) and F830 (543 sites) are BC pmad,cond per tic54x-opc.c (bc = 0xF800
+             * mask 0xFF00). */
             if (sub == 0x2 || sub == 0x3) {
                 op2 = prog_fetch(s, s->pc + 1);
                 consumed = 2;
                 int64_t acc_signed = (s->a & 0x8000000000LL)
                                      ? (s->a | ~0xFFFFFFFFFFLL) : s->a;
                 bool take = false;
-                /* Real TC semantics (SPRU172C: F820 = bc ntc, F830 = bc tc) are used
-                 * ONLY when the previous instruction actually sets TC, i.e. cmpm or
-                 * bitf (0x60xx/0x61xx, mask 0xFE00); everywhere else the inherited
-                 * ACC heuristic stays, because applying TC-strict across the board
-                 * wedges the dispatcher sites.
-                 * Without it the bootloader poll at 0xb427 froze: `bc ntc` after
-                 * `cmpm #2` must leave on TC=1 (data == 2) towards bacc 0x7000,
-                 * while the ACC heuristic (take when A != 0) never let it out.
-                 *
-                 * CALYPSO_C54X_BCTC_SM (default OFF) extends the same real BC TC
-                 * semantics to 0xde0d..0xde26 only: that handshake state-machine
-                 * loop ends on F830 de0d = BC TC, nothing in it sets TC (6d91 is a
-                 * MAR, f5a9 an RPT fallback), so on real silicon TC=0, the branch is
-                 * not taken, the loop runs ONCE and falls to 0xde28 and the setter
-                 * at 0xde9c. Under the ACC heuristic (A=0 here via f0e1) it spins
-                 * forever. */
-                /* CALYPSO_C54X_BCTC_NORM=1: strict TC also after a NORM. Two sites in the whole
-                 * ROM (PROM0 0x90a0, PROM3 0x38d60). At 0x90a0, `bitf *ar2,#8000h ; ld #1,a ;
-                 * norm a ; bc 0x90a8,ntc` sets the "speech frame present" marker of the uplink
-                 * TCH bursts (a_du_0 B_BLUD): the ACC heuristic (A != 0 -> jump) always clears
-                 * it, and the 0xb711 gate then builds no speech burst. To be used with
-                 * CALYPSO_NORM_TC=0 (NORM does not touch TC). */
-                /* CALYPSO_C54X_BCTC_ETENDU=1: strict TC also after the other instructions that
-                 * SET TC on silicon -- CMPR (0xF4A8/0xFCF8, 234 sites followed by a bc tc/ntc in
-                 * the ROM), BIT Xmem (0x96xx, 34), BITT (0x34xx). */
-                bool tc_strict = /*FIGE*/((g_prev_op & 0xFE00) == 0x6000) || (g_tc_fiable != 0) || ((g_prev_op & 0xFCFF) == 0xF48F) || (((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 || (g_prev_op & 0xFF00) == 0x3400 || (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)) != 0);
-                /* CALYPSO_C54X_BCTC_COMBO=1: strict TC when the condition combines
-                 * TC/NTC with C/NC and/or BIO/NBIO (low nibble != 0, e.g. f83b =
-                 * BC pmad,TC,NC,BIO). The ACC heuristic only targets f820/f830; ROM:
-                 * f824 x1, f825 x3, f82a x1. The group 2 fields are ANDed (SPRU172C);
-                 * BIO is not modelled (true). */
-                /* [2026-12-03] CALYPSO_C54X_BC_TC=1: the REAL TC on every BC TC/NTC, whatever the
-                 * previous opcode. Without it a `bc X, tc` that does not directly follow a CMPM/BITF
-                 * is decided on A == 0, which has nothing to do with the instruction. Seen with the
-                 * osmocom-bb DSP dumper (bl_stage3.S): `bit *AR5,15 ; bcd ... ; ldm ; stlm ;
-                 * bc _read_rom_data, tc` chose the PROGRAM read for a DROM read (A = the address,
-                 * never 0), and `bc _read_data, tc` after a delay-slot NOP WROTE the API RAM into
-                 * the data memory instead of reading it. */
+                /* Real TC semantics (SPRU172C: F820 = bc ntc, F830 = bc tc) are used ONLY when the
+                 * previous instruction actually sets TC, i.e. */
+                bool tc_strict =((g_prev_op & 0xFE00) == 0x6000) || (g_tc_fiable != 0) || ((g_prev_op & 0xFCFF) == 0xF48F) || (((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 || (g_prev_op & 0xFF00) == 0x3400 || (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)) != 0);
                 tc_strict = true;
-                if (/*FIGE*/(op & 0x0F) != 0) {
+                if ((op & 0x0F) != 0) {
                     bool tc = (s->st0 & ST0_TC) != 0;
                     bool c  = (s->st0 & ST0_C) != 0;
                     take = (sub == 0x2) ? !tc : tc;
@@ -2254,19 +1486,12 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 } else {
                     if (sub == 0x2)      take = (acc_signed != 0);
                     else /* sub==0x3 */  take = (acc_signed == 0);
-                    /* CALYPSO_BCTC_SONDE=1: sites where the ACC heuristic diverges from the
-                     * real TC -- per PC, with the previous instruction (summary at exit). */
                 }
                 if (take) { s->pc = op2; return 0; }
                 return consumed + s->lk_used;
             }
-            /* Per tic54x-opc.c:
-             *   F880-F8FF mask FF80 = FB pmad (FAR branch unconditional)
-             * The low 7 bits of the opcode word encode the target XPC bits.
-             * Calypso uses 2-bit XPC, so & 0x3 is sufficient.
-             *
-             * ⚠️ Treating this range as plain B pmad keeps XPC at 0 forever and
-             * the DSP never reaches the PROM1 user code. */
+            /* Per tic54x-opc.c: F880-F8FF mask FF80 = FB pmad (FAR branch unconditional) The low 7
+             * bits of the opcode word encode the target XPC bits. */
             if ((op & 0xFF80) == 0xF880) {
                 op2 = prog_fetch(s, s->pc + 1);
                 consumed = 2;
@@ -2275,32 +1500,19 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 s->pc  = op2;
                 return 0;
             }
-            /* F88x..F8Bx (mask FF80=0): historic plain B pmad (NEAR), kept
-             * for sub-codes that fall outside the FAR mask above. */
             if (sub >= 0x8 && sub <= 0xB) {
                 op2 = prog_fetch(s, s->pc + 1);
                 s->pc = op2;
                 return 0;
             }
             /* F86x/F87x: BC pmad, ANOV/AOV/BNOV/BOV (2 words; tic54x-opc.c bc = F800 mask FF00,
-             * cond 60h/70h, +08h for B). Not BANZ, which is 6Cxx. The tested OV flag is cleared
-             * (SPRU131G 4-12), see c54x_cond_true. */
+             * cond 60h/70h, +08h for B). */
             if (sub == 0x6 || sub == 0x7) {
                 op2 = prog_fetch(s, s->pc + 1);
                 if (c54x_cond_true(s, (uint8_t)(op & 0x7F))) { s->pc = op2; return 0; }
                 return 2;
             }
-            /* F84x/F85x: BC pmad with an ACC condition (2 words). These are BC, NOT
-             * BANZ: BANZ is 0x6Cxx, a disjoint encoding (SPRU172C). The low byte is
-             * the condition: cc&0x40 selects the ACC group, cc&0x08 picks B over A,
-             * cc&0x07 the test {2:GEQ 3:LT 4:NEQ 5:EQ 6:GT 7:LEQ}.
-             * ⚠️ Decoding them as `BANZ ARn` tests and decrements an AR instead of
-             * the accumulator. The firmware at 0x772f emits F844 = BC 0x7737,ANEQ;
-             * branching on AR4 != 0 lands on the POPM ST0 at 0x7737 without its
-             * PSHM ST0 (0x770d is a disjoint path), so SP climbs by one per turn
-             * until it collapses. BC pushes nothing, the stack stays intact.
-             * Sub-codes 0x2/0x3 keep the dialect decode above, and this is disjoint
-             * from the 0x7000 catch-all (STM #lk,SP). */
+            /* F84x/F85x: BC pmad with an ACC condition (2 words). */
             if (sub == 0x4 || sub == 0x5) {
                 op2 = prog_fetch(s, s->pc + 1);
                 consumed = 2;
@@ -2310,10 +1522,10 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 bool take;
                 switch (cc & 0x07) {
                 case 0x2: take = (accs >= 0); break;   /* AGEQ */
-                case 0x3: take = (accs <  0); break;   /* ALT  */
+                case 0x3: take = (accs <  0); break;   /* ALT */
                 case 0x4: take = (accs != 0); break;   /* ANEQ */
-                case 0x5: take = (accs == 0); break;   /* AEQ  */
-                case 0x6: take = (accs >  0); break;   /* AGT  */
+                case 0x5: take = (accs == 0); break;   /* AEQ */
+                case 0x6: take = (accs >  0); break;   /* AGT */
                 case 0x7: take = (accs <= 0); break;   /* ALEQ */
                 default:  take = false;       break;   /* 0/1 reserved */
                 }
@@ -2328,13 +1540,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 s->pc = op2;
                 return 0;
             }
-            /* F80x-F81x: BC pmad, cond (2 words). binutils tic54x-opc.c: "bc" is F800 mask FF00
-             * and the low byte is the condition; only F880-F8FF (FB, mask FF80) is something
-             * else. Here the conditions are the group 2 ones: C / NC (0Ch / 08h), BIO / NBIO
-             * (03h / 02h), UNC (00h), combined. BANZ is 6Cxx (SPRU172C), a disjoint encoding.
-             * [2026-12-10] These were decoded as BANZ on AR(op & 7): `bc x, c` (F80Ch) branched
-             * whenever AR4 was not zero, whatever the carry (free ROM, MAX + BC C in the LTP
-             * search of vocodeur.s). CALYPSO_BC_C_BANZ=1 restores the old decode. */
+            /* F80x-F81x: BC pmad, cond (2 words). */
             if (sub <= 0x1) {
                 static int ancien = -1;
                 if (ancien < 0) { const char *e = getenv("CALYPSO_BC_C_BANZ"); ancien = e && *e == '1'; }
@@ -2361,43 +1567,15 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             s->pc += consumed;
             return 0;
         }
-        /* F3xx: dispatch per binutils tic54x-opc.c (verified against
-         * insn_template struct include/opcode/tic54x.h:85-150).
-         *
-         * 8 sub-families:
-         *   F300-F31F  INTR k                                 1-word
-         *   F320-F32F  unmapped                               (NOP fallback)
-         *   F330-F35F  AND/OR/XOR #lk,SHIFT,SRC,DST  mask FCF0 2-word
-         *   F360-F367  ADD/SUB/AND/OR/XOR/MAC #lk var. FCFF   2-word
-         *   F368-F37F  unmapped                               (NOP fallback)
-         *   F380-F39F  AND  src,SHIFT,DST            mask FCE0 1-word
-         *   F3A0-F3BF  OR   src,SHIFT,DST            mask FCE0 1-word
-         *   F3C0-F3DF  XOR  src,SHIFT,DST            mask FCE0 1-word
-         *   F3E0-F3FF  SFTL src,SHIFT,DST            mask FCE0 1-word
-         *
-         * Dispatch order: most-specific masks first (FCFF -> FCF0 -> FCE0).
-         *
-         * ⚠️ An "F320+ -> LD #k9, DP" fallback here mis-decodes 364 firmware sites
-         * and wedges the DSP at PC=0x8eb9 (0xF3E1 SFTL B,1,B). */
+        /* F3xx: dispatch per binutils tic54x-opc.c (verified against insn_template struct
+         * include/opcode/tic54x.h:85-150). */
         if (hi8 == 0xF3) {
-            /* ⚠️ No "INTR k" handler belongs at 0xF300-0xF31F. Per binutils
-             * tic54x-opc.c, INTR is { "intr", 1,1,1, 0xF7C0, 0xFFE0, ... }: base
-             * 0xF7C0, not 0xF300. The F3xx range belongs to the ALU #lk class
-             * (mask 0xFCF0), so F310 and friends must reach the FCF0 dispatch
-             * below. Measured with an INTR handler in place: 0xe9a0 `f310`, meant
-             * to be `SUB #5,B,B`, pushed PC+1 and jumped into the vector table, so
-             * B stayed 0, the following STLM B,AR3 at 0xe9a2 fired 10243 times with
-             * AR3 = 0, BANZ fc54,*AR3- looped forever at fc50..fc6d and the INT3
-             * ISR never returned, leaving INTM at 1.
-             * No F7Cx site has been observed in any run, so no real INTR handler
-             * has been added there yet. */
 
-            /* F360-F367: 2-word with mask FCFF (#lk<<16 variants).
-             * Most-specific mask, check first. */
+            /* F360-F367: 2-word with mask FCFF (#lk<<16 variants). */
             if ((op & 0xFCFF) == 0xF060 ||  /* ADD #lk<<16, src, [dst] */
                 (op & 0xFCFF) == 0xF061 ||  /* SUB */
                 (op & 0xFCFF) == 0xF063 ||  /* AND */
-                (op & 0xFCFF) == 0xF064 ||  /* OR  */
+                (op & 0xFCFF) == 0xF064 ||
                 (op & 0xFCFF) == 0xF065 ||  /* XOR */
                 (op & 0xFCFF) == 0xF067) {  /* MAC #lk, src, [dst] */
                 op2 = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
@@ -2424,24 +1602,18 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
 
-            /* F300-F35F: 2-word with mask FCF0 (ALU #lk + 4-bit shift).
-             * ADD (sub=0), SUB (sub=1), LD (sub=2), AND (sub=3), OR (sub=4),
-             * XOR (sub=5).
-             *
-             * ⚠️ ADD/SUB/LD belong here too; without them 0xf310 = SUB #lk,B,B at
-             * PC=0xe9a0 is mis-decoded, B stays 0, AR3 becomes 0 and the loop at
-             * fc50 never ends. */
+            /* F300-F35F: 2-word with mask FCF0 (ALU #lk + 4-bit shift). */
             if ((op & 0xFCF0) == 0xF000 ||  /* ADD #lk, SHIFT, src, [dst] */
-                (op & 0xFCF0) == 0xF010 ||  /* SUB  <- 0xf310 matches here */
-                (op & 0xFCF0) == 0xF020 ||  /* LD  (binutils mask FEF0, no src) */
+                (op & 0xFCF0) == 0xF010 ||
+                (op & 0xFCF0) == 0xF020 ||  /* LD (binutils mask FEF0, no src) */
                 (op & 0xFCF0) == 0xF030 ||  /* AND */
-                (op & 0xFCF0) == 0xF040 ||  /* OR */
+                (op & 0xFCF0) == 0xF040 ||
                 (op & 0xFCF0) == 0xF050) {  /* XOR */
                 op2 = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
                 consumed = 2;
                 int subop = (op >> 4) & 0xF;
                 int shift_raw = op & 0xF;
-                int shift = shift_raw;          /* SHFT: 4-bit unsigned (SPRU172C), see the F0/F1 copy */
+                int shift = shift_raw;
                 int src_b = (op >> 9) & 1;
                 int dst_b = (op >> 8) & 1;
                 int64_t src = src_b ? s->b : s->a;
@@ -2462,17 +1634,16 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 case 0x1: c54x_carry_sub40(s, src, lk_val); result = src - lk_val; break;  /* [retenue] C */   /* SUB */
                 case 0x2: result = lk_val; break;         /* LD (src ignored) */
                 case 0x3: result = src & lk_val; break;   /* AND */
-                case 0x4: result = src | lk_val; break;   /* OR  */
+                case 0x4: result = src | lk_val; break;
                 case 0x5: result = src ^ lk_val; break;   /* XOR */
                 }
                 if (dst_b) s->b = sext40(result); else s->a = sext40(result);
                 return consumed + s->lk_used;
             }
 
-            /* F380-F3FF: 1-word AND/OR/XOR/SFTL src,SHIFT,DST (mask FCE0).
-             * Sub-opcode in bits 7-5: 100=AND, 101=OR, 110=XOR, 111=SFTL. */
+            /* F380-F3FF: 1-word AND/OR/XOR/SFTL src,SHIFT,DST (mask FCE0). */
             if ((op & 0xFCE0) == 0xF080 ||  /* AND */
-                (op & 0xFCE0) == 0xF0A0 ||  /* OR  */
+                (op & 0xFCE0) == 0xF0A0 ||
                 (op & 0xFCE0) == 0xF0C0 ||  /* XOR */
                 (op & 0xFCE0) == 0xF0E0) {  /* SFTL */
                 int sub = (op >> 5) & 0x7;
@@ -2489,7 +1660,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     result = c54x_logic_result(dst_in & sh);   /* dst = dst OP (src << SHIFT), SPRU172C */
                     break;
                 }
-                case 0x5: { /* OR */
+                case 0x5: {
                     int64_t dst_in = dst_b ? s->b : s->a;
                     int64_t sh = c54x_logic_shifted(src, shift);
                     result = c54x_logic_result(dst_in | sh);   /* dst = dst OP (src << SHIFT), SPRU172C */
@@ -2509,8 +1680,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
 
-            /* F320-F32F + F368-F37F: unmapped per binutils. NOP fallback +
-             * log-once for diagnostic. 9 firmware sites total. */
+            /* F320-F32F + F368-F37F: unmapped per binutils. */
             return consumed + s->lk_used;
         }
         /* F6xx: various — LD/ST acc-acc, ABDST, SACCD, etc. */
@@ -2529,26 +1699,14 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
             if (sub == 0xB) {
-                /* F6Bx: RSBX -- reset bit in ST1 (bit 9=1, bit 8=0).
-                 * Per tic54x-opc.c: RSBX 0xF4B0 mask 0xFDF0 covers F6Bx. */
+                /* F6Bx: RSBX -- reset bit in ST1 (bit 9=1, bit 8=0). */
                 int bit = op & 0x0F;
-                  /* INTM-clear probe */
                 s->st1 &= ~(1 << bit);
                 return consumed + s->lk_used;
             }
-            /* Delayed branches/calls/returns from PROM (per tic54x-opc.c).
-             * MUST be checked BEFORE the MVDD catch-all because they share
-             * the high nibbles 0xE/0x9. Without these the DSP cannot return
-             * from interrupt service routines: without RETED in particular, INTM
-             * stays at 1 forever, every later INT3 is blocked and the ARM/DSP frame
-             * loop stalls.
-             *
-             * All delayed forms execute 2 delay-slot words before the jump
-             * commits; we arm the existing delayed_pc/delay_slots machinery
-             * (the same one RCD uses) so the slots run with the right PC. */
+            /* Delayed branches/calls/returns from PROM (per tic54x-opc.c). */
             if (op == 0xF6EB) {
-                /* RETED — return from interrupt, enable interrupts, delayed.
-                 * Pop PC, clear INTM, then run 2 delay slots before jumping. */
+                /* RETED — return from interrupt, enable interrupts, delayed. */
                 uint16_t ra = data_read(s, s->sp); s->sp++;
                 s->st1 &= ~ST1_INTM;
                 s->delayed_pc  = ra;
@@ -2562,9 +1720,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
             if (op == 0xF69B) {
-                /* RETFD — fast return, delayed. SPRU172C p.4-147: RETF[D] also
-                 * does 0 -> INTM (it is "enable interrupts and fast return").
-                 * No F69B word in PROM0..3/PDROM. */
+                /* RETFD — fast return, delayed. */
                 uint16_t ra = data_read(s, s->sp); s->sp++;
                 s->st1 &= ~ST1_INTM;
                 s->delayed_pc  = ra;
@@ -2572,22 +1728,11 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
             if (op == 0xF6E2 || op == 0xF6E3) {
-                /* CALAD probe at 0x8353, the site known to self-loop: dumps XPC and
-                 * the full A on the first hit. CALAD preserves XPC per SPRU172C, so
-                 * XPC=1 at entry means the firmware was already on the far page,
-                 * while XPC=0 means it handed a far pointer to a near call. */
-                /* BACCD A / CALAD A — delayed branch/call to acc(low).
-                 * 1-word op + 2 delay slots. CALAD pushes PC+3 (skip op +
-                 * 2 delay slots) per TI convention (cf. CALLD which pushes
-                 * PC+4 for its 2-word form). Branch is armed via the
-                 * delayed_pc/delay_slots mechanism so the 2 slots run
-                 * before PC commits to tgt. */
+                /* BACCD A / CALAD A — delayed branch/call to acc(low). */
                 uint16_t tgt = (uint16_t)(s->a & 0xFFFF);
                 bool is_call = (op == 0xF6E3);
-                /* Pre-load context: dump the 8 words preceding PC (in OVLY
-                 * the executor reads from DARAM, mirror that). Lets us see
-                 * which LD/MAR sequence was supposed to put a valid target
-                 * in A before the CALAD/BACCD. */
+                /* Pre-load context: dump the 8 words preceding PC (in OVLY the executor reads from
+                 * DARAM, mirror that). */
                 int pre_ovly = (s->pmst & PMST_OVLY) && s->pc >= 0x80 && s->pc < 0x2800;
                 uint16_t pre[8];
                 for (int i = 0; i < 8; i++) {
@@ -2604,10 +1749,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
             if (op == 0xF6E4 || op == 0xF6E5) {
-                /* FRETD / FRETED — far return, delayed.
-                 * Pops XPC and PC unconditionally (FL_FAR); FRETED also clears INTM.
-                 * ⚠️ Do not gate the pop on PMST bit 4: that bit is AVIS, not APTS,
-                 * and carries no stack semantics. */
+                /* FRETD / FRETED — far return, delayed. */
                 s->xpc = data_read(s, s->sp); s->sp++;
                 if (s->xpc > 3) s->xpc &= 3;
                 uint16_t ra = data_read(s, s->sp); s->sp++;
@@ -2623,17 +1765,13 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
             if (op == 0xF6E6 || op == 0xF6E7) {
-                /* FBACCD A / FCALAD A — far delayed branch/call to A.
-                 * A(22:16) -> XPC, A(15:0) -> target; the XPC update is immediate,
-                 * like FRETED. FCALAD pushes XPC first, then the return PC+3, the
-                 * order FRETD pops in. 2 delay slots. */
+                /* FBACCD A / FCALAD A — far delayed branch/call to A. */
                 uint16_t tgt = (uint16_t)(s->a & 0xFFFF);
                 uint8_t  new_xpc = (uint8_t)((s->a >> 16) & 0xFF);
                 if (new_xpc > 3) new_xpc &= 3;
                 bool is_call = (op == 0xF6E7);
                 if (is_call) {
-                    /* FCALAD (F6E7): pushes XPC and the return PC unconditionally
-                     * (FL_FAR). ⚠️ Not gated on PMST bit 4, which is AVIS. */
+                    /* FCALAD (F6E7): pushes XPC and the return PC unconditionally (FL_FAR). */
                     c54x_far_push(s, (uint16_t)(s->pc + 3));
                 }
                 s->xpc         = new_xpc;
@@ -2642,12 +1780,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
             if (sub >= 0x8) {
-                /* F68x-F6Fx: MVDD Xmem, Ymem — dual data-memory operand move
-                 * Encoding: 1111 0110 XXXX YYYY
-                 *   bit 7   = Xmod (0=inc, 1=dec)
-                 *   bits 6:4 = Xar  (source AR register)
-                 *   bit 3   = Ymod (0=inc, 1=dec)
-                 *   bits 2:0 = Yar  (dest AR register) */
                 int xar = (op >> 4) & 0x07;
                 int yar = op & 0x07;
                 uint16_t val = data_read(s, s->ar[xar]);
@@ -2656,36 +1788,26 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 if ((op >> 3) & 1) s->ar[yar]--; else s->ar[yar]++;
                 return consumed + s->lk_used;
             }
-            /* Other F6xx: treat as NOP for now */
             return consumed + s->lk_used;
         }
         /* F5xx: SSBX or RPT #k */
         if (hi8 == 0xF5) {
-            /* F5Bx: SSBX -- set bit in ST0 (bit 9=0, bit 8=1).
-             * Per tic54x-opc.c: SSBX 0xF5B0 mask 0xFDF0. */
+            /* F5Bx: SSBX -- set bit in ST0 (bit 9=0, bit 8=1). */
             if ((op & 0xFFF0) == 0xF5B0) {
                 int bit = op & 0x0F;
                 s->st0 |= (1 << bit);
                 return consumed + s->lk_used;
             }
-            /* Note: 0xF5E2/F5E3 (BACC B / CALA B) are handled earlier alongside
-             * their F4 counterparts, so they never reach this F5xx block. */
+            /* Note: 0xF5E2/F5E3 (BACC B / CALA B) are handled earlier alongside their F4
+             * counterparts, so they never reach this F5xx block. */
             /* RPT #k (short immediate) — kept as fallback, must advance PC. */
             s->rpt_count = op & 0xFF;
             s->rpt_active = true; s->rpt_fresh = true;
             s->pc += 1;
             return 0;
         }
-        /* DIAG: log F7xx executions before the (buggy) LD #k8 dispatch.
-         * Per tic54x-opc.c the F7xx range contains SSBX ST1 (0xF7Bx) and
-         * other instructions, NOT LD #k8 (which is at E800-E9FF).
-         * Caps at 5 per distinct sub-opcode to avoid spam. */
-        /* F7Bx: SSBX bit, ST1 (incl. SSBX INTM at F7BB).
-         * Per binutils tic54x-opc.c: opcode "ssbx" 0xF5B0 mask 0xFDF0,
-         * where bit 9 selects ST0 (0xF5Bx) vs ST1 (0xF7Bx).
-         * Symmetric counterpart of RSBX ST1 (F6Bx) handler above.
-         * MUST be tested before the F7xx LD #k8 dispatch (which is
-         * itself incorrect — per SPRU172C, LD #k8 lives at E800-E9FF). */
+        /* DIAG: log F7xx executions before the (buggy) LD #k8 dispatch. */
+        /* F7Bx: SSBX bit, ST1 (incl. */
         if ((op & 0xFFF0) == 0xF7B0) {
             int bit = op & 0x0F;
             s->st1 |= (1 << bit);
@@ -2695,19 +1817,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         if (hi8 == 0xF7) {
             uint8_t sub = (op >> 4) & 0xF;
             uint16_t k = op & 0xFF;
-            /* F7C0..F7DF = INTR k (handled elsewhere if implemented),
-             * F7E0       = RESET (exact opcode, 0xFFFF mask per tic54x-opc.c)
-             * F7E1..F7FF = reserved/undefined per SPRU172C.
-             *   The old LD #k8 dispatch here corrupted BRC at op=0xF7E3
-             *   (= sub 0xE, k=0xE3) inside the DSP idle loop @ PC=0x9b1d,
-             *   making RPTB count wrong → DSP stuck in 0x9aXX..0x9bXX
-             *   block. Silicon treats reserved opcodes as NOP, not LD. */
-            /* FIX_F7_DELAYED — F7E2/F7E3 = BACCD B / CALAD B, F7E6/F7E7 =
-             * FBACCD B / FCALAD B (tic54x-opc.c: baccd 0xF6E2 mask 0xFEFF, bit 8 =
-             * accumulator). The block below files them under "reserved -> NOP",
-             * which makes a CALAD B skip the call entirely; PROM0..3 hold 51 sites
-             * of f7e3. Same semantics as the A variants in the F6 block: return
-             * PC+3, 2 delay slots. */
             if (op == 0xF7E2 || op == 0xF7E3) {
                 uint16_t tgt = (uint16_t)(s->b & 0xFFFF);
                 if (op == 0xF7E3) {
@@ -2731,15 +1840,9 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 s->delay_slots = 2;
                 return consumed + s->lk_used;
             }
-            /* FIX_INTR_RESET — INTR K (0xF7C0 mask 0xFFE0) and RESET (0xF7E0
-             * exact), binutils tic54x-opc.c, SPRU172C p.4-64 / p.4-140.
-             * No PROM0..3/PDROM word at an instruction slot is F7Cx or F7E0
-             * (the few F7Cx words in PROM1/PROM3/PDROM are CALL/BC/RPTBD
-             * operands), so the ROM path is unchanged. The former
-             * "F7Cx = LD #k8u, BK" case below is not a C54x encoding. */
             if ((op & 0xFFE0) == 0xF7C0) {
-                /* INTR K: SP-1 -> SP, PC+1 -> TOS, vector(IPTR*128 + K*4) -> PC,
-                 * 1 -> INTM, IFR bit of a maskable vector (K >= 16) cleared. */
+                /* INTR K: SP-1 -> SP, PC+1 -> TOS, vector(IPTR*128 + K*4) -> PC, 1 -> INTM, IFR bit
+                 * of a maskable vector (K >= 16) cleared. */
                 int kv = op & 0x1F;
                 uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
                 s->sp = (s->sp - 1) & 0xFFFF;
@@ -2750,9 +1853,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return 0;
             }
             if (op == 0xF7E0) {
-                /* RESET (software): (IPTR)<<7 -> PC; OVA=OVB=0, C=TC=1, ARP=0,
-                 * DP=0; SXM=XF=INTM=1, ASM=BRAF=HM=C16=FRCT=CMPT=CPL=OVM=0;
-                 * IFR=0. IPTR itself is not reloaded by the instruction. */
+                /* RESET (software): (IPTR)<<7 -> PC; OVA=OVB=0, C=TC=1, ARP=0, DP=0; SXM=XF=INTM=1,
+                 * ASM=BRAF=HM=C16=FRCT=CMPT=CPL=OVM=0; IFR=0. */
                 uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
                 s->st0 = ST0_C | ST0_TC;
                 s->st1 = ST1_INTM | ST1_SXM | ST1_XF;
@@ -2763,11 +1865,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return 0;
             }
             if (sub == 0xE || sub == 0xF) {
-                /* F7E0..F7FF : RESET (0xF7E0 exact) + reserved.
-                 * Treat as NOP — don't touch BRC. RESET (0xF7E0) would
-                 * soft-reset the DSP; if firmware ever issues it we'd
-                 * jump to vec 0 = 0xFF80. For now leave as NOP — has
-                 * not been observed as a legitimate firmware path. */
+                /* F7E0..F7FF : RESET (0xF7E0 exact) + reserved. */
                 return consumed + s->lk_used;
             }
             switch (sub) {
@@ -2792,9 +1890,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 s->st0 = (s->st0 & ~ST0_ARP_MASK) | ((k & 7) << ST0_ARP_SHIFT); break;
             case 0xB: s->ar[7] = k; break; /* F7Bx: LD #k8, AR7 */
             case 0xC: /* F7Cx: LD #k8u, BK */
-                /* Second BK write site (LD #k8,BK): names the writer and the value.
-                 * BK=0 breaks circular addressing and sends AR2 running away
-                 * (0xfa98/0xf17c). Remove together with the MMR_BK probe. */
+                /* Second BK write site (LD #k8,BK): names the writer and the value. */
                 {
                 }
                 s->bk = k; break;
@@ -2802,19 +1898,10 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
             return consumed + s->lk_used;
         }
-        /* F9xx encoding split per tic54x-opc.c:
-         *   F900-F97F mask FF00 = CC pmad cond (NEAR conditional call)
-         *   F980-F9FF mask FF80 = FCALL pmad   (FAR call unconditional)
-         * The bit 7 of the opcode low byte distinguishes them. */
         if (hi8 == 0xF9) {
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
-            /* FCALL FAR: pushes XPC and the return PC unconditionally (FL_FAR).
-             * Per binutils tic54x-opc.c (fcall 0xF980 mask 0xFF80, FL_FAR) and
-             * SPRU172C, a FAR call always saves XPC for FRET to restore.
-             * ⚠️ Do not gate the push on PMST bit 4 (AVIS, no stack semantics):
-             * the firmware's 281 FCALL FAR sites would push PC only, against 142
-             * FRET sites popping both PC and XPC. */
+            /* FCALL FAR: pushes XPC and the return PC unconditionally (FL_FAR). */
             if ((op & 0x80) != 0) {
                 uint8_t new_xpc = (op & 0x7F) & 0x03;
                 c54x_far_push(s, (uint16_t)(s->pc + 2));
@@ -2822,11 +1909,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 s->pc  = op2;
                 return 0;
             }
-            /* The condition is the low byte (binutils condition_codes[]), decoded
-             * by c54x_cond_true(). ⚠️ Reading (op>>4)&0xF instead takes the wrong
-             * field: CC TC/NEQ/LT and friends then evaluate wrongly, the power scan
-             * at 0xb1xx loses its pushes and the resulting over-pop ends in the
-             * 0x70c3 self-CALA. */
+            /* The condition is the low byte (binutils condition_codes[]), decoded by
+             * c54x_cond_true(). */
             bool take = c54x_cond_true(s, (uint8_t)(op & 0x7F));
             if (take) {
                 s->sp--;
@@ -2836,9 +1920,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
             return consumed + s->lk_used;
         }
-        /* FAxx encoding split per tic54x-opc.c:
-         *   FA80-FAFF mask FF80 = FBD pmad (FAR branch delayed)
-         *   FA00-FA7F = various NEAR delayed ops (treated as branch). */
+        /* FAxx encoding split per tic54x-opc.c: FA80-FAFF mask FF80 = FBD pmad (FAR branch delayed)
+         * FA00-FA7F = various NEAR delayed ops (treated as branch). */
         if (hi8 == 0xFA) {
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
@@ -2850,27 +1933,14 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 s->delay_slots = 2;
                 return consumed + s->lk_used;
             }
-            /* FA20/FA30 are BCD pmad,NTC/TC, the delayed siblings of F820/F830,
-             * and use exactly the BC technique above: evaluate the real condition
-             * ONLY when the preceding opcode is CMPM or BITF (0x60xx/0x61xx), which
-             * set TC reliably; otherwise keep the inherited branch-always.
-             * ⚠️ Evaluating TC/NTC for all of FA00-FA7F wedges the firmware in
-             * stuck loops, because most FAxx callers do not set TC before
-             * branching. Delayed: 2 delay slots, same mechanism as FBD FAR. */
             {
                 uint8_t fa_sub = (op >> 4) & 0xF;
                 if (fa_sub == 0x2 || fa_sub == 0x3) {
                     /* same extension as the BC F82x/F83x (BCTC_NORM / BCTC_ETENDU) */
                     static int fa_norm = -1, fa_etendu = -1;
-                    if (fa_norm < 0) fa_norm = /*FIGE*/1;
-                    if (fa_etendu < 0) fa_etendu = /*FIGE*/1;
-                    bool fa_tc_strict = /*FIGE*/(g_prev_op & 0xFE00) == 0x6000 || (g_tc_fiable != 0) || (fa_norm && (g_prev_op & 0xFCFF) == 0xF48F) || (fa_etendu && ((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 || (g_prev_op & 0xFF00) == 0x3400 || (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)));
-                    /* CALYPSO_C54X_BCD_TC=1: real TC on ALL BCD TC/NTC (12 sites in the ROM). The
-                     * FR codec tests the sign of P[1] with `bit *ar2,0` then, nine instructions
-                     * later (after rpt subc), `bcd ...,tc` chooses whether to negate the reflection
-                     * coefficient (Schur, PDROM 0xe763 encoder and 0xedc5): the "always jump"
-                     * fallback contradicts it 47 % of the time (BCTC probe) -> LPC with a random
-                     * sign, uplink speech spectrum flipped (1 kHz rendered at ~3 kHz). */
+                    if (fa_norm < 0) fa_norm =1;
+                    if (fa_etendu < 0) fa_etendu =1;
+                    bool fa_tc_strict =(g_prev_op & 0xFE00) == 0x6000 || (g_tc_fiable != 0) || (fa_norm && (g_prev_op & 0xFCFF) == 0xF48F) || (fa_etendu && ((g_prev_op & 0xFCF8) == 0xF4A8 || (g_prev_op & 0xFF00) == 0x9600 || (g_prev_op & 0xFF00) == 0x3400 || (((g_prev_op & 0xFE00) == 0x7600) && (g_prev2_op & 0xFE00) == 0x6000)));
                     fa_tc_strict = true;
                     if (fa_tc_strict) {
                         bool tc = (s->st0 & ST0_TC) != 0;
@@ -2883,24 +1953,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     }
                 }
             }
-            /* Accumulator conditions are really evaluated, and the delay honoured.
-             *
-             * [2026-08-22] Measured with the TOA-TRACE probe on a clean native run:
-             *     @0x7918 BCD 0x7923 if B!=0 ... B=0
-             *     @0x7923 *** BRANCH TAKEN ***
-             * `BNEQ` with B=0 branched anyway, every time, because the fallback
-             * below treats EVERY non-TC FAxx as an unconditional branch. The FB0
-             * route (0x791c..0x7921), which computes
-             * TOA = (d[0x3fb4]-3)*48 + d[0x0c3d], was therefore never taken and the
-             * TOA came from the FB1 route with cpt1[0x3fb3] frozen at 296, outside
-             * the 0..1249 range osmocom expects (prim_fbsb.c, BITS_PER_TDMA=1250).
-             * BCD is also DELAYED: setting `s->pc = op2` immediately skipped the
-             * slot 0x791a `stm #0x0030` that loads T = 48, the TOA step.
-             *
-             * Scope: only accumulator conditions (cc & 0x40), which test A or B and
-             * are reliable. TC and carry keep the previous behaviour, since those
-             * are the ones that wedge the firmware. The two sets are disjoint
-             * (fa_sub 2/3 implies cc & 0x40 == 0). */
+            /* Accumulator conditions are really evaluated, and the delay honoured. */
             {
                 uint8_t _cc = (uint8_t)(op & 0x7F);
                 if (_cc & 0x40) {
@@ -2911,13 +1964,9 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     return consumed + s->lk_used;   /* not taken: fall through */
                 }
             }
-            /* CALYPSO_C54X_BCD_CARRY=1: BCD on the carry (C 0x0C / NC 0x08) evaluated for real,
-             * with its 2 delay slots. The fallback below ALWAYS jumps and WITHOUT delay slots: in
-             * the ROM's FR codec (PDROM 0xe458, unpacking of the 260 bits: `rol b ; bcd 0xe463,nc`)
-             * no 1 bit would ever be stored -> null FR parameters -> mute speech decoder. */
             {
                 uint8_t _cc = (uint8_t)(op & 0x7F);
-                if (/*FIGE*/((_cc & 0x0C) != 0) && !(_cc & 0x70)) {
+                if (((_cc & 0x0C) != 0) && !(_cc & 0x70)) {
                     if (c54x_cond_true(s, _cc)) {
                         s->delayed_pc  = op2;
                         s->delay_slots = 2;
@@ -2925,21 +1974,15 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     return consumed + s->lk_used;
                 }
             }
-            /* CALYPSO_BCTC_SONDE=1: where the "always jump" fallback is used (PC, condition). */
-            /* NEAR FAxx fallback: simplified treat as branch (unchanged,
-             * proven-safe default for every case not handled above). */
+            /* NEAR FAxx fallback: simplified treat as branch (unchanged, proven-safe default for
+             * every case not handled above). */
             s->pc = op2;
             return 0;
         }
-        /* FBxx encoding split per tic54x-opc.c:
-         *   FB80-FBFF mask FF80 = FCALLD pmad (FAR call delayed)
-         *   FB00-FB7F mask FF00 = CCD pmad cond (NEAR conditional call delayed) */
         if (hi8 == 0xFB) {
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
-            /* FCALLD FAR: pushes XPC and the return PC+4 unconditionally
-             * (FL_FAR delayed). Per binutils, fcalld 0xFB80 mask 0xFF80,
-             * FL_FAR|FL_DELAY. ⚠️ Not gated on PMST bit 4, which is AVIS. */
+            /* FCALLD FAR: pushes XPC and the return PC+4 unconditionally (FL_FAR delayed). */
             if ((op & 0x80) != 0) {
                 uint8_t new_xpc = (op & 0x7F) & 0x03;
                 c54x_far_push(s, (uint16_t)(s->pc + 4));
@@ -2948,15 +1991,10 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 s->delay_slots = 2;
                 return consumed + s->lk_used;
             }
-            /* Condition decoded from the low byte by c54x_cond_true(), as for CC
-             * above. */
+            /* Condition decoded from the low byte by c54x_cond_true(), as for CC above. */
             bool take = c54x_cond_true(s, (uint8_t)(op & 0x7F));
             if (take) {
-                /* CCD is DELAYED: arm delay_slots=2 and delayed_pc, as CALLD
-                 * (f274) does. ⚠️ Branching immediately skips the 2 delay slots,
-                 * and a push in a slot is then lost, giving the over-pop that ends
-                 * in the 0x70c3 self-CALA. The pushed return is pc+4 (past CCD and
-                 * its slots); when not taken, PC advances by consumed (2). */
+                /* CCD is DELAYED: arm delay_slots=2 and delayed_pc, as CALLD (f274) does. */
                 s->sp--;
                 data_write(s, s->sp, (uint16_t)(s->pc + 4));
                 s->delayed_pc  = op2;
@@ -2966,15 +2004,10 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         /* FCxx: LD #k, 16, B */
-        /* FCxx: RC cond / RET -- return conditional (1-word).
-         * Per tic54x-opc.c: RET=0xFC00, RC=0xFC00 mask 0xFF00. */
+        /* FCxx: RC cond / RET -- return conditional (1-word). */
         if (hi8 == 0xFC) {
             uint8_t cc = op & 0xFF;
             bool cond = false;
-            /* Evaluate condition per tic54x-opc.c encoding:
-             * CC1=0x40: accumulator test, CCB=0x08: use B (else A)
-             * EQ=0x05, NEQ=0x04, LT=0x03, LEQ=0x07, GT=0x06, GEQ=0x02
-             * OV=0x70, NOV=0x60, TC=0x30, NTC=0x20, C=0x0C, NC=0x08 */
             if (cc == 0x00) cond = true; /* UNC */
             else if (cc & 0x40) {
                 /* Accumulator condition */
@@ -2985,20 +2018,20 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 else if ((cc & 0x70) == 0x60) { cond = !ov; s->st0 &= (cc & 0x08) ? ~ST0_OVB : ~ST0_OVA; }  /* ANOV/BNOV */
                 else {
                     switch (test) {
-                    case 0x05: cond = (acc == 0); break;  /* EQ */
+                    case 0x05: cond = (acc == 0); break;
                     case 0x04: cond = (acc != 0); break;  /* NEQ */
-                    case 0x03: cond = (acc < 0); break;   /* LT */
+                    case 0x03: cond = (acc < 0); break;
                     case 0x07: cond = (acc <= 0); break;  /* LEQ */
-                    case 0x06: cond = (acc > 0); break;   /* GT */
+                    case 0x06: cond = (acc > 0); break;
                     case 0x02: cond = (acc >= 0); break;  /* GEQ */
                     default: cond = true; break;
                     }
                 }
             }
-            else if ((cc & 0x30) == 0x30) cond = (s->st0 & ST0_TC) != 0; /* TC */
+            else if ((cc & 0x30) == 0x30) cond = (s->st0 & ST0_TC) != 0;
             else if ((cc & 0x30) == 0x20) cond = !(s->st0 & ST0_TC);     /* NTC */
-            else if ((cc & 0x0C) == 0x0C) cond = (s->st0 & ST0_C) != 0;  /* C */
-            else if ((cc & 0x0C) == 0x08) cond = !(s->st0 & ST0_C);      /* NC */
+            else if ((cc & 0x0C) == 0x0C) cond = (s->st0 & ST0_C) != 0;
+            else if ((cc & 0x0C) == 0x08) cond = !(s->st0 & ST0_C);
             else cond = true; /* unknown: take it */
             if (cond) {
                 uint16_t ra = data_read(s, s->sp); s->sp++;
@@ -3008,10 +2041,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                         g_vec28_tracing = false;
                     }
                 }
-                /* POST-BOOTSTUB-RET: a RET taken from the boot stub
-                 * (PC in 0x0000..0x0008) is the exit of the task-switch trampoline
-                 * 0x701b/0x701d -> 0x0000, and the popped return address is the PC
-                 * of the task taking control. */
                 s->pc = ra;
                 return 0;
             }
@@ -3023,16 +2052,10 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             s->a = sext40((int64_t)k);
             return consumed + s->lk_used;
         }
-        /* FExx: RCD cond / RETD -- return conditional delayed (1-word).
-         * Per tic54x-opc.c: RETD=0xFE00, RCD=0xFE00 mask 0xFF00.
-         * Simplified: immediate return (delay slots skipped). */
+        /* FExx: RCD cond / RETD -- return conditional delayed (1-word). */
         if (hi8 == 0xFE) {
             uint8_t cc = op & 0xFF;
             bool cond = false;
-            /* Evaluate condition per tic54x-opc.c encoding:
-             * CC1=0x40: accumulator test, CCB=0x08: use B (else A)
-             * EQ=0x05, NEQ=0x04, LT=0x03, LEQ=0x07, GT=0x06, GEQ=0x02
-             * OV=0x70, NOV=0x60, TC=0x30, NTC=0x20, C=0x0C, NC=0x08 */
             if (cc == 0x00) cond = true; /* UNC */
             else if (cc & 0x40) {
                 /* Accumulator condition */
@@ -3043,29 +2066,24 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 else if ((cc & 0x70) == 0x60) { cond = !ov; s->st0 &= (cc & 0x08) ? ~ST0_OVB : ~ST0_OVA; }  /* ANOV/BNOV */
                 else {
                     switch (test) {
-                    case 0x05: cond = (acc == 0); break;  /* EQ */
+                    case 0x05: cond = (acc == 0); break;
                     case 0x04: cond = (acc != 0); break;  /* NEQ */
-                    case 0x03: cond = (acc < 0); break;   /* LT */
+                    case 0x03: cond = (acc < 0); break;
                     case 0x07: cond = (acc <= 0); break;  /* LEQ */
-                    case 0x06: cond = (acc > 0); break;   /* GT */
+                    case 0x06: cond = (acc > 0); break;
                     case 0x02: cond = (acc >= 0); break;  /* GEQ */
                     default: cond = true; break;
                     }
                 }
             }
-            else if ((cc & 0x30) == 0x30) cond = (s->st0 & ST0_TC) != 0; /* TC */
+            else if ((cc & 0x30) == 0x30) cond = (s->st0 & ST0_TC) != 0;
             else if ((cc & 0x30) == 0x20) cond = !(s->st0 & ST0_TC);     /* NTC */
-            else if ((cc & 0x0C) == 0x0C) cond = (s->st0 & ST0_C) != 0;  /* C */
-            else if ((cc & 0x0C) == 0x08) cond = !(s->st0 & ST0_C);      /* NC */
+            else if ((cc & 0x0C) == 0x0C) cond = (s->st0 & ST0_C) != 0;
+            else if ((cc & 0x0C) == 0x08) cond = !(s->st0 & ST0_C);
             else cond = true; /* unknown: take it */
             if (cond) {
-                /* RCD is DELAYED: per SPRU172C the next 2 instructions after RCD
-                 * execute before the return takes effect. Pop the return address
-                 * now, let PC advance normally so those 2 instructions run as delay
-                 * slots, and the main loop then forces PC = delayed_pc.
-                 * ⚠️ Skipping the delay slots breaks FB detection: slots such as
-                 * `LD #0, B` at PROM0 0x75ea never run, the accumulator stays stale
-                 * and the dispatcher at 0x7700 loops forever. */
+                /* RCD is DELAYED: per SPRU172C the next 2 instructions after RCD execute before the
+                 * return takes effect. */
                 uint16_t ra = data_read(s, s->sp); s->sp++;
                 s->delayed_pc  = ra;
                 s->delay_slots = 2;
@@ -3079,53 +2097,25 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
             return consumed + s->lk_used;
         }
-        /* FFxx is XC 2,cond — handled above with FDxx. No ADD here. */
+        /* FFxx is XC 2,cond — handled above with FDxx. */
         goto unimpl;
 
     case 0xE:
         /* Exxxx: single-word ALU, status, misc */
-        /* ================================================================
-         * 0xE0-0xE3 IS NOT `CMPS`. The real CMPS is 0x8E00/0xFE00, decoded
-         * further down. Real encodings per SPRU172C (XXXXYYYY in bits 7:0):
-         *     0xE0 FIRS  Xmem,Ymem,pmad   ** 2 WORDS **
-         *     0xE1 LMS   Xmem,Ymem        1 word
-         *     0xE2 SQDST Xmem,Ymem        1 word
-         *     0xE3 ABDST Xmem,Ymem        1 word
-         * ⚠️ The serious damage is counting 0xE0 as one word, which
-         * desynchronises the stream. The word count is fixed first; E1-E3 are
-         * left inert rather than made to write A/B/TC/TRN wrongly, since wrong
-         * semantics are worse than none. Faithful LMS/SQDST/ABDST remain to be
-         * written if a probe shows they matter.
-         * ================================================================ */
+        /* 0xE0-0xE3 IS NOT `CMPS`. */
         {
             if ((op & 0xFC00) == 0xE000) {
                 if (hi8 == 0xE0) {
                     uint16_t pmad0 = prog_fetch(s, s->pc + 1);
                     consumed = 2;
-                    /* FIRS-COEF (CALYPSO_FIRS_COEF, default OFF): where are the
-                     * coefficients? pmad=0x0061 sits BELOW the OVLY window, which
-                     * starts at 0x80, so prog_read falls back to s->prog[], where
-                     * nothing is loaded under 0x7000 and reads give 0xF4E4.
-                     * 0x0060-0x007F is the C54x DARAM scratch pad, so both spaces
-                     * are dumped at FIRS time: a non-zero data[] means the OVLY
-                     * alias should reach down to 0x60, a non-zero prog[] means MVDP
-                     * already deposited them, and both zero means the table lives
-                     * somewhere else. Read-only. */
-                    /* FIRS sits on the SCH soft-bit production path:
-                     *   0x8492 rpt #5 ; 0x8493 firs 0x0061 ; 0x8497 sth *AR6+,B
-                     * Semantics per SPRU172C:
-                     *     B = B + A(32-16) x Pmem[pmad] ; A = (Xmem+Ymem)<<16
-                     * Under RPT, pmad auto-increments at every repetition. */
                     int xmod = (op >> 6) & 0x03;
                     int xar  = ((op >> 4) & 0x03) + 2;
                     int ymod = (op >> 2) & 0x03;
                     int yar  = ( op       & 0x03) + 2;
 
                     {
-                        /* pmad auto-increment: a second `rpt ; firs` at the SAME
-                         * site must restart from pmad instead of continuing at
-                         * _fpm+1. The SB path has two such sites, 0x8478 and
-                         * 0x8493, 1704 iterations per burst. */
+                        /* pmad auto-increment: a second `rpt ; firs` at the SAME site must restart
+                         * from pmad instead of continuing at _fpm+1. */
                         static uint16_t _fpm = 0;
                         if (!s->rpt_active || s->rpt_fresh) { _fpm = pmad0; s->rpt_fresh = false; }
                         else                                { _fpm++; }
@@ -3141,26 +2131,11 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                         s->a = sext40(((int64_t)(int16_t)xv
                                      + (int64_t)(int16_t)yv) << 16);
                     }
-                    /* ⚠️ On the C54x FIRS advances Xmem and Ymem in every case,
-                     * so the post-modifications are unconditional. Leaving them
-                     * out froze AR2/AR3 at 0x2a8e/0x2a9a at s->pc == 0x8478 over
-                     * six executions; the stage's RPTB loop (BRC=0x8d, 142
-                     * iterations) then carried AR3 out of the burst buffer up to
-                     * 0x2ceb, where it overwrote the correlation reference.
-                     * Hardware watchpoint, six triggers in perfect alternation:
-                     *   0x7c50 : 0x223c -> 0x0200  (installs the reference)
-                     *   0x847a : 0x0200 -> 0x223c  (overwrites it, through AR3)
-                     * hence a frozen correlator buffer A, a meaningless argmax and
-                     * an SCH that never decodes. */
                     c54x_par_postmod(s, xar, xmod);
                     c54x_par_postmod(s, yar, ymod);
                     return consumed + s->lk_used;
                 }
                 if (hi8 == 0xE3) {
-                    /* [retenue] ABDST Xmem,Ymem (SPRU172C, 1 word, isa_test 1):
-                     *     B = B + |A(32-16)| ; A = (Xmem - Ymem) << 16
-                     * A(32-16) is the 17-bit field, sign bit = A(32). Both ARs
-                     * are post-modified like FIRS. C from the subtraction. */
                     int xmod = (op >> 6) & 0x03, xar = ((op >> 4) & 0x03) + 2;
                     int ymod = (op >> 2) & 0x03, yar = ( op       & 0x03) + 2;
                     uint16_t xv = data_read(s, s->ar[xar]);
@@ -3177,12 +2152,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     c54x_par_postmod(s, yar, ymod);
                     return consumed + s->lk_used;
                 }
-                /* [2026-10-15] LMS Xmem,Ymem (binutils 0xE100/0xFF00, 1 word). SPRU172C:
-                 *     A = A + (Xmem)<<16 + 2^15      (no clearing of bits 15-0)
-                 *     B = B + (Xmem) x (Ymem)        (FRCT honoured)
-                 * Xmem sign-extended per SXM, OVA/OVB on 32-bit overflow, OVM saturates.
-                 * Was inert. isa_test 98. CALYPSO_LMS_ANCIEN=1 keeps it inert. */
-                if (/*FIGE*/hi8 == 0xE1) {
+                /* LMS Xmem,Ymem (binutils 0xE100/0xFF00, 1 word). */
+                if (hi8 == 0xE1) {
                     int xmod = (op >> 6) & 0x03, xar = ((op >> 4) & 0x03) + 2;
                     int ymod = (op >> 2) & 0x03, yar = ( op       & 0x03) + 2;
                     uint16_t xv = data_read(s, s->ar[xar]);
@@ -3203,31 +2174,19 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
         }
         if ((op & 0xFE00) == 0xEA00) {
-            /* EAxx: LD #k9, DP — Load Data Page pointer (1-word).
-             * Per tic54x-opc.c: ld 0xEA00 mask 0xFE00, 1 word. */
+            /* EAxx: LD #k9, DP — Load Data Page pointer (1-word). */
             uint16_t k9 = op & 0x01FF;
             s->st0 = (s->st0 & ~ST0_DP_MASK) | k9;
             return consumed + s->lk_used;
         }
         if (hi8 == 0xEC) {
-            /* ECxx: RPT #k8u — repeat next instruction k8u+1 times.
-             * Per tic54x-opc.c: rpt 0xEC00 mask 0xFF00, single word.
-             * Must advance PC past RPT now and return 0 so the dispatcher
-             * re-executes the NEXT instruction (not RPT itself). */
+            /* ECxx: RPT #k8u — repeat next instruction k8u+1 times. */
             s->rpt_count = op & 0xFF;
             s->rpt_active = true; s->rpt_fresh = true;
             s->pc += 1;
             return 0;
         }
         if (hi8 == 0xE5) {
-            /* E5xx: MVDD Xmem, Ymem  (per tic54x-opc.c, NOT MVMM)
-             * 1-word, 2-cycle dual-operand data-to-data move:
-             *   *Ymem = *Xmem
-             * Per tic54x.h:
-             *   XMEM = (op & 0xF0) >> 4
-             *   YMEM = op & 0x0F
-             *   XMOD/YMOD = (nibble & 0xC) >> 2  (0=*AR,1=*AR-,2=*AR+,3=*AR+0%)
-             *   XARX/YARX = (nibble & 0x3) + 2   (AR2..AR5 only) */
             uint8_t xnib = (op >> 4) & 0xF;
             uint8_t ynib = op & 0xF;
             int xar = (xnib & 0x3) + 2;
@@ -3240,35 +2199,21 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, ya, v);
             /* Post-modify both ARs per their mod field */
             switch (xmod) {
-                case 0: break;                        /* *AR     */
-                case 1: s->ar[xar] = xa - 1; break;   /* *AR-    */
-                case 2: s->ar[xar] = xa + 1; break;   /* *AR+    */
-                case 3: s->ar[xar] = c54x_circ_ref(xa, +(int16_t)s->ar[0], s->bk); break; /* *AR+0% circular, modulo BK */
+                case 0: break;
+                case 1: s->ar[xar] = xa - 1; break;   /* AR- */
+                case 2: s->ar[xar] = xa + 1; break;   /* AR+ */
+                case 3: s->ar[xar] = c54x_circ_ref(xa, +(int16_t)s->ar[0], s->bk); break; /* AR+0% circular, modulo BK */
             }
             switch (ymod) {
                 case 0: break;
                 case 1: s->ar[yar] = ya - 1; break;
                 case 2: s->ar[yar] = ya + 1; break;
-                case 3: s->ar[yar] = c54x_circ_ref(ya, +(int16_t)s->ar[0], s->bk); break; /* *AR+0% circular, modulo BK */
+                case 3: s->ar[yar] = c54x_circ_ref(ya, +(int16_t)s->ar[0], s->bk); break; /* AR+0% circular, modulo BK */
             }
             return consumed + s->lk_used;
         }
-        /* ================================================================
-         *     ST src,Ymem || LD Xmem,T      encoding 111001S0 XXXXYYYY
-         *     = 0xE400 mask 0xFD00 (so 0xE4xx AND 0xE6xx, with b8 = 0)
-         *
-         * ⚠️ Decoding 0xE4 as a 2-word "BITF Smem,#lk" swallows one word per
-         * site and desynchronises the instruction stream. The real BITF is
-         * 0x6100/0xFF00, decoded elsewhere in this file.
-         *
-         * ⚠️ Do NOT widen the mask to 0xFC00: 0xE5xx = MVDD and 0xE7xx = MVMM
-         * are different instructions (b8 discriminates) and are really used --
-         * 79 MVDD in PROM0, including the correlator body in PDROM.
-         *
-         * Semantics (SPRU172C p.4-178, syntax 2):
-         *     Ymem = (src << ASM) >> 16   ;   T = Xmem
-         * S = b9 (0xE4 -> A, 0xE6 -> B). ONE word.
-         * ================================================================ */
+        /* ST src,Ymem || LD Xmem,T encoding 111001S0 XXXXYYYY = 0xE400 mask 0xFD00 (so 0xE4xx AND
+         * 0xE6xx, with b8 = 0) */
         if ((op & 0xFD00) == 0xE400) {
             int s_acc = (op >> 9) & 1;
             int xmod  = (op >> 6) & 3;
@@ -3288,9 +2233,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if (hi8 == 0xE7) {
-            /* E7xx: MVMM mmrx, mmry  (per tic54x-opc.c)
-             * 1-word, 2-cycle, MMR-to-MMR move using a constrained set
-             * (MMRX/MMRY operand types). */
+            /* E7xx: MVMM mmrx, mmry (per tic54x-opc.c) 1-word, 2-cycle, MMR-to-MMR move using a
+             * constrained set (MMRX/MMRY operand types). */
             int src = (op >> 4) & 0xF;
             int dst = op & 0xF;
             uint16_t val;
@@ -3303,24 +2247,14 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if (hi8 == 0xE8 || hi8 == 0xE9) {
-            /* E8xx/E9xx: LD #k8u, dst — Load 8-bit unsigned immediate (1-word).
-             * Per tic54x-opc.c: ld 0xE800 mask 0xFE00.
-             * bit 8 = dst (0=A, 1=B), bits 7:0 = k8u.
-             * ⚠️ Decoding this as CC (a 2-word conditional call) overflows the
-             * stack by pushing return addresses in a loop. */
+            /* E8xx/E9xx: LD #k8u, dst — Load 8-bit unsigned immediate (1-word). */
             int dst = (op >> 8) & 1;
             uint8_t k = op & 0xFF;
-            /* [2026-09-20] K is an 8-bit UNSIGNED short immediate whatever SXM says:
-             * SPRU172C example LD #248, B gives B = 00 0000 00F8. */
+            /* K is an 8-bit UNSIGNED short immediate whatever SXM says: SPRU172C example LD #248, B
+             * gives B = 00 0000 00F8. */
             int64_t v = (int64_t)k;
-            /* Per SPRU172C, LD #k8 loads the immediate into the LOW bits
-             * (sext40(v)), not v<<16. [2026-07-23] With the <<16, 0x39 landed in
-             * bits 16-23: in the mask-ROM terminal, 0xb408 LD #0x39 followed by
-             * 0xb409 ADD #0x4387 gave A=0x394387, so STLM wrote AR7=0x4387 (the
-             * IDLE slot, data[0x4387]=0xab38) instead of 0x0039+0x4387=0x43C0 (the
-             * go-live slot, data[0x43c0]=0xa4c7), and the terminal BACC at 0xb40f
-             * jumped into idle. CALYPSO_LDK8_SHIFT16=1 restores the old form. */
-            int64_t _ldv = /*FIGE*/v;
+            /* Per SPRU172C, LD #k8 loads the immediate into the LOW bits (sext40(v)), not v<<16. */
+            int64_t _ldv =v;
             if (dst) s->b = sext40(_ldv);
             else     s->a = sext40(_ldv);
             return consumed + s->lk_used;
@@ -3329,27 +2263,24 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             /* E1xx: single-word acc ops — NEG, ABS, CMPL, SAT, EXP, etc. */
             uint8_t sub = op & 0xFF;
             switch (sub) {
-            case 0xE0: s->a = ~s->a; s->a = sext40(s->a); break;  /* CMPL A */
-            case 0xE1: s->b = ~s->b; s->b = sext40(s->b); break;  /* CMPL B */
-            case 0xE2: s->a = -s->a; s->a = sext40(s->a); break;  /* NEG A */
-            case 0xE3: s->b = -s->b; s->b = sext40(s->b); break;  /* NEG B */
-            /* SAT: -2^31 sign-extended (see calypso_c54x.c, OVM post-saturation). */
-            case 0xE4: /* SAT A */ if (s->st0 & ST0_OVA) s->a = /*FIGE*/(s->a < 0) ? (-2147483648) : 0x7FFFFFFFLL; break;
-            case 0xE5: /* SAT B */ if (s->st0 & ST0_OVB) s->b = /*FIGE*/(s->b < 0) ? (-2147483648) : 0x7FFFFFFFLL; break;
-            case 0xE8: /* ABS A */ s->a = (s->a < 0) ? -s->a : s->a; s->a = sext40(s->a); break;
-            case 0xE9: /* ABS B */ s->b = (s->b < 0) ? -s->b : s->b; s->b = sext40(s->b); break;
-            case 0xEA: /* ROR A */ { uint16_t c = s->st0 & ST0_C ? 1 : 0; if (s->a & 1) s->st0 |= ST0_C; else s->st0 &= ~ST0_C; s->a = (s->a >> 1) | ((int64_t)c << 39); s->a = sext40(s->a); } break;
-            case 0xEB: /* ROL A */ { uint16_t c = s->st0 & ST0_C ? 1 : 0; if (s->a & ((int64_t)1<<39)) s->st0 |= ST0_C; else s->st0 &= ~ST0_C; s->a = (s->a << 1) | c; s->a = sext40(s->a); } break;
+            case 0xE0: s->a = ~s->a; s->a = sext40(s->a); break;
+            case 0xE1: s->b = ~s->b; s->b = sext40(s->b); break;
+            case 0xE2: s->a = -s->a; s->a = sext40(s->a); break;
+            case 0xE3: s->b = -s->b; s->b = sext40(s->b); break;
+            case 0xE4: if (s->st0 & ST0_OVA) s->a =(s->a < 0) ? (-2147483648) : 0x7FFFFFFFLL; break;
+            case 0xE5: if (s->st0 & ST0_OVB) s->b =(s->b < 0) ? (-2147483648) : 0x7FFFFFFFLL; break;
+            case 0xE8: s->a = (s->a < 0) ? -s->a : s->a; s->a = sext40(s->a); break;
+            case 0xE9: s->b = (s->b < 0) ? -s->b : s->b; s->b = sext40(s->b); break;
+            case 0xEA: { uint16_t c = s->st0 & ST0_C ? 1 : 0; if (s->a & 1) s->st0 |= ST0_C; else s->st0 &= ~ST0_C; s->a = (s->a >> 1) | ((int64_t)c << 39); s->a = sext40(s->a); } break;
+            case 0xEB: { uint16_t c = s->st0 & ST0_C ? 1 : 0; if (s->a & ((int64_t)1<<39)) s->st0 |= ST0_C; else s->st0 &= ~ST0_C; s->a = (s->a << 1) | c; s->a = sext40(s->a); } break;
             default:
-                /* EXP A/B etc — return 0 for now */
                 break;
             }
             return consumed + s->lk_used;
         }
         if (hi8 == 0xEF) {
-            /* EFxx: RPTZ dst, #lk — Zero accumulator and repeat (2 words)
-             * Per SPRU172C: dst = 0; RPT #lk
-             * Encoding: 1110 1111 xxxx xxxx + lk_word */
+            /* EFxx: RPTZ dst, #lk — Zero accumulator and repeat (2 words) Per SPRU172C: dst = 0;
+             * RPT #lk Encoding: 1110 1111 xxxx xxxx + lk_word */
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
             int rptz_dst = (op >> 0) & 1;
@@ -3360,8 +2291,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return 0;
         }
         if (hi8 == 0xEB) {
-            /* EBxx: RPTB[D] pmad — Block repeat (2 words)
-             * Per SPRU172C: REA = pmad, RSA = PC+2, BRAF=1 */
+            /* EBxx: RPTB[D] pmad — Block repeat (2 words) Per SPRU172C: REA = pmad, RSA = PC+2,
+             * BRAF=1 */
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
             s->rea = op2;
@@ -3388,27 +2319,13 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if (hi8 == 0xEE) {
-            /* FRAME #k8 — stack-frame pointer adjust: SP = SP + sign_ext(k8).
-             * Per tic54x-opc.c { "frame", 1,1,1, 0xEE00, 0xFF00, {OP_k8} }: ONE
-             * word. FRAME -N allocates the frame (SP goes down), FRAME +N frees it.
-             *
-             * ⚠️ Decoding 0xEExx as a 2-word "BCD pmad,cond" is wrong on both
-             * counts: the length desynchronises everything downstream, and the
-             * semantics are SP += k8, not a branch (bc is 0xF8, cc 0xF9, bcd 0xFA).
-             * PROM0 has 124 0xEExx sites, including the boot path, where
-             * FRAME #-1 / FRAME #+1 pairs are prologue and epilogue. With SP never
-             * adjusted, pops outnumber pushes, POPM ST0 at 0x94f3 picks up the
-             * orphan 0x80fd, DP becomes 0x0fd, the dispatcher LUT reads garbage and
-             * the self-CALA at 0x70c3 writes 0x70c4 into d_fb_det/a_pm, poisoning
-             * rxlev and TOA. */
+            /* FRAME #k8 — stack-frame pointer adjust: SP = SP + sign_ext(k8). */
             int8_t k = (int8_t)(op & 0xFF);
             s->sp = (uint16_t)(s->sp + k);
             return consumed + s->lk_used;
         }
         if ((op & 0xFFE0) == 0xED00) {
-            /* ED00-ED1F: LD #k5, ASM — load 5-bit immediate into ASM field of ST1.
-             * Per tic54x-opc.c: ld 0xED00 mask 0xFFE0, 1 word.
-             * NOT BCD (which is 0xFA00 mask 0xFF00). */
+            /* ED00-ED1F: LD #k5, ASM — load 5-bit immediate into ASM field of ST1. */
             uint8_t k5 = op & 0x1F;
             s->st1 = (s->st1 & ~ST1_ASM_MASK) | k5;
             return consumed + s->lk_used;
@@ -3436,45 +2353,10 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         goto unimpl;
 
     case 0x6: case 0x7:
-        /* 7Exx: READA Smem — read prog[A_low] → data[Smem]
-         * Per tic54x-opc.c: reada 0x7E00 mask 0xFF00 (1 word).
-         * Per SPRU131G : program address = (XPC[6:0] | A[15:0]). A.high is
-         * NOT used as XPC source — XPC reg is. prog_read already implements
-         * this via c54x_prog_xlate for addr ≥ 0x8000.
-         * Under RPT, the prog address auto-increments each iteration;
-         * accumulator A is preserved (mirrored through mvpd_src).
-         *
-         * ⚠️ Do not make A.high override XPC as a 23-bit address: SPRU131G says
-         * otherwise and it moves no symptom. */
+        /* 7Exx: READA Smem — read prog[A_low] → data[Smem] Per tic54x-opc.c: reada 0x7E00 mask
+         * 0xFF00 (1 word). */
         if (hi8 == 0x7E) {
-            /* READA-ITER: why the table loader's second loop makes TWO copies
-             * instead of three. [2026-08-04] The loader at 0xb4b6 runs two loops:
-             *   0xb4bc  rpt #0x4d ; reada *AR1+  -> 77 copies, 0x4387..0x43d3,
-             *                                       exact (77 = 0x4d + 1)
-             *   0xb4c4  rpt #0x02 ; reada *AR1+  -> 2 copies, 0x43d5 and 0x43d6,
-             *                                       one short of the expected 3
-             * RPT therefore counts correctly in one case and one short in the
-             * other, so RPT itself is not the culprit. Over 76 passes,
-             * data[0x43d7] -- entry 2 of the task dispatch table -- is never
-             * initialised.
-             * The probe prints AR1 before resolve_smem, the resolved address and
-             * the repeat state: three lines with the third outside 0x43d7 means
-             * the `*AR1+` pointer slips, two lines mean the third iteration never
-             * happens and the repeat/instruction interaction is at fault.
-             * Limited to the second loop's PC (0xb4c5), 60 lines. */
             addr = resolve_smem(s, op, &ind);
-            /* ⚠️ Under RPT the first iteration must start from A_low, the source
-             * base, not from the mvpd_src left by a previous READA. Otherwise
-             * `RPT #N ; READA *ARx+` copies from the wrong ROM region and fills
-             * the dispatch table at 0x4380+ with garbage (0xf074), so the BACC
-             * lands in the LUT instead of the real FB handler at 0xab38. */
-            /* [2026-12-03] THE PAGE COMES FROM A(22-16), NOT FROM XPC. Proof by the silicon: the
-             * osmocom-bb DSP dumper (bl_stage3.S) runs in page 0 and reads PROM1..PROM3 with
-             * `ldu @addr_lo,A ; add @addr_hi,16,A ; reada *AR2+` (prom_read_xplt = ROM 0x7213:
-             * reada ; add #1,A ; ret). On the phone that yields the three pages
-             * (c54x_exe/rom/calypso_dsp.txt); with XPC as the page the emulation returned page 0
-             * three times (32644 + 32691 + 8181 wrong words). The note above (SPRU131G) describes
-             * the devices without extended addressing. CALYPSO_C54X_READA_PAGE=0 restores XPC. */
             static uint8_t reada_page;
             uint16_t psrc;
             if (!s->rpt_active || s->rpt_fresh) {
@@ -3493,9 +2375,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
             data_write(s, addr, v);
             s->mvpd_src = psrc + 1;
-            /* Cap of 200: the first loop (rpt #0x4d, 77 copies) consumes a cap
-             * of 20 entirely and hides the second one (rpt #0x02 into the
-             * dispatch table at 0x43d5). */
             return consumed + s->lk_used;
         }
         /* 7Fxx: WRITA Smem — write data[Smem] → prog[A_low] (mirror of READA) */
@@ -3512,22 +2391,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             /* MAR only modifies AR via addressing mode, no data access */
             return consumed + s->lk_used;
         }
-        /* 76xx: ST #lk, Smem  (2 or 3 words) — store 16-bit literal to data
-         * memory. Per binutils tic54x-opc.c {st, 2,2,2, 0x7600, 0xFF00,
-         * {OP_lk, OP_Smem}} and tic54x-dis.c get_insn_size = words +
-         * has_lkaddr (extra word when Smem mode in 0xC..0xF).
-         *
-         * Encoding (verified via tic54x-dis.c:192-204):
-         *   word 0 = opcode (0x76xx)
-         *   word 1 = lkaddr  (Smem extension, only if mode in 0xC..0xF)
-         *   word N = opcode2 (the #lk value being stored, last extension)
-         *
-         * ⚠️ Do not decode this as a 1-word LDM MMR,dst: the real LDM is 0x48xx
-         * mask 0xFE00, handled in the 0x4 group. With a 1-word decode, PC advances
-         * by 1 instead of 2 or 3 and the literal executes as a stray opcode; a
-         * stray 0x4F00 (DST B,Lmem with DP=0, i.e. MMR_IMR) zeroes the IMR for
-         * good, masks INT3 and BRINT0, and parks the DSP in the RPTB at
-         * e9ab..e9b6 waiting for a frame interrupt that is never served. */
+        /* 76xx: ST #lk, Smem (2 or 3 words) — store 16-bit literal to data memory. */
         if (hi8 == 0x76) {
             addr = resolve_smem(s, op, &ind);
             op2 = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
@@ -3540,54 +2404,15 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             uint8_t mmr = resolve_mmr(s, op);   /* direct or *ARx / *ARx- / *ARx+ */
             op2 = prog_fetch(s, s->pc + 1);
             consumed = 2;
-            /* WATCH-ST1-WRITE: MMR 0x07 is ST1. Logs every STM #lk,ST1, including
-             * the ones that leave INTM alone but redefine the whole ST1 word:
-             * value written, bit 11 (INTM) and the delta against the current ST1.
-             * First 200 entries for boot, then one in 100. */
             data_write(s, mmr, op2);
             return consumed + s->lk_used;
         }
-        /* @BEQUILLE — 0x72 MVDM stays mis-decoded (generic STL fallthrough).
-         *
-         *   masks   : an upstream AR3 setup bug. 0x72xx is MVDM MMR,dmad and is
-         *             really 2 words; decoded as a 1-word STL it under-consumes
-         *             the operand word.
-         *   remove  : once the 0xee38 deadlock below is fixed, i.e. once AR3 is
-         *             set up correctly before that point.
-         *
-         * [2026-06-02] Measured both ways. With the mis-decode: at PC=0xf564
-         * op=0x7215 = MVDM data[0x0014] -> AR5, in the heart of the FB dispatch
-         * loop (0xf561..0xf588), the operand 0x0014 executes as an opcode, the
-         * loop desynchronises every iteration, AR5 (the task handler pointer) is
-         * never loaded, the FB task is never dispatched and d_fb_det is never
-         * armed. With the ISA-correct 2-word MVDM: the dispatch does reach
-         * PC=0xee38 (task_md=5 read on both pages), but AR3 there points OUTSIDE
-         * the I/Q buffer (0x2b97 > 0x2b28), the correlation runs on zeros, the BSP
-         * stops delivering and INT3 stops firing (3860 interrupts down to 4) --
-         * a worse deadlock. The mis-decoded STL was compensating for the broken
-         * AR3 setup. 0x73 (MVMD, the save direction) IS fixed below. */
-        /* PORTR 0x74 / PORTW 0x75 are 3 words when Smem is absolute.
-         * tic54x-opc.c: portr {2,2,2,0x7400,0xFF00,{OP_PA,OP_Smem}},
-         * portw {2,2,2,0x7500,0xFF00,{OP_Smem,OP_PA}}. Base 2 words (opcode + PA),
-         * plus one when Smem uses absolute/long addressing (binutils
-         * get_insn_size = words + has_lkaddr). resolve_smem reads the absolute
-         * Smem address at pc+1 and sets lk_used; the PA follows at pc+1+lk_used,
-         * the same convention as CMPM/BITF below.
-         * ⚠️ The generic `(op & 0xF800)==0x7000` catch-all below swallows them as
-         * a 1-word STL, loses the PA word and shifts alignment by one word.
-         * Measured against binutils-2.21.1: PROM0 0xb416
-         * `portw *(0x000e),0xf900` sized as 2 words makes its PA 0xf900 be read as
-         * a phantom CC at 0xb418, which enters the epilogue at 0x76f8 bare (POPM
-         * ST1 with no PSHM ST1), over-pops SP and collapses it, leaving
-         * d_fb_det = 0. The firmware holds 128 `75f8` and 25 `74f8` sites.
-         * The real I/O semantics are handled below; this fixes the LENGTH. */
+        /* @BEQUILLE — 0x72 MVDM stays mis-decoded (generic STL fallthrough). */
+        /* PORTR 0x74 / PORTW 0x75 are 3 words when Smem is absolute. */
         if ((op & 0xFF00) == 0x7500) {        /* PORTW Smem, PA */
             addr = resolve_smem(s, op, &ind); /* applies the AR post-modify, sets lk_used when absolute */
             uint16_t pa = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
-            /* RIF (calypso_rif.c): SPCR/SPCX/DXR are really written. SPCR is how
-             * the firmware opens RINT_MASK or RDMA_MASK, i.e. how it chooses the
-             * transfer mode of CAL207 §3.7.1. */
-            /* A5 coprocessor (0x2800..0x2818), see calypso_a5.c. */
+            /* RIF (calypso_rif.c): SPCR/SPCX/DXR are really written. */
             if (calypso_a5_portw(s, pa, data_read(s, addr))) {
                 consumed = 2;
                 return consumed + s->lk_used;
@@ -3596,7 +2421,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 consumed = 2;
                 return consumed + s->lk_used;
             }
-            {   /* DSP-side DMA window; see PORTR below */
+            {
                 uint16_t wv = data_read(s, addr);
                 if (calypso_rhea_dma_xio(true, pa, &wv, s->pc)) {
                     consumed = 2;
@@ -3614,12 +2439,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         if ((op & 0xFF00) == 0x7400) {        /* PORTR PA, Smem */
             addr = resolve_smem(s, op, &ind);
             uint16_t pa = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
-            /* PORTR-ANY (read-only, unconditional): counts every PORTR hit
-             * whatever the PA, to tell "opcode never reached" from "reached but
-             * PA is not 0xF430/0x0034". Capped at 30. */
-            /* RIF (calypso_rif.c, CAL207 §12) is the only target the firmware
-             * polls here: [2026-08-03] all 30 PORTR-ANY samples had PA=0x0003,
-             * i.e. SPCR. */
             {
                 uint16_t rv;
                 if (calypso_a5_portr(s, pa, &rv)) {
@@ -3632,17 +2451,13 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     consumed = 2;
                     return consumed + s->lk_used;
                 }
-                /* DMA window as seen from the DSP (XIO:FC00..FCFF, CAL207 §11.1).
-                 * The ARM hands the RIF channels to the DSP (measured
-                 * ALLOC_CONFIG=0x000C), so the transfer configuration goes through
-                 * here. */
+                /* DMA window as seen from the DSP (XIO:FC00..FCFF, CAL207 §11.1). */
                 rv = 0;
                 if (calypso_rhea_dma_xio(false, pa, &rv, s->pc)) {
                     data_write(s, addr, rv);
                     consumed = 2;
                     return consumed + s->lk_used;
                 }
-                /* API Control (F900) and the DSP INTH (FA00); see calypso_xio.c */
                 rv = 0;
                 if (calypso_xio_misc(false, pa, &rv, s->pc)) {
                     data_write(s, addr, rv);
@@ -3655,14 +2470,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
 
-        /* 0x73xx: MVMD MMR,dmad — MMR -> data[dmad], 2 words, the SAVE direction.
-         * It reads the MMR (SP is 0x18, aliased at data 0x0018) and writes
-         * data[dmad], leaving SP and the MMR unchanged.
-         * [2026-07-23] Measured with the SP-CORRUPT watchpoint: 0xa4f8 op=0x7318 =
-         * MVMD SP,0x3f6e saves SP, but the generic STL fallthrough LOADED SP from
-         * data[0x3f6e], which holds garbage (SP=0xc905 and similar), derailing
-         * after every POPD. Only 0x73 is fixed here; 0x72 (MVDM, the load
-         * direction) keeps its documented crutch above. */
+        /* 0x73xx: MVMD MMR,dmad — MMR -> data[dmad], 2 words, the SAVE direction. */
         if ((op & 0xFF00) == 0x7300) {
             int mmr = op & 0x7F;
             uint16_t dmad = prog_fetch(s, s->pc + 1);
@@ -3671,41 +2479,19 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
 
-        /* 0x70xx: MVKD dmad,Smem — data[dmad] -> data[Smem].
-         * binutils tic54x-opc.c {mvkd,2,2,2,0x7000,0xFF00,{OP_dmad,OP_Smem}}.
-         * Base 2 words (opcode + dmad), plus one when Smem is absolute/long
-         * (mode 0xC..0xF, has_lkaddr). Operand order: dmad FIRST at pc+1, the
-         * absolute-Smem lk SECOND at pc+2.
-         *
-         * ⚠️ The generic `(op & 0xF800)==0x7000` catch-all below decodes 0x70xx as
-         * a 1-word STL (+lk) and under-consumes the dmad word. [2026-06-23] Traced
-         * with the AR3-TRIP probe: at PROM0 0xb3cc (`70f8 4356 00e3`) the third
-         * word 0x00e3 then executed as a stray `ADD *AR3(lk)`, and 0xb3d1=0x00db as
-         * `ADD *AR3+0%,A`, adding AR0 (about SP) to AR3 every turn until AR3 swept
-         * memory and overwrote data[0x0c36], the task pointer, giving CALA 0 and
-         * the boot-stub return loop. The ADD decode itself was faithful; the bug
-         * was the LENGTH of the MVKD ahead of it. */
+        /* 0x70xx: MVKD dmad,Smem — data[dmad] -> data[Smem]. */
         if ((op & 0xFF00) == 0x7000) {
             uint16_t dmad = prog_fetch(s, s->pc + 1);
             int mode = (op & 0x80) ? ((op >> 3) & 0x0F) : -1;
             uint16_t smem_addr;
             s->lk_used = false;
-            /* WORD ORDER IN LONG ADDRESSING: lk FIRST (pc+1), dmad SECOND (pc+2),
-             * like PORTW `75f8 4356 2800` and ST `76f8 4356 0000` in this same core
-             * and like the binutils disassembler. The reverse order would turn
-             * `70f8 0012 0014` (0x76c0, power measurement) into AR4 <- AR2 instead
-             * of AR2 <- AR4: the PM routine would read a stale AR2 and write its
-             * results at 0x3d0b..0x3d89, over the TCH variables -- including the
-             * SACCH buffer pointer 0x3d89 sent to the API RAM (SACCH never decoded,
-             * LOS in call, d_debug_ptr overwritten).
-             * CALYPSO_MVKD_DMAD_AVANT=1 selects the reverse order (A/B). */
-            if (/*FIGE*/mode >= 0xC) dmad = prog_fetch(s, s->pc + 2);
-            if (mode >= 0xC) {                 /* absolute/long Smem: lk @pc+1 (see above) */
-                uint16_t lk = /*FIGE*/prog_fetch(s, s->pc + 1);
+            if (mode >= 0xC) dmad = prog_fetch(s, s->pc + 2);
+            if (mode >= 0xC) {
+                uint16_t lk =prog_fetch(s, s->pc + 1);
                 int nar = op & 0x07;
-                if (mode == 0xC) {                      /* *ARx(lk), no modify */
+                if (mode == 0xC) {                      /* ARx(lk), no modify */
                     smem_addr = (uint16_t)(s->ar[nar] + lk);
-                } else if (mode == 0xD || mode == 0xE) { /* *+ARx(lk)[%] premod */
+                } else if (mode == 0xD || mode == 0xE) { /* +ARx(lk)[%] premod */
                     s->ar[nar] = (uint16_t)(s->ar[nar] + lk);
                     smem_addr = s->ar[nar];
                 } else {                                 /* 0xF: *(lk) absolute */
@@ -3717,10 +2503,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 smem_addr = resolve_smem(s, op, &ind);  /* plus the AR post-modify */
             }
             /* SPRU172C MVKD: dmad -> DAR; under RPT, DAR + 1 after each transfer ("move consecutive
-             * words"). Re-reading dmad at every repetition would make `rpt #15 ; mvkd 0x2c00,*ar7+`
-             * (PROM0 0x9aaa, TCH Viterbi metrics history read by the CHED 0x9ad3) copy data[0x2c00]
-             * 16 times. Same mechanism as READA/MVPD/MACP (rpt_fresh, mvpd_src).
-             * CALYPSO_MVK_RPT_ANCIEN=1 = dmad re-read at every repetition (MVKD and MVDK). */
+             * words"). */
             if (s->rpt_active) {
                 if (s->rpt_fresh) s->rpt_fresh = false; else dmad = s->mvpd_src;
                 s->mvpd_src = (uint16_t)(dmad + 1);
@@ -3730,40 +2513,19 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + (s->lk_used ? 1 : 0);
         }
 
-        /* 0x71xx: MVDK Smem,dmad — data[Smem] -> data[dmad], the mirror of MVKD.
-         * binutils tic54x-opc.c {mvdk,2,2,2,0x7100,0xFF00,{OP_Smem,OP_dmad}}.
-         * Same encoding as MVKD 0x70 (Smem in the opcode low byte, dmad at pc+1,
-         * the absolute-Smem lk at pc+2); only the direction differs.
-         *
-         * ⚠️ The `(op & 0xF800)==0x7000` catch-all decodes these as a 1-word STL and
-         * under-consumes the dmad word. [2026-06-24] At PROM0 0xb3db..0xb3e3 three
-         * 3-word MVDK (`71f8 4356 00e3`, `71f8 4357 00db`, `71f8 4355 00d3`) restore
-         * what the three symmetric MVKD at 0xb3cc saved before three CALLs; with the
-         * short decode the operands 00e3/00db/00d3 execute as stray ADDs (0x00db is
-         * `ADD *AR3+0%,A`) on every frame, corrupting AR3 and A and losing the
-         * restore. 0x71 is data-to-data, not MMR, so it is independent of the 0x72
-         * crutch above. */
+        /* 0x71xx: MVDK Smem,dmad — data[Smem] -> data[dmad], the mirror of MVKD. */
         if ((op & 0xFF00) == 0x7100) {
             uint16_t dmad = prog_fetch(s, s->pc + 1);
             int mode = (op & 0x80) ? ((op >> 3) & 0x0F) : -1;
             uint16_t smem_addr;
             s->lk_used = false;
-            /* WORD ORDER IN LONG ADDRESSING: lk FIRST (pc+1), dmad SECOND (pc+2),
-             * like PORTW `75f8 4356 2800` and ST `76f8 4356 0000` in this same core
-             * and like the binutils disassembler. The reverse order would turn
-             * `70f8 0012 0014` (0x76c0, power measurement) into AR4 <- AR2 instead
-             * of AR2 <- AR4: the PM routine would read a stale AR2 and write its
-             * results at 0x3d0b..0x3d89, over the TCH variables -- including the
-             * SACCH buffer pointer 0x3d89 sent to the API RAM (SACCH never decoded,
-             * LOS in call, d_debug_ptr overwritten).
-             * CALYPSO_MVKD_DMAD_AVANT=1 selects the reverse order (A/B). */
-            if (/*FIGE*/mode >= 0xC) dmad = prog_fetch(s, s->pc + 2);
-            if (mode >= 0xC) {                 /* absolute/long Smem: lk @pc+1 (see above) */
-                uint16_t lk = /*FIGE*/prog_fetch(s, s->pc + 1);
+            if (mode >= 0xC) dmad = prog_fetch(s, s->pc + 2);
+            if (mode >= 0xC) {
+                uint16_t lk =prog_fetch(s, s->pc + 1);
                 int nar = op & 0x07;
-                if (mode == 0xC) {                      /* *ARx(lk), no modify */
+                if (mode == 0xC) {                      /* ARx(lk), no modify */
                     smem_addr = (uint16_t)(s->ar[nar] + lk);
-                } else if (mode == 0xD || mode == 0xE) { /* *+ARx(lk)[%] premod */
+                } else if (mode == 0xD || mode == 0xE) { /* +ARx(lk)[%] premod */
                     s->ar[nar] = (uint16_t)(s->ar[nar] + lk);
                     smem_addr = s->ar[nar];
                 } else {                                 /* 0xF: *(lk) absolute */
@@ -3774,7 +2536,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             } else {                           /* direct or non-absolute indirect */
                 smem_addr = resolve_smem(s, op, &ind);  /* +post-modify AR */
             }
-            /* SPRU172C MVDK: same DAR incrementing under RPT (see MVKD). */
             if (s->rpt_active) {
                 if (s->rpt_fresh) s->rpt_fresh = false; else dmad = s->mvpd_src;
                 s->mvpd_src = (uint16_t)(dmad + 1);
@@ -3784,18 +2545,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + (s->lk_used ? 1 : 0);
         }
 
-        /* 0x72 MVDM dmad,MMR (MMR <- data[dmad]) and 0x73 MVMD MMR,dmad
-         * (data[dmad] <- MMR): 2 words (opcode + dmad), MMR in the low byte, mapped
-         * to data 0x00-0x1f which data_read/data_write route to the registers.
-         * These unblock the go-live subroutine at 0xaad5 (7211 434f MVDM
-         * data[0x434f] -> AR1; 7210 434e; 7310 434e MVMD AR0 -> data[0x434e]): with
-         * the 1-word STL catch-all, A stays 0, the BC at 0xa4cd (AEQ, A==0) never
-         * releases and RSBX INTM at 0xa51b is never reached. [2026-07-23] With the
-         * fix, D_TASK_MD reads go from 0 to 1859 and the DSP reaches the frame
-         * dispatcher.
-         * ⚠️ This fix only holds once the upstream AR3 setup is right, i.e. with
-         * MVKD 0x70 and MVDK 0x71 fixed; applied before them it deadlocks at
-         * 0xee38. */
         if ((op & 0xFF00) == 0x7200) {       /* MVDM dmad, MMR */
             uint16_t dmad = prog_fetch(s, s->pc + 1);
             uint16_t mmr  = op & 0x00FF;
@@ -3811,19 +2560,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed;
         }
 
-        /* [2026-10-15] 0x7C MVPD pmad,Smem (Smem <- Pmem(pmad)) and 0x7D MVDP
-         * Smem,pmad (Pmem(pmad) <- Smem). binutils tic54x-opc.c
-         *   { "mvpd", 2,2,2, 0x7C00, 0xFF00, {OP_pmad,OP_Smem} }
-         *   { "mvdp", 2,2,2, 0x7D00, 0xFF00, {OP_Smem,OP_pmad} }
-         * 2 words (+1 when Smem is absolute/long: lk at pc+1, pmad after it, the
-         * same order as PORTW/ST #lk here). SPRU172C: under RPT, PAR = pmad is
-         * incremented after each transfer (rpt_fresh/mvpd_src, as READA/MACP).
-         * ⚠️ They fell into the 0x78-0x7F catch-all below as a 1-word STH src,
-         * Smem: the high half of A/B was stored instead of the program word, and
-         * the pmad word then executed as an opcode. PROM0 has 13 MVPD sites
-         * (0xa7a0, 0xa912, 0xad8d, 0xb8e3, 0xbc93, ... `7c90/7cd0/7c91 pmad`, table
-         * loads *AR0+ / *AR1+). CALYPSO_MVPD_ANCIEN=1 restores the old STH decode. */
-        if (/*FIGE*/(op & 0xFE00) == 0x7C00) {
+        /* 0x7C MVPD pmad,Smem (Smem <- Pmem(pmad)) and 0x7D MVDP Smem,pmad (Pmem(pmad) <- Smem). */
+        if ((op & 0xFE00) == 0x7C00) {
             addr = resolve_smem(s, op, &ind);
             uint16_t pmad = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
             uint16_t padr;
@@ -3845,14 +2583,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, addr, (uint16_t)(acc & 0xFFFF));
             return consumed + s->lk_used;
         }
-        /* FIX_MACP_MACD — macp Smem,pmad,src (0x7800/0xFE00) and
-         * macd Smem,pmad,src (0x7A00/0xFE00), bit 8 = src, TWO words plus the Smem
-         * lk. SPRU172C: src = src + Smem x Pmem(pmad); T = Smem; MACD also copies
-         * Smem into Smem+1. Under RPT, pmad increments each turn, tracked like
-         * READA/MVPD through rpt_fresh and mvpd_src.
-         * ⚠️ They otherwise fall into the 1-word "STH" block below and the pmad
-         * word executes as an instruction: [2026-09-17] on the SB trace, 0x7e2a
-         * `7892 7a1c` under RPT had `7a1c` taken for a MACD. */
         if ((op & 0xFC00) == 0x7800) {
             addr = resolve_smem(s, op, &ind);
             uint16_t pmad = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
@@ -3871,8 +2601,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if ((op & 0xF800) == 0x7800) {
-            /* 78xx-7Fxx: STH src, Smem
-             * Note: BANZ (0x78xx per doc) shares this range but is handled
+            /* 78xx-7Fxx: STH src, Smem Note: BANZ (0x78xx per doc) shares this range but is handled
              * via F84x (BANZ with condition) in the F8xx group. */
             int src_acc = (op >> 9) & 1;
             addr = resolve_smem(s, op, &ind);
@@ -3880,15 +2609,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, addr, (uint16_t)((acc >> 16) & 0xFFFF));
             return consumed + s->lk_used;
         }
-        /* 0x6000-0x60FF: CMPM Smem, lk  (compare memory with long immediate)
-         * Per tic54x-opc.c: { "cmpm", 2,2,2, 0x6000, 0xFF00 }
-         * Sets TC = (data[Smem] == lk).
-         *
-         * The DSP bootloader at PROM0 0xb41c / 0xb424 polls
-         *   CMPM *(0x0fff), 4   then  CMPM *(0x0fff), 2
-         * waiting for the ARM-side BL_CMD_STATUS write. ⚠️ Folded into the generic
-         * 0x6000-0x67FF "LD" path it sets the accumulator and never updates TC, so
-         * the following BC NTC always branches back and loops forever. */
+        /* 0x6000-0x60FF: CMPM Smem, lk (compare memory with long immediate) Per tic54x-opc.c: {
+         * "cmpm", 2,2,2, 0x6000, 0xFF00 } Sets TC = (data[Smem] == lk). */
         if ((op & 0xFF00) == 0x6000) {
             addr = resolve_smem(s, op, &ind);
             uint16_t cmp_val = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
@@ -3907,19 +2629,9 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             else                s->st0 &= ~ST0_TC;
             bool tc_after = (s->st0 & ST0_TC) != 0;
             consumed = 2;
-            /* BITF instrumentation: does BITF really set TC? Many calls with
-             * tc_after=1 rarely means the mask/mem_val pattern never yields TC=1,
-             * so BC NTC always branches and `ST #1, d_task_d` at PROM 0x9ab1 is
-             * never reached. First 200 hits, then one in 1000. */
+            /* BITF instrumentation: does BITF really set TC? */
             return consumed + s->lk_used;
         }
-        /* FIX_MPY_MAC_LK — mpy Smem,#lk,dst (0x6200/0xFE00, bit 8 = dst) and
-         * mac Smem,#lk,src[,dst] (0x6400/0xFC00, bit 9 = src, bit 8 = dst): TWO
-         * words plus the Smem lk. SPRU172C: dst = Smem x lk; dst = src + Smem x lk;
-         * T = Smem.
-         * ⚠️ They otherwise fall into the 1-word "LD" block below and the #lk word
-         * executes as an instruction: [2026-09-17] on the SB trace, 0x762c
-         * `6283 36f6` and 0x7692 `6283 5a82` (cos 45). */
         if ((op & 0xF800) == 0x6000 && (op & 0x0600) != 0) {
             addr = resolve_smem(s, op, &ind);
             uint16_t lk = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
@@ -3947,19 +2659,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             if (dst_acc) s->b = sext40(v); else s->a = sext40(v);
             return consumed + s->lk_used;
         }
-        /* 0x6800-0x6BFF + 0x6Cxx + 0x6Exx: companion to the 0x6F00 fix below.
-         * Per binutils tic54x-opc.c (verified against insn_template struct):
-         *   0x6800 ANDM  #lk, Smem      data[Smem] = data[Smem] & lk     (2-word)
-         *   0x6900 ORM   #lk, Smem      data[Smem] = data[Smem] | lk     (2-word)
-         *   0x6A00 XORM  #lku, Smem     data[Smem] = data[Smem] ^ lku    (2-word)
-         *   0x6B00 ADDM  #lk, Smem      data[Smem] = data[Smem] + lk     (2-word)
-         *   0x6C00 BANZ  pmad, Sind     if (ARx != 0) PC = pmad          (2-word)
-         *   0x6E00 BANZD pmad, Sind     same as BANZ but with 2 delay slots
-         *
-         * ⚠️ Without these, the fallback at (op & 0xF800) == 0x6800 below decodes
-         * them all as a 1-word LD Smem,T, PC drifts by one word and the lk or pmad
-         * operand executes as a stray instruction. The ROM holds 1259
-         * ANDM/ORM/XORM/ADDM sites and 304 BANZ/BANZD sites, 1563 in all. */
         if ((op & 0xFF00) == 0x6800) {
             /* ANDM #lk, Smem */
             addr = resolve_smem(s, op, &ind);
@@ -3993,14 +2692,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             int16_t lk = (int16_t)prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
             uint16_t v = data_read(s, addr);
             uint16_t res = (uint16_t)((int16_t)v + lk);
-            /* [2026-10-15] SPRU172C ADDM: "Affected by OVM and SXM". The ALU
-             * works on the operands aligned in bits 31-16 (sign-extended when
-             * SXM=1) and stores bits 31-16, so with OVM=1 a 16-bit overflow
-             * saturates to 7FFFh / 8000h. Manual example: ADDM 0FFF8h,*AR4+
-             * with OVM=SXM=1 on 8007h -> 8000h (isa_test 11). With OVM=0 the
-             * stored word is the plain wrap, i.e. unchanged behaviour.
-             * CALYPSO_ADDM_OVM=0 restores the unconditional wrap. */
-            if (/*FIGE*/((s->st1 & ST1_OVM) != 0)) {
+            /* SPRU172C ADDM: "Affected by OVM and SXM". */
+            if (((s->st1 & ST1_OVM) != 0)) {
                 int32_t a = (s->st1 & ST1_SXM) ? (int32_t)(int16_t)v  : (int32_t)v;
                 int32_t b = (s->st1 & ST1_SXM) ? (int32_t)lk : (int32_t)(uint16_t)lk;
                 int32_t r = a + b;
@@ -4009,22 +2702,11 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
             data_write(s, addr, res);
             consumed = 2;
-            /* TODO: C/OVA flag effects per SPRU172C (not verified, untouched) */
             return consumed + s->lk_used;
         }
         if ((op & 0xFF00) == 0x6C00) {
-            /* [2026-10-15] lk-indexed Sind (MOD 12..15, e.g. *AR3(-1)): the
-             * value tested is the generated address ARx+lk, not ARx -- SPRU172C
-             * BANZ example 3: `BANZ 2000h,*AR3(-1)` with AR3=1 falls through to
-             * PC+3. The ROM uses it as a compare idiom: PROM2 0x1801
-             * `stlm a,ar1 ; nop ; nop ; banz 0x980a,*ar1(0xfff0)` branches iff
-             * AR1 != 16 (also *ar1(0xffff) after cala, PROM0 0x565f/0x596a/0x59d5).
-             * See c54x_banz_value. */
-            /* BANZ pmad, Sind — branch if ARx (selected by ARF in op[2:0])
-             * is non-zero. Tests the PRE-modify value; resolve_smem applies the
-             * post-mod whether or not the branch is taken.
-             * ⚠️ Reading ARP from ST0 here takes the PREVIOUS instruction's nar and
-             * tests the wrong AR; see the resolve_smem comment. */
+            /* lk-indexed Sind (MOD 12..15, e.g. */
+            /* BANZ pmad, Sind — branch if ARx (selected by ARF in op[2:0]) is non-zero. */
             int nar = op & 0x07;
             uint16_t pre = s->ar[nar];
             uint16_t ea = resolve_smem(s, op, &ind);
@@ -4038,8 +2720,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if ((op & 0xFF00) == 0x6E00) {
-            /* BANZD pmad, Sind — delayed BANZ (2 slots after the 2-word op).
-             * Same off-by-ARP fix as BANZ above. */
+            /* BANZD pmad, Sind — delayed BANZ (2 slots after the 2-word op). */
             int nar = op & 0x07;
             uint16_t pre = s->ar[nar];
             uint16_t ea = resolve_smem(s, op, &ind);
@@ -4052,24 +2733,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
             return consumed + s->lk_used;
         }
-        /* 0x6F00-0x6FFF: Extended ADD/SUB/LD/STH/STL Smem, SHIFT, DST/SRC (2-word).
-         * Per binutils tic54x-opc.c (verified against insn_template struct
-         * include/opcode/tic54x.h:85-150):
-         *   word0 = 0x6F00 mask 0xFF00 (Smem in low 7 bits)
-         *   word1 = sub-opcode in bits 7:5, SRC=bit 9, DST/SRC1=bit 8,
-         *           SHIFT=signed 5-bit in bits 4:0
-         *     bits 7:5 = 000 → ADD Smem,SHIFT,SRC,[DST]
-         *     bits 7:5 = 001 → SUB Smem,SHIFT,SRC,[DST]
-         *     bits 7:5 = 010 → LD  Smem,SHIFT,DST
-         *     bits 7:5 = 011 → STH SRC1,SHIFT,Smem
-         *     bits 7:5 = 100 → STL SRC1,SHIFT,Smem
-         *
-         * ⚠️ Without this handler, the fallback at (op & 0xF800) == 0x6800 below
-         * decodes 0x6Fxx as a 1-word LD Smem,T, PC drifts by one word and the
-         * second word executes as a stray instruction. The ROM has 544 such sites.
-         * That is what wedged PC=0x8353 in a CALAD A self-loop: 0x6F07 0x0C41
-         * mis-decoded let 0x0C41 run as a stray SUB Smem,TS,A, giving A_low=0xFFFA
-         * and then A_low=0x8353 after the following ADD. */
+        /* 0x6F00-0x6FFF: Extended ADD/SUB/LD/STH/STL Smem, SHIFT, DST/SRC (2-word). */
         if ((op & 0xFF00) == 0x6F00) {
             addr = resolve_smem(s, op, &ind);
             op2 = prog_fetch(s, s->pc + 1 + (s->lk_used ? 1 : 0));
@@ -4126,11 +2790,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if ((op & 0xF800) == 0x6800) {
-            /* Unreachable in practice: every 0x68xx-0x6Fxx is taken by a specific
-             * handler above (ANDM/ORM/XORM/ADDM/BANZ/BANZD, the extended 0x6F00)
-             * or by the 0x6Dxx MAR. This generic "LD Smem,T" fallback used to catch
-             * all 2107 of them and drift PC at every one. It is kept as a net: if
-             * it ever triggers, the handler for that 0xNN00 prefix is incomplete. */
             addr = resolve_smem(s, op, &ind);
             s->t = data_read(s, addr);
             return consumed + s->lk_used;
@@ -4138,33 +2797,10 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         goto unimpl;
 
     case 0x1: {
-        /* 1xxx: LD / LDU / LDR Smem, DST  (per tic54x-opc.c, all mask FE00):
-         *   0x1000  LD  Smem, DST          — signed load (SXM-aware)
-         *   0x1200  LDU Smem, DST          — unsigned load (zero-extend)
-         *   0x1400  LD  Smem, TS, DST      — load shifted by T low bits
-         *   0x1600  LDR Smem, DST          — load with rounding
-         *
-         * ⚠️ The bootloader at PROM0 0xb429 does `LDU *(0x0ffe), A`
-         * (op=0x12f8 + lk=0x0ffe) to read BL_ADDR_LO, then BACC A to that target.
-         * Decoding case 0x1 as SUB leaves A=0 and the BACC falls into the boot-stub
-         * NOPs. */
         addr = resolve_smem(s, op, &ind);
         int dst = (op >> 8) & 1;
         int sub = (op >> 9) & 0x07;  /* selects LD/LDU/LD,TS/LDR within case 1 */
         uint16_t val = data_read(s, addr);
-        /* LD-TRACE (CALYPSO_DISPATCH_PROBE, read-only), limited to the task
-         * dispatcher block 0xb05f..0xb078, so a few dozen lines at most.
-         *
-         * [2026-08-03] At 0xb060 (`10e1 0000` = LD *AR1(0), A), AR1 holds 0x0814
-         * (d_task_d, page W1) and the cell it points at holds 0x0018 (24, ALLC),
-         * both confirmed by the CHAIN-B05F probe, yet the accumulator comes out
-         * at 0x5294. The chain then compares 0x5294 against the constants
-         * 12/30/34, matches none and bails out to 0xb077, which is why index
-         * resolution is never reached and RX arming is never requested.
-         *
-         * Reading it: addr==0x0814 and val==0x0018 with a different final
-         * accumulator means the fault is in the accumulator write (sub, dst,
-         * sign extension); a different addr means resolve_smem after all. */
         int64_t v;
         switch (sub) {
         case 0x0:  /* 0x1000: LD Smem, DST — signed (SXM honoured) */
@@ -4183,22 +2819,14 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         case 0x3: { /* 0x1600: LDR Smem, DST — load with rounding (+0x8000) */
             v = (s->st1 & ST1_SXM) ? (int16_t)val : (uint16_t)val;
             v = (v << 16) + 0x8000;
-            /* [2026-10-15] SPRU172C LDR : (Smem)<<16 + 2^15 -> dst, example LDR *AR1,A gives
-             * A = 00 FEDC 8000 : the 2^15 stays in bit 15 (as for RND and LMS). Clearing it made
-             * LDR a plain LD Smem,16 and dropped the rounding constant that the MAC chains
-             * after it rely on. isa_test 96. CALYPSO_LDR_ANCIEN=1 restores the clearing. */
+            /* SPRU172C LDR : (Smem)<<16 + 2^15 -> dst, example LDR *AR1,A gives A = 00 FEDC 8000 :
+             * the 2^15 stays in bit 15 (as for RND and LMS). */
               /* clear low 16 after rounding */
             if (dst) s->b = sext40(v); else s->a = sext40(v);
             return consumed + s->lk_used;
         }
-        /* sub 4..7 are the LOGICAL half of the family; without them they fall into
-         * the `default` below and execute as a LD. Encodings per SPRU172C (tables
-         * 2-7/2-8/2-9, SUBC p.4-192). Smem is ZERO-extended to 40 bits: the TI
-         * example for AND (p.4-12) gives A=00 00FF 1200 & Smem=0x1500 ->
-         * A=00 0000 1000.
-         * [2026-07-28] Measured: 0x1860 (AND) read as a LD set A=15 instead of
-         * A&15, hence T=31 and a `LD Smem,TS` shifting by +31 that saturated the
-         * accumulator (A=0x80000000) and flattened the demodulator output. */
+        /* sub 4..7 are the LOGICAL half of the family; without them they fall into the `default`
+         * below and execute as a LD. */
         case 0x4: { /* 0x1800: AND Smem, src — src = src & Smem */
             uint64_t cur = (uint64_t)(dst ? s->b : s->a) & 0xFFFFFFFFFFULL;
             uint64_t r = cur & (uint64_t)(uint16_t)val;
@@ -4221,8 +2849,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             int64_t src = dst ? sext40((int64_t)s->b) : sext40((int64_t)s->a);
             int64_t d = src - ((int64_t)(uint16_t)val << 15);
             int64_t r = (d >= 0) ? ((d << 1) + 1) : (src << 1);
-            /* SPRU172C: SUBC "Affects C" -- C = 1 when the subtraction is positive or zero
-             * (manual examples: 4 - 1<<15 -> C=0; RPT #15 SUBC 41h/7 -> C=1). */
+            /* SPRU172C: SUBC "Affects C" -- C = 1 when the subtraction is positive or zero (manual
+             * examples: 4 - 1<<15 -> C=0; RPT #15 SUBC 41h/7 -> C=1). */
             if (d >= 0) s->st0 |= ST0_C; else s->st0 &= ~ST0_C;
             if (dst) s->b = sext40(r); else s->a = sext40(r);
             return consumed + s->lk_used;
@@ -4232,41 +2860,22 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             break;
         }
         if (dst) s->b = sext40(v); else s->a = sext40(v);
-        /* LDU-PTR probe (CALYPSO_DEBUG=LDU-PTR): at the site that loads A for the
-         * CALA to 0 (PC=0xfa7e by default, CALYPSO_TRACE_LDU_PC to move it), dumps
-         * the effective address, the value read, the indirect flag and the AR/DP,
-         * to name the zero cell: an uninitialised table pointer or a wrong EA. */
-        /* CALAD-zone LD trace: every LD/LDU/LDR that targets A while
-         * executing in DARAM near the CALAD cluster. Reveals what
-         * address/value is feeding A right before each CALAD A. */
+        /* CALAD-zone LD trace: every LD/LDU/LDR that targets A while executing in DARAM near the
+         * CALAD cluster. */
         return consumed + s->lk_used;
     }
 
     case 0x0: {
-        /* 0xxx: ADD / ADDS / ADD,TS / SUB / SUBS / SUB,TS  (mask FE00):
-         *   0x0000 ADD  Smem, SRC1 (no shift, SXM honoured)
-         *   0x0200 ADDS Smem, SRC1 (no shift, zero-extended)
-         *   0x0400 ADD  Smem, TS, SRC1
-         *   0x0800 SUB  Smem, SRC1
-         *   0x0A00 SUBS Smem, SRC1
-         *   0x0C00 SUB  Smem, TS, SRC1
-         * ⚠️ Plain ADD/SUB take no shift; shifting by 16 unconditionally is wrong.
-         */
         addr = resolve_smem(s, op, &ind);
         int dst = (op >> 8) & 1;
-        int sub = (op >> 9) & 0x07;  /* 0..7 */
+        int sub = (op >> 9) & 0x07;
         uint16_t val = data_read(s, addr);
         int64_t v;
         bool is_sub = (sub & 0x4) != 0;
-        bool is_unsigned = (sub == 1 || sub == 5);  /* ADDS / SUBS */
+        bool is_unsigned = (sub == 1 || sub == 5);
         bool ts_shift = (sub == 2 || sub == 6);     /* ,TS variants */
-        /* sub 3 = ADDC (0x0600) and sub 7 = SUBB (0x0E00) carry the carry; the
-         * generic ADD/SUB path drops it. SPRU172C:
-         *   ADDC Smem, src : src = src + Smem + C
-         *   SUBB Smem, src : src = src - Smem - C
-         * binutils: addc 0x0600/0xFE00, subb 0x0E00/0xFE00, one word each.
-         * This follows the manual literally (- C); some SUBB implementations
-         * subtract the borrow (~C) instead. */
+        /* sub 3 = ADDC (0x0600) and sub 7 = SUBB (0x0E00) carry the carry; the generic ADD/SUB path
+         * drops it. */
         bool with_carry = (sub == 3 || sub == 7);
         v = is_unsigned ? (uint16_t)val
                         : ((s->st1 & ST1_SXM) ? (int16_t)val : (uint16_t)val);
@@ -4275,14 +2884,12 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             v = (ts >= 0) ? (v << ts) : (v >> -ts);
         }
         {
-            /* [2026-09-21] SUBB subtracts the BORROW, the logical inverse of C
-             * (SPRU172C example: A=6, C=0, SUBB 6 -> A=-1 ; B=..06, C=1, SUBB 6
-             * -> B=..00). isa_test 229/230. ADDC adds C. */
+            /* SUBB subtracts the BORROW, the logical inverse of C (SPRU172C example: A=6, C=0, SUBB
+             * 6 -> A=-1 ; B=..06, C=1, SUBB 6 -> B=..00). */
             int64_t c = with_carry ? ((s->st0 & ST0_C) ? 1 : 0) : 0;
             if (is_sub && with_carry) c = 1 - c;
-            /* [retenue] SPRU172C ADD/ADDS/ADDC/SUB/SUBS/SUBB "Affects C": carry
-             * out of bit 39 (add) / no borrow (sub), carry-in included.
-             * isa_test 9, 12. */
+            /* [retenue] SPRU172C ADD/ADDS/ADDC/SUB/SUBS/SUBB "Affects C": carry out of bit 39 (add)
+             * / no borrow (sub), carry-in included. */
             {   int64_t acc0 = dst ? s->b : s->a;
                 if (is_sub) c54x_carry_sub40(s, acc0, v + c);
                 else        c54x_carry_add40(s, acc0, v + c); }
@@ -4299,8 +2906,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
     }
 
     case 0x3:
-        {   /* ⚠️ MAC/bit handlers, called BEFORE any resolve_smem: each one does
-             * its own, and calling this later would double post-increment the ARs. */
+        {
             int _h = c54x_mac_bit_family(s, op, consumed);
             if (_h >= 0) return _h;
         }
@@ -4308,44 +2914,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         addr = resolve_smem(s, op, &ind);
         {
             uint16_t val = data_read(s, addr);
-            /* SQURA Smem,src (0x3800/0xFE00, bit 8 = src): src = src + Smem*Smem.
-             * ⚠️ The blind MAC of case 0x3 runs it as `acc += T*Smem`, so the energy
-             * (a sum of squares) is computed from the wrong operand and sign and A
-             * stays <= 0 at PROM0 0x76ff/0x7700. The RCD LEQ at 0x75e8 then takes
-             * the early exit, skipping the body that pushes ST1, and POPM ST1 at
-             * 0x7706 over-pops (first orphan pop at insn 146) until SP collapses.
-             * SQURA accumulates a SQUARE, a non-negative contribution, so A > 0 and
-             * the RCD is not taken. */
-            /* ═════════════════════════════════════════════════════════════════
-             * FIX_BITT_CASE3 — BITT must be decoded here, in `case 0x3:`.
-             *
-             * `bitt` is 0x34xx, so hi4 = 3. A handler for it placed in `case 0xF:`
-             * is unreachable by construction and 0x348e falls into the blind MAC of
-             * this case instead.
-             *
-             * TI SPRU172C: `BITT Smem` -> `TC = Smem(15 - T(3-0))`, encoding
-             * `0011 0100 IAAAAAAA`, "Status Bits: Affects TC" AND NOTHING ELSE. The
-             * blind MAC is therefore wrong twice over: TC is never set and stays
-             * stale, and accumulator A is corrupted by an accumulation that should
-             * not happen.
-             *
-             * [2026-08-04] Measured: the bit assembler at 0x9ab8..0x9ad2
-             * (`bitt *AR6-` -> `roltc A` -> `stl *AR2-,A`) packed mush into
-             * 0x2c3c..0x2c47, which the `mvdd` at 0x9723 published into a_cd[3..].
-             * The ROLTC-WATCH probe measured incoming TC at 1445/5000 (about 29%),
-             * i.e. noise rather than a bit test.
-             * ⚠️ A was non-zero and plausible-looking (0x33c7eed1bb...) and still
-             * pure MAC mush: a non-zero value is not a correct value.
-             *
-             * SQURA just below was extracted from the same blind MAC for the same
-             * reason.
-             * ═════════════════════════════════════════════════════════════════ */
-            /* ADD Smem, 16, src [, dst] : dst = src + (Smem << 16).
-             * Encoding 0011 11SD IAAAAAAA (binutils {"add", 0x3C00, 0xFC00,
-             * {Smem, 16, SRC, DST}}, SPRU172C 4-4). [2026-09-20] Had no handler
-             * and fell into the blind MAC below (acc += T*Smem). Sites: SCH
-             * decoder 0x9a7d `3d81 add *AR1,16,A,B` (branch metric s0+s1), SB
-             * equalizer 0x847f/0x849b/0x837a/0x8390 `3f89 add *AR1-,16,B`. */
+            /* SQURA Smem,src (0x3800/0xFE00, bit 8 = src): src = src + Smem*Smem. */
+            /* ADD Smem, 16, src [, dst] : dst = src + (Smem << 16). */
             if ((op & 0xFC00) == 0x3C00) {
                 int64_t srcv = ((op >> 9) & 1) ? s->b : s->a;
                 int64_t r = sext40(srcv + c54x_smem16_shifted(s, val));
@@ -4365,23 +2935,11 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 int sdst = (op >> 8) & 1;
                 if (sdst) s->b = sext40(s->b + sq);
                 else      s->a = sext40(s->a + sq);
-                /* SPRU172C: "SQURA Smem, src : src = src + Smem * Smem, T = Smem".
-                 * ⚠️ Without the T write, every later instruction that uses T (MAC,
-                 * LD Smem,TS, ...) works on a stale value. */
+                /* SPRU172C: "SQURA Smem, src : src = src + Smem * Smem, T = Smem". */
                 s->t = val;
                 return consumed + s->lk_used;
             }
-            /* [2026-10-03] SQURS (0x3A00/0xFE00) and POLY (0x3600/0xFF00) had no handler and fell into
-             * the blind MAC below (`acc += T*Smem`). SPRU172C:
-             *   SQURS Smem,src : T = Smem ; src = src - Smem*Smem
-             *   POLY  Smem     : B = Smem << 16 ; A = rnd(A(32-16) * T + B)   (B = the OLD B)
-             * The speech-frame code runs SQURS once per TCH/F frame (opcode histogram of the replay).
-             * CALYPSO_SQURS_MAC=1 restores the old decoding. */
-            /* Correct SQURS = DEFAULT. It feeds the SB (0x7e40 `squrs @0x22,a`, residual noise E - c^2
-             * of the SCH correlation; depends on the sign-extended negative saturation of
-             * calypso_c54x.c) and, with MVKD/MVDK under RPT, gives a correct speech BFI (replay:
-             * 147/2875 instead of 2875/2875; bench: 200/3000, all on really bad frames or frames
-             * stolen by the FACCH). CALYPSO_SQURS_MAC=1 forces the MAC decoding. */
+            /* Correct SQURS = DEFAULT. */
             if ((op & 0xFE00) == 0x3A00) {
                 int64_t sq = (int64_t)(int16_t)val * (int64_t)(int16_t)val;
                 if (s->st1 & ST1_FRCT) sq <<= 1;
@@ -4409,8 +2967,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         return consumed + s->lk_used;
 
     case 0x2:
-        {   /* ⚠️ MAC/bit handlers, called BEFORE any resolve_smem: each one does
-             * its own, and calling this later would double post-increment the ARs. */
+        {
             int _h = c54x_mac_bit_family(s, op, consumed);
             if (_h >= 0) return _h;
         }
@@ -4428,37 +2985,21 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 if (sub & 1) s->b = sext40(product);
                 else         s->a = sext40(product);
                 return consumed + s->lk_used;
-            /* binutils: mpyr 0x2200/0xFE00, mpyu 0x2400/0xFE00, squr 0x2600/0xFE00,
-             * so `sub = (op >> 8) & 0xF` is 2/3 for MPYR, 4/5 for MPYU and 6/7 for
-             * SQUR. ⚠️ Placing SQUR at 4/5 puts it on MPYU and drops 2/3 and 6/7
-             * into `default:` (MAS). What matters is T:
-             *   MPYU (SPRU172C): dst = uns(T)*uns(Smem), T UNCHANGED -- writing
-             *        `s->t = val` there is a stray write
-             *   SQUR: dst = Smem*Smem AND T = Smem
-             *   MPYR: dst = rnd(T*Smem), an assignment, T unchanged -- not an
-             *        accumulate-and-subtract like MAS
-             * [2026-08-23] MPYR has two sites, 0x8166 and 0x816c, inside the very
-             * routine that loads T for the MPY at 0x81e4. */
+            /* binutils: mpyr 0x2200/0xFE00, mpyu 0x2400/0xFE00, squr 0x2600/0xFE00, so `sub = (op
+             * >> 8) & 0xF` is 2/3 for MPYR, 4/5 for MPYU and 6/7 for SQUR. */
             case 0x2: case 0x3: /* MPYR Smem, dst : dst = rnd(T * Smem) */
                 product = (int64_t)(int16_t)s->t * (int64_t)(int16_t)val;
                 if (s->st1 & ST1_FRCT) product <<= 1;
-                /* @BEQUILLE [2026-09-21] CALYPSO_HACK_SOFT_SCALE=<k> : diagnostic only.
-                 * The NB soft-bit scaler (0x8166/0x816c/0x8175) multiplies the
-                 * equaliser output by a scale T that comes out as 2 (or 0) on the
-                 * synthetic cell, so rnd(T*soft)>>13 is 0..3 and the 129-entry
-                 * quantiser table is indexed at 0: every soft bit is stored +1.
-                 * Shifting the product by k here says whether a k-bit larger
-                 * scale is all that separates the decoder from the SI. */
-                product = (product + 0x8000) & ~0xFFFFLL;   /* [2026-09-21] rnd(): +2^15 then bits 15-0 cleared (isa_test 132: MPYR 0,B -> 0x6260000) */
+                product = (product + 0x8000) & ~0xFFFFLL;
                 if (sub & 1) s->b = sext40(product);
                 else         s->a = sext40(product);
-                return consumed + s->lk_used;      /* T UNCHANGED */
+                return consumed + s->lk_used;
             case 0x4: case 0x5: /* MPYU Smem, dst : dst = uns(T) * uns(Smem) */
                 product = (int64_t)(uint16_t)s->t * (int64_t)(uint16_t)val;
                 if (s->st1 & ST1_FRCT) product <<= 1;
                 if (sub & 1) s->b = sext40(product);
                 else         s->a = sext40(product);
-                return consumed + s->lk_used;      /* T UNCHANGED */
+                return consumed + s->lk_used;
             case 0x6: case 0x7: /* SQUR Smem, dst : dst = Smem*Smem ; T = Smem */
                 product = (int64_t)(int16_t)val * (int64_t)(int16_t)val;
                 if (s->st1 & ST1_FRCT) product <<= 1;
@@ -4492,29 +3033,13 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         }
 
     case 0x4:
-        /* 0x4xxx group — per binutils tic54x-opc.c:
-         *   0x40-0x43  SUB Smem,16,src[,dst]    (mask 0xFC00)
-         *   0x44-0x45  LD  Smem,16,dst          (mask 0xFE00)
-         *   0x4600     LD  Smem,DP              (mask 0xFF00)
-         *   0x4700     RPT Smem                 (mask 0xFF00)
-         *   0x48-0x49  LDM MMR,dst              (mask 0xFE00)
-         *   0x4A00     PSHM MMR                 (mask 0xFF00)
-         *   0x4B00     PSHD Smem                (mask 0xFF00)
-         *   0x4C00     LTD Smem                 (mask 0xFF00)
-         *   0x4D00     DELAY Smem               (mask 0xFF00)
-         *   0x4E-0x4F  DST src,Lmem             (mask 0xFE00) */
         {
             uint8_t op8 = hi8;            /* (op >> 8) & 0xFF */
             int dst_b = op8 & 0x01;        /* bit8 = src/dst select (A=0, B=1) */
             int64_t *acc_dst = dst_b ? &s->b : &s->a;
 
             if (op8 >= 0x40 && op8 <= 0x43) {
-                /* SUB Smem, 16, src [, dst] : dst = src - (Smem << 16).
-                 * Encoding 0100 00SD IAAAAAAA: bit 9 = src, bit 8 = dst (binutils
-                 * {"sub", 0x4000, 0xFC00, {Smem, 16, SRC, DST}}, SPRU172C 4-187).
-                 * [2026-09-20] src was ignored (dst used as src): the SCH decoder's
-                 * `4191 sub *AR1+,16,A,B` at 0x9a7f computed B - s1 instead of
-                 * A - s1, so the second branch metric (s0-s1) was garbage. */
+                /* SUB Smem, 16, src [, dst] : dst = src - (Smem << 16). */
                 addr = resolve_smem(s, op, &ind);
                 int64_t val = c54x_smem16_shifted(s, data_read(s, addr));
                 int64_t srcv = ((op >> 9) & 1) ? s->b : s->a;
@@ -4536,29 +3061,12 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
             if (op8 == 0x47) {
-                /* RPT Smem loads the SINGLE repeat counter (RC), not the block
-                 * counter (BRC). SPRU172C: "RPT Smem: Repeat single, RC = Smem";
-                 * binutils: rpt 0x4700/0xFF00, one word.
-                 * ⚠️ Writing s->brc instead leaves rpt_count at its previous value,
-                 * so the RPT has no effect at all, and corrupts BRC on the way.
-                 * Like the RPT #k8u handler (0xEC00): advance PC and return 0 so
-                 * the dispatcher re-executes the NEXT instruction, not the RPT. */
+                /* RPT Smem loads the SINGLE repeat counter (RC), not the block counter (BRC). */
                 addr = resolve_smem(s, op, &ind);
                 uint16_t val = data_read(s, addr);
                 s->rpt_count = val;
                 s->rpt_active = true; s->rpt_fresh = true;
-                /* + lk_used: with an absolute Smem (47f8 = RPT *(lk)) the
-                 * instruction is TWO words. A bare `pc += 1` would execute the lk
-                 * address as the repeated instruction: PROM0 0x724a `47f8 3fd8`
-                 * (RPT *(0x3fd8), then NOP) -- in the tail of the frame IRQ, the
-                 * interrupted context already restored -- would execute 0x3fd8
-                 * (`*AR0+0%`): AR0 1 -> 2, saved again by the 0x013b prologue and
-                 * handed back to the RPTB loop 0xe93e..0xe957 (circular buffer
-                 * `*AR5+0%`, BK=16). AR5 would then drift linearly, the next calls
-                 * of 0xe931 (BRC 0x77) overwrite data[0x2d0d] (pointer set at
-                 * 0x2d0e by 0xe68a), AR5 = 0 + 8 at the CALLD 0xea0c, and 0xeac9
-                 * `MVDD *AR2+,*AR5+` under RPT #16 write SP (SP-CORRUPT at
-                 * pc=0xeac9 on every TCH call). */
+                /* + lk_used: with an absolute Smem (47f8 = RPT *(lk)) the instruction is TWO words. */
                 s->pc += 1 + s->lk_used;
                 return 0;
             }
@@ -4566,15 +3074,15 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 /* LDM MMR, dst — load accumulator from a memory-mapped reg */
                 int mmr = op & 0x7F;
                 uint16_t val = data_read(s, mmr);
-                /* SPRU172C LDM : (MMR) -> dst(15-0), 0 -> dst(39-16) : zero-extended, whatever SXM says. */
-                *acc_dst = /*FIGE*/(int64_t)(uint16_t)val;
+                /* SPRU172C LDM : (MMR) -> dst(15-0), 0 -> dst(39-16) : zero-extended, whatever SXM
+                 * says. */
+                *acc_dst =(int64_t)(uint16_t)val;
                 return consumed + s->lk_used;
             }
             if (op8 == 0x4A) {
                 /* PSHM MMR — push memory-mapped reg onto stack */
                 int mmr = op & 0x7F;
                 uint16_t val = data_read(s, mmr);
-                 /* push ST0 (C-sweep) */
                 s->sp = (s->sp - 1) & 0xFFFF;
                 data_write(s, s->sp, val);
                 return consumed + s->lk_used;
@@ -4603,8 +3111,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 return consumed + s->lk_used;
             }
             if (op8 == 0x4E || op8 == 0x4F) {
-                /* DST src, Lmem — store accumulator to long memory.
-                 * Lmem = even-aligned 32-bit pair: mem[L]=high, mem[L+1]=low */
+                /* DST src, Lmem — store accumulator to long memory. */
                 addr = resolve_smem(s, op, &ind) & 0xFFFE;
                 int64_t v = st_sat(s, *acc_dst);
                 data_write(s, addr,         (uint16_t)((v >> 16) & 0xFFFF));
@@ -4615,47 +3122,22 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         return consumed + s->lk_used;
 
     case 0x5:
-        /* 5xxx: shifts — SFTA, SFTL and the dual long-word family.
-         * ⚠️ 0x56xx/0x57xx are not MVPD (which is 0x8Cxx): decoding them as MVPD
-         * makes resolve_smem write MMR_SP and corrupts the stack. */
+        /* 5xxx: shifts — SFTA, SFTL and the dual long-word family. */
         {
-            /* Dual long-word DADST/DSADT Lmem,dst (1 word). SPRU172C encoding:
-             * 0101 101D = DADST (0x5A/5B), 0101 111D = DSADT (0x5E/5F); D (bit 8)
-             * is dst (0=A, 1=B); bits 7:0 are the Lmem operand. Semantics, checked
-             * against the worked examples in SPRU172C:
-             *   C16=1 (dual-16, unsaturated):
-             *     DADST: dst(39-16)=Lmem.hi+T ; dst(15-0)=Lmem.lo-T
-             *     DSADT: dst(39-16)=Lmem.hi-T ; dst(15-0)=Lmem.lo+T
-             *   C16=0 (double precision, SXM):
-             *     DADST: dst=Lmem+((T<<16)|T) ; DSADT: dst=Lmem-((T<<16)|T)
-             * Lmem post-modification is +-2 (long operand, via resolve_lmem), and
-             * C16 is read at execution time from ST1, tracked by SSBX/RSBX C16.
-             * ⚠️ Without this handler these opcodes fall into the SFTA/SFTL block
-             * below, which flattens the FCCH correlator into "dst >>= ASM" and
-             * leaves d_fb_det at 0 (SHADOW-DADST probe: shiftLike=1, walked=0). */
+            /* Dual long-word DADST/DSADT Lmem,dst (1 word). */
             uint8_t dl_hi = (op >> 8) & 0xFF;
             if (dl_hi >= 0x50 && dl_hi <= 0x5F) {
-                /* Full dual long-word family (SPRU172C):
-                 *   0x50-53 DADD(00SD)  0x54-55 DSUB(010S)  0x56-57 DLD(011D)
-                 *   0x58-59 DRSUB(100S) 0x5A-5B DADST(101D) 0x5C-5D DSUBT(110D)
-                 *   0x5E-5F DSADT(111D)
-                 * 32-bit Lmem via resolve_lmem (post-mod +-2), branching on
-                 * ST1.C16. Checked bit by bit against the SPRU172C worked examples
-                 * for DADD, DADST and DSADT. */
                 uint16_t laddr  = resolve_lmem(s, op);
                 uint16_t lhi    = data_read(s, laddr);
-                /* Lmem: high word AT the address, low word at address ^ 1 (SPRU172C
-                 * DADD example, AR3 = 0101h: hi = data[0101h], lo = data[0100h]). */
+                /* Lmem: high word AT the address, low word at address ^ 1 (SPRU172C DADD example,
+                 * AR3 = 0101h: hi = data[0101h], lo = data[0100h]). */
                 uint16_t llo    = data_read(s, (uint16_t)(laddr ^ 1));
                 int      c16    = (s->st1 & ST1_C16) != 0;
                 int      sxm    = (s->st1 & ST1_SXM) != 0;
                 int16_t  lhi16  = (int16_t)lhi, llo16 = (int16_t)llo;
                 uint32_t lmem32 = ((uint32_t)lhi << 16) | llo;
                 int64_t  lmem40 = sxm ? (int64_t)(int32_t)lmem32 : (int64_t)(uint32_t)lmem32;
-                /* [retenue] SPRU172C: the whole family except DLD "Affects C".
-                 * C16=0: 40-bit carry/borrow. C16=1: taken from the HIGH-part
-                 * operation (add: carry out of bit 15, sub: no borrow).
-                 * isa_test 51 (DRSUB, C16=1, both halves borrow -> C=0). */
+                /* [retenue] SPRU172C: the whole family except DLD "Affects C". */
 #define DL_C16_ADD(x, y) do { if ((((uint32_t)(uint16_t)(x) + (uint16_t)(y)) >> 16) & 1) \
                                    s->st0 |= ST0_C; else s->st0 &= ~ST0_C; } while (0)
 #define DL_C16_SUB(x, y) do { if ((uint16_t)(x) >= (uint16_t)(y)) \
@@ -4747,19 +3229,13 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
     case 0x8: case 0x9:
         /* 8xxx/9xxx: Memory moves, PORTR/PORTW */
 
-        /* FIX_ADDSUB_XSHFT — per binutils and SPRU172C 4-4 / 4-187, 0x9000
-         * (mask FE00) is ADD Xmem,SHFT,src (src += Xmem << SHFT) and 0x9200 is
-         * SUB Xmem,SHFT,src (src -= Xmem << SHFT), with bit 8 = src, SHFT in bits
-         * 3:0 and SXM applied.
-         * ⚠️ Run as MAC Xmem,Ymem instead they corrupt the SB path, which has such
-         * a site at 0x988e (`9086`). */
         if ((op & 0xFC00) == 0x9000) {
             uint16_t xa = resolve_xmem(s, op);
             uint16_t xv = data_read(s, xa);
             int shft = op & 0xF;
             int64_t v = ((s->st1 & ST1_SXM) ? (int64_t)(int16_t)xv : (int64_t)xv) << shft;
             int64_t *srcp = (op & 0x0100) ? &s->b : &s->a;
-            /* [retenue] SPRU172C: ADD/SUB Xmem,SHFT affect C. isa_test 5. */
+            /* [retenue] SPRU172C: ADD/SUB Xmem,SHFT affect C. */
             if (op & 0x0200) c54x_carry_sub40(s, *srcp, v);
             else             c54x_carry_add40(s, *srcp, v);
             *srcp = sext40((op & 0x0200) ? (*srcp - v) : (*srcp + v));
@@ -4791,21 +3267,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
 
-        /* Per binutils tic54x-opc.c:
-         *   { "stl", 1,3,3, 0x9800, 0xFE00, {OP_SRC1,OP_SHFT,OP_Xmem} }
-         *   { "sth", 1,3,3, 0x9A00, 0xFE00, {OP_SRC1,OP_SHFT,OP_Xmem} }
-         * so 0x98/0x99 write the LOW half and 0x9A/0x9B the HIGH half, with bit 8
-         * selecting A or B. ⚠️ Swapping them makes every shifted STL/STH in the
-         * firmware write the wrong half of the accumulator, and the pattern is hot
-         * in post-MAC scaling code.
-         * The SHFT field is not decoded here; the dedicated FIX_STL_STH_SHFT
-         * handler higher up does that. */
         if (hi8 == 0x98 || hi8 == 0x99) {
-            /* STL src, SHFT, Xmem — store LOW (acc & 0xFFFF).
-             * ⚠️ The operand is Xmem and must go through resolve_xmem: resolve_smem
-             * maps a low byte of 0x00-0x1F with bit 7 = 0 into MMR space and
-             * clobbers SP/IMR/IFR. Observed at PC=0x8a46 op=0x9918, which stomped
-             * SP to 0. */
+            /* STL src, SHFT, Xmem — store LOW (acc & 0xFFFF). */
             addr = resolve_xmem(s, op);
             int src = hi8 & 1;
             int64_t acc = st_sat(s, src ? s->b : s->a);
@@ -4813,8 +3276,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if (hi8 == 0x9A || hi8 == 0x9B) {
-            /* STH src, SHFT, Xmem — store HIGH (acc >> 16). Xmem through
-             * resolve_xmem, as for STL above. */
+            /* STH src, SHFT, Xmem — store HIGH (acc >> 16). */
             addr = resolve_xmem(s, op);
             int src = hi8 & 1;
             int64_t acc = st_sat(s, src ? s->b : s->a);
@@ -4824,14 +3286,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
 
         /* 0x9C-0x9F range: SACCD/SRCCD/STRCD — conditional stores */
 
-        /* FIX_XCCD — per SPRU172C 4-152/4-165/4-186: 0x9C = STRCD Xmem,cond
-         * (Xmem = T), 0x9D = SRCCD Xmem,cond (Xmem = BRC), 0x9E/0x9F = SACCD
-         * src,Xmem,cond with src in bit 8, not bit 9. The 4-bit cond field has
-         * bit 3 = accumulator tested (0 = A, 1 = B) and bits 2:0 = 101 EQ, 100 NEQ,
-         * 110 GT, 010 GEQ, 011 LT, 111 LEQ.
-         * ⚠️ Treating the whole 0x9Cxx range as SACCD tests src instead of the
-         * condition's accumulator and reads the condition code backwards. SB sites:
-         * 0x847e and 0x849a `9e1e` (SACCD A), 0x831f `9f06` (SACCD B). */
         if ((op & 0xFC00) == 0x9C00) {
             uint16_t xaddr = resolve_xmem(s, op);
             int cond = op & 0x0F;
@@ -4859,38 +3313,16 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, xaddr, val);
             return consumed + s->lk_used;
         }
-        /* POPM MMR — pop top-of-stack into MMR (1-word).
-         * Per tic54x-opc.c: { "popm", 0x8A00, 0xFF00, {OP_MMR} }.
-         * Per SPRU172C section 4: the value at SP is popped into the MMR, SP++.
-         *
-         * ⚠️ 0x8Axx is POPM, not MVDK Smem,dmad (which is 0x7100 mask 0xFF00).
-         * Decoded as MVDK, the firmware's symmetric PSHM/POPM pattern (PROM0
-         * 0x7013..0x7023 saves and restores 6 MMRs around a CALA) never restores
-         * anything after the CALA, ST1 is never restored, INTM stays at 1 forever
-         * and IRQ vectoring stops. */
+        /* POPM MMR — pop top-of-stack into MMR (1-word). */
         if ((op & 0xFF00) == 0x8A00) {
             uint16_t mmr = op & 0x7F;
             uint16_t val = data_read(s, s->sp);
             s->sp = (s->sp + 1) & 0xFFFF;
-            /* POPM-ST1 probe (CALYPSO_DEBUG=POPM-ST1): ST1 is MMR 0x07. Tells
-             * "POPM ST1 never executed" from "executed, but the popped value
-             * already has INTM=1", which restores 1 and never clears it. Silent by
-             * default. */
             data_write(s, mmr, val);
             return consumed + s->lk_used;
         }
-        /* 0x88xx-0x89xx: STLM src, MMR  (1-word!)
-         * Per tic54x-opc.c: { "stlm", 1,2,2, 0x8800, 0xFE00, ... }
-         *   bits 9-15 = fixed (0x44)
-         *   bit 8     = src (0 = A, 1 = B)
-         *   bits 0-6  = MMR address (0x00..0x7F)
-         *
-         * ⚠️ Critical for the DSP bootloader at PROM0 0xb42d (`STLM B, AR1`):
-         * decoded as a 2-word MVDM, the emulator eats the next opcode
-         * (0xb42e = 0xf84c, a BC), then enters 0xb431 (MACR family) with an
-         * uninitialised T, producing A=0x10, which the BACC A at 0xb430 uses as
-         * its jump target and drops the DSP into the boot-stub NOPs at PC=0x0010
-         * instead of continuing the bootloader handshake. */
+        /* 0x88xx-0x89xx: STLM src, MMR (1-word!) Per tic54x-opc.c: { "stlm", 1,2,2, 0x8800, 0xFE00,
+         * ... */
         if (hi8 == 0x88 || hi8 == 0x89) {
             int src = (op >> 8) & 1;  /* 0 = A, 1 = B */
             int mmr = resolve_mmr(s, op);   /* direct or *ARx / *ARx- / *ARx+ */
@@ -4898,14 +3330,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, (uint16_t)mmr, val);  /* MMRs alias addr 0x00..0x1F */
             return consumed + s->lk_used;
         }
-        /* 0x8Bxx: POPD Smem — pop top-of-stack into data memory, the mirror of
-         * PSHD (0x4B): PSHM/POPM are 0x4A/0x8A, PSHD/POPD are 0x4B/0x8B.
-         * ⚠️ Missing, it falls through as a 1-word NOP. The overlay frame handler
-         * at 0x013b does `POPD *(0x3fcd)` (pops the return of CALL 0x013b), 24
-         * PSHM, `PSHD *(0x3fcd)` (pushes the return back), RET. Without POPD the
-         * return is buried under the saves, data[0x3fcd] is 0 and RET goes to 0.
-         * resolve_smem sets lk_used for the absolute mode (0xf8), giving the
-         * correct 2-word length. */
+        /* 0x8Bxx: POPD Smem — pop top-of-stack into data memory, the mirror of PSHD (0x4B):
+         * PSHM/POPM are 0x4A/0x8A, PSHD/POPD are 0x4B/0x8B. */
         if (hi8 == 0x8B) {
             addr = resolve_smem(s, op, &ind);
             uint16_t val = data_read(s, s->sp);
@@ -4914,44 +3340,16 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             return consumed + s->lk_used;
         }
         if (hi8 == 0x80) {
-            /* Per binutils tic54x-opc.c:
-             *   { "stl", 1,2,2, 0x8000, 0xFE00, {OP_SRC1,OP_Smem}, 0, REST }
-             * 0x80xx/0x81xx = STL src,Smem (1 word, no shift), bit 8 = src, so
-             * 0x8000-0x80FF is STL A,Smem. ⚠️ Stubbing this as a NOP silently drops
-             * every STL A in the firmware and leaves the DARAM variables it should
-             * write at stale values. */
             addr = resolve_smem(s, op, &ind);
             data_write(s, addr, (uint16_t)(st_sat(s, s->a) & 0xFFFF));
             return consumed + s->lk_used;
         }
         if (hi8 == 0x8C) {
-            /* Per binutils tic54x-opc.c:
-             *   { "mvpd", 2,2,2, 0x7C00, 0xFF00, {OP_pmad,OP_Smem}, 0, REST }
-             *   { "st",   1,2,2, 0x8C00, 0xFF00, {OP_T,OP_Smem},    0, REST }
-             * MVPD is 0x7C; 0x8C is ST T,Smem (1 word, store T to data memory),
-             * the pattern used after a MAC to persist T. Run traces show zero
-             * 0x7Cxx sites, the PROM0 overlay being done by the DSP bootloader
-             * rather than by MVPD. */
             addr = resolve_smem(s, op, &ind);
             data_write(s, addr, s->t);
             return consumed + s->lk_used;
         }
-        /* 0x8E/0x8F : CMPS src, Smem — Compare, Select & Store Maximum
-         * (SPRU172C p.4-35). Opcode 1000 111 S I AAAAAAA = 0x8E00/0xFE00,
-         * bit8 = src (0=A, 1=B). ONE word (+1 when Smem is long-offset/absolute
-         * -> lk_used).
-         *   if src(31–16) > src(15–0):  src(31–16)→Smem ; TRN<<=1,TRN(0)=0 ; TC=0
-         *   else:                       src(15–0)→Smem  ; TRN<<=1,TRN(0)=1 ; TC=1
-         * Compares the two 16-bit two's-complement halves of the accumulator,
-         * stores the larger, and records the winner in TRN and TC. Core of the
-         * FCCH peak search (Viterbi).
-         *
-         * ⚠️ 0x8E/0x8F are not MVDP (0x7D) or PORTR (0x74). Decoded as 2-word
-         * instructions, each consecutive CMPS A / CMPS B pair (op=8e94 op2=8f93 in
-         * the FB-det region 0xa0xx) has its second CMPS swallowed as a phantom
-         * pmad, which desynchronises the correlator and leaves d_fb_det unarmed.
-         * The I/Q data arrives by DARAM DMA (data[0x2a00]), never through a PORTR
-         * opcode. */
+        /* 0x8E/0x8F : CMPS src, Smem — Compare, Select & Store Maximum (SPRU172C p.4-35). */
         if (hi8 == 0x8E || hi8 == 0x8F) {
             addr = resolve_smem(s, op, &ind);
             int src = (op >> 8) & 1;
@@ -4987,17 +3385,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, addr, prog_read(s, op2));
             return consumed + s->lk_used;
         }
-        /* 0x86/0x87: STH src,ASM,Smem — store the HIGH half (acc >> 16) shifted
-         * by ASM into Smem, ONE word, bit 8 = src (0=A, 1=B), mask 0xFE00.
-         * Exact mirror of the 0x84 handler (STL A,ASM,Smem) but storing the high
-         * word. resolve_smem applies the indirect Smem post-increment, so do NOT
-         * modify the AR again here.
-         *
-         * ⚠️ These are not MVDM (0x72) or MVMD (0x73). Decoded as 2-word
-         * MVDM/MVMD they eat the following opcode and never touch the Smem AR, so
-         * AR3 stays frozen at 0 in the FB correlator loop: at 0x7e71 op=0x8693
-         * (STH A,ASM,*AR3+) AR3 must post-increment to sweep the I/Q buffer at
-         * 0x2a00+. */
+        /* 0x86/0x87: STH src,ASM,Smem — store the HIGH half (acc >> 16) shifted by ASM into Smem,
+         * ONE word, bit 8 = src (0=A, 1=B), mask 0xFE00. */
         if (hi8 == 0x86 || hi8 == 0x87) {
             addr = resolve_smem(s, op, &ind);
             int shift = asm_shift(s);
@@ -5008,26 +3397,14 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, addr, (uint16_t)((v >> 16) & 0xFFFF));  /* STH = high word */
             return consumed + s->lk_used;
         }
-        /* Store family, per tic54x-opc.c and SPRU172C, bit 8 = src (0=A, 1=B):
-         *   stl 0x8000 / 0xFE00 -> 0x80..0x81 STL src,Smem       (no shift)
-         *   sth 0x8200 / 0xFE00 -> 0x82..0x83 STH src,Smem       (no shift)
-         *   stl 0x8400 / 0xFE00 -> 0x84..0x85 STL src,ASM,Smem   (ASM shift)
-         *   sth 0x8600 / 0xFE00 -> 0x86..0x87 STH src,ASM,Smem   (ASM shift)
-         * The ASM variants go through asm_shift(), which follows the manual
-         * (ASM = ST1[4:0], signed, -16 <= ASM <= 15).
-         * ⚠️ The no-shift variants must NOT call asm_shift, and 0x81 stores B, not
-         * A. Getting either wrong makes every STL B / STH through indirect *ARn
-         * write the wrong value, including d_burst_d (0x0829/0x083D) and d_task_d
-         * (0x0828/0x083C) of the NDB, which the ARM then reports as "EMPTY" and
-         * mismatched burst ids in prim_rx_nb.c::l1s_nb_resp. */
 
-        /* 0x81xx: STL B, Smem  (src=B, no shift) */
+        /* 0x81xx: STL B, Smem (src=B, no shift) */
         if (hi8 == 0x81) {
             addr = resolve_smem(s, op, &ind);
             data_write(s, addr, (uint16_t)(st_sat(s, s->b) & 0xFFFF));
             return consumed + s->lk_used;
         }
-        /* 0x82xx: STH A, Smem  (src=A, no shift) */
+        /* 0x82xx: STH A, Smem (src=A, no shift) */
         if (hi8 == 0x82) {
             addr = resolve_smem(s, op, &ind);
             data_write(s, addr, (uint16_t)((st_sat(s, s->a) >> 16) & 0xFFFF));
@@ -5041,8 +3418,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, op2, data_read(s, addr));
             return consumed + s->lk_used;
         }
-        /* 0x8B is POPD Smem, handled above; this is unreachable and stays a
-         * 1-word no-op. It is NOT a long-address MVDK. */
+        /* 0x8B is POPD Smem, handled above; this is unreachable and stays a 1-word no-op. */
         if (hi8 == 0x8B) {
             return 1;
         }
@@ -5054,16 +3430,13 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, op2, data_read(s, addr));
             return consumed + s->lk_used;
         }
-        /* ⚠️ 0x83 is STH B,Smem, not WRITA (which is 0x7F), and 0x84 is
-         * STL A,ASM,Smem, not READA (which is 0x7E). */
-        /* 0x83xx: STH B, Smem  (src=B, no shift) */
+        /* 0x83xx: STH B, Smem (src=B, no shift) */
         if (hi8 == 0x83) {
             addr = resolve_smem(s, op, &ind);
             data_write(s, addr, (uint16_t)((st_sat(s, s->b) >> 16) & 0xFFFF));
             return consumed + s->lk_used;
         }
-        /* 0x84xx: STL A, ASM, Smem (src=A, with ASM shift). The 0x85 (STL B) and
-         * 0x86/0x87 (STH A/B) ASM variants have their own handlers above. */
+        /* 0x84xx: STL A, ASM, Smem (src=A, with ASM shift). */
         if (hi8 == 0x84) {
             addr = resolve_smem(s, op, &ind);
             int shift = asm_shift(s);
@@ -5081,7 +3454,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             data_write(s, addr, data_read(s, op2));
             return consumed + s->lk_used;
         }
-        /* 97xx: ST #lk, Smem (2-word). 0x96xx is caught above as MVDP. */
+        /* 97xx: ST #lk, Smem (2-word). */
         if (hi8 == 0x97) {
             addr = resolve_smem(s, op, &ind);
             op2 = prog_fetch(s, s->pc + 1);
@@ -5094,42 +3467,15 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
     case 0xA: case 0xB:
         /* Axx/Bxx: STLM, LDMM, misc accumulator ops */
 
-        /* ---- Dual-operand MAC/MAS Xmem, Ymem, dst (1-word) ----
-         * MAC:  dst += T * Xmem; T = Ymem
-         * MACR: dst += rnd(T * Xmem); T = Ymem
-         * MAS:  dst -= T * Xmem; T = Ymem
-         * MASR: dst -= rnd(T * Xmem); T = Ymem
-         * Encoding: OOOO OOOD XXXX YYYY (1 word)
-         *   Xmem: AR[ARP], post-mod by bit4 (0=inc,1=dec)
-         *   Ymem: AR[bits2:0], post-mod by bit3 (0=inc,1=dec)
-         *   D: 0=A, 1=B
-         * hi8 mapping per SPRU172C:
-         *   0xA4/0xA5: MAC[R] Xmem,Ymem,A   0xA6/0xA7: MAC[R] Xmem,Ymem,B
-         *   0xB4/0xB5: MAS[R] Xmem,Ymem,A   0xB6/0xB7: MAS[R] Xmem,Ymem,B
-         *   0xB0/0xB1: MAC[R] Xmem,Ymem,A (alt)  0xB2/0xB3 already handled
-         */
         if (hi8 == 0xA4 || hi8 == 0xA5 || hi8 == 0xA6 || hi8 == 0xA7 ||
             hi8 == 0xB4 || hi8 == 0xB5 || hi8 == 0xB6 || hi8 == 0xB7 ||
             hi8 == 0xB0 || hi8 == 0xB1 || hi8 == 0xB2 || hi8 == 0xB3) {
-            /* 2-bit Xmem/Ymem decoding (SPRU131G tables 5-6/5-8, same as
-             * resolve_xmem): Xmod[7:6] Xar[5:4] Ymod[3:2] Yar[1:0], AR = field + 2
-             * (AR2..AR5), mod 0 = *AR, 1 = *AR-, 2 = *AR+, 3 = *AR+0% circular
-             * (BK, +AR0).
-             * ⚠️ A raw 3-bit split ((op>>4)&7 / op&7 with a 1-bit post-mod) picks
-             * the wrong ARs: op=0xb4f5 at PC=0xf170 (steady-state TOA correlator)
-             * then reads Xmem=AR7 and Ymem=AR5, both outside the buffer, instead of
-             * Xmem=AR5 (*AR5+0%) and Ymem=AR3 (*AR3-), so Ymem reads 0, T becomes 0
-             * and a_sync_demod[D_TOA] ends up garbage. */
             int xar_d  = ((op >> 4) & 0x03) + 2;
             int yar_d  = (op & 0x03) + 2;
             int xmod_d = (op >> 6) & 0x03;
             int ymod_d = (op >> 2) & 0x03;
             uint16_t xval_d = data_read(s, s->ar[xar_d]);
             uint16_t yval_d = data_read(s, s->ar[yar_d]);
-            /* MAC-PROBE (CALYPSO_MAC_PROBE, read-only, capped): traces the TOA
-             * correlator at the dual MAC around PC=0xf170, showing Xmem (AR5,
-             * I/Q) and Ymem (AR3, reference), their addresses and values, plus
-             * T. Tells a DC reference (AR3) from an unfed I/Q buffer (AR5). */
             /* Post-modify (SPRU131G Table 5-8) */
             switch (xmod_d) {
             case 1: s->ar[xar_d]--; break;
@@ -5141,22 +3487,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             case 2: s->ar[yar_d]++; break;
             case 3: s->ar[yar_d] = c54x_circ_ref(s->ar[yar_d], +(int16_t)s->ar[0], s->bk); break;
             }
-            /* The dual family multiplies its TWO MEMORY operands together, not T
-             * by Xmem. binutils:
-             *   0xa400-0xa5ff mpy   X,Y,dst       dst = X*Y      (assignment)
-             *   0xa600-0xa7ff macsu X,Y,src1      src += u(X)*s(Y)
-             *   0xb000-0xb3ff mac   X,Y,src,dst   dst = src + X*Y
-             *   0xb400-0xb7ff macr  same, rounded
-             * `T * Xmem ; T = Ymem` is the SINGLE-operand MAC semantics
-             * (MAC Smem,src -> src += T*Smem). The C54x side effect here is
-             * T <- Xmem, not Ymem.
-             * [2026-08-23] Measured in the SCH coefficient loop (0x81f3 LD #0,A;
-             * RPT; MAC *AR2+,*AR4+; RPT; MAC *AR3+,*AR5+; 0x8202 STH A): at
-             * pc=0x81f5 op=0xb08a, T was 0x0000 at the first MAC, so the product
-             * was zero, A stayed zero, STH wrote 0 and 810 zeros landed in
-             * 0x2cba..0x2cbf, which MVDD copied on as null FIRS coefficients --
-             * while the inputs were sane.
-             * ⚠️ Global effect: this is the backbone of all signal processing. */
+            /* The dual family multiplies its TWO MEMORY operands together, not T by Xmem. */
             {
                 int is_mpy   = (hi8 == 0xA4 || hi8 == 0xA5);
                 int is_macsu = (hi8 == 0xA6 || hi8 == 0xA7);
@@ -5165,10 +3496,9 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                     ? (int64_t)(uint16_t)xval_d * (int64_t)(int16_t)yval_d
                     : (int64_t)(int16_t)xval_d * (int64_t)(int16_t)yval_d;
                 if (s->st1 & ST1_FRCT) p <<= 1;
-                /* [2026-10-15] SPRU172C MACR Xmem,Ymem : dst = rnd(src + X*Y), the RESULT is
-                 * rounded (as for MACR Smem). Behind the same opt-in as the Smem forms
-                 * (CALYPSO_MAC=1); default keeps the product rounding. */
-                if (is_macr && c54x_mac_ancien()) p = (p + 0x8000) & ~0xFFFFLL;   /* [2026-09-21] rnd() clears bits 15-0 */
+                /* SPRU172C MACR Xmem,Ymem : dst = rnd(src + X*Y), the RESULT is rounded (as for
+                 * MACR Smem). */
+                if (is_macr && c54x_mac_ancien()) p = (p + 0x8000) & ~0xFFFFLL;   /* rnd() clears bits 15-0 */
                 if (is_macr && !c54x_mac_ancien()) p += 0x8000;
                 int dstb, srcb;
                 if (is_mpy || is_macsu) {          /* mask 0xFE00: bit 8 = acc */
@@ -5186,22 +3516,8 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
             }
         }
 
-        /* [2026-09-21] 0xA1xx is NOT SQDST. SQDST Xmem,Ymem is 0xE2xx (binutils
-         * { "sqdst", 0xE200, 0xFF00 }); 0xA000-0xA1FF is ADD Xmem,Ymem,dst with
-         * bit 8 = dst, so every `add Xmem,Ymem,B` (a1xx) was run as SQDST:
-         * A <- Ymem<<16 (clobbered), B += (AH-Xmem)^2, T <- Xmem.
-         * Measured on the NB equaliser (PROM0 0x8251 `a189 add *AR2+,*AR3+,B`,
-         * 206 times per burst): the 3-tap sum just built in A was replaced by
-         * the derotated Q sample, so the "soft bits" were the raw Q plane
-         * (clean but one symbol early and inverted), the TSC residual check
-         * saw no correlation (count 6) and the quantiser output +1 everywhere.
-         * Also hits 0x8565, 0x81fa, 0x7f03, 0x7fab-0x80ec (tap threshold /
-         * SB path). The block is kept for reference, never entered. */
+        /* 0xA1xx is NOT SQDST. */
 
-        /* POLY Xmem, Ymem — Polynomial evaluation (1-word dual-operand)
-         * Encoding: 1011 110D XXXX YYYY (0xBC=A, 0xBD=B)
-         *           1011 111D XXXX YYYY (0xBE/0xBF variants — ABDST or POLY)
-         * Per SPRU172C: B += AH * T (with round); A = Xmem << 16; T = Ymem */
         if (hi8 == 0xBC || hi8 == 0xBD || hi8 == 0xBE || hi8 == 0xBF) {
             /* 2-bit Xmem/Ymem decoding per SPRU131G tables 5-6/5-8. */
             int xar_p  = ((op >> 4) & 0x03) + 2;
@@ -5214,13 +3530,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 case 3: s->ar[xar_p] = c54x_circ_ref(s->ar[xar_p], +(int16_t)s->ar[0], s->bk); break; }
             switch (ymod_p) { case 1: s->ar[yar_p]--; break; case 2: s->ar[yar_p]++; break;
                 case 3: s->ar[yar_p] = c54x_circ_ref(s->ar[yar_p], +(int16_t)s->ar[0], s->bk); break; }
-            /* 0xBC00-0xBFFF is dual MASR, not POLY. binutils:
-             *   { "masr", 0xBC00, 0xFC00, {OP_Xmem,OP_Ymem,OP_SRC,OP_DST} }
-             *   { "poly", 0x3600, 0xFF00, {OP_Smem} }   <- POLY lives elsewhere
-             * SPRU172C: dst = rnd(src - Xmem*Ymem) AND T = Xmem.
-             * ⚠️ Running a POLY here (B += rnd(AH*T); A = Xmem<<16; T = Ymem) picks
-             * the wrong accumulator, the wrong product and the wrong T, at 119
-             * sites. */
+            /* 0xBC00-0xBFFF is dual MASR, not POLY. */
             {
                 int64_t pr = (int64_t)(int16_t)xval_p * (int64_t)(int16_t)yval_p;
                 if (s->st1 & ST1_FRCT) pr <<= 1;
@@ -5228,9 +3538,9 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 int64_t baser = srcr ? s->b : s->a;
                 int64_t resr;
                 if (c54x_mac_ancien()) {
-                    pr = (pr + 0x8000) & ~0xFFFFLL;     /* round: bits 15-0 cleared [2026-09-21] */
+                    pr = (pr + 0x8000) & ~0xFFFFLL;     /* round: bits 15-0 cleared */
                     resr = baser - pr;
-                } else {   /* [2026-10-15] SPRU172C MASR Xmem,Ymem : dst = rnd(src - X*Y) (CALYPSO_MAC=1) */
+                } else {
                     resr = (baser - pr + 0x8000) & ~0xFFFFLL;
                 }
                 if (dstr) s->b = sext40(resr);
@@ -5255,12 +3565,6 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
                 case 3: s->ar[xar_b8] = c54x_circ_ref(s->ar[xar_b8], +(int16_t)s->ar[0], s->bk); break; }
             switch (ymod_b8) { case 1: s->ar[yar_b8]--; break; case 2: s->ar[yar_b8]++; break;
                 case 3: s->ar[yar_b8] = c54x_circ_ref(s->ar[yar_b8], +(int16_t)s->ar[0], s->bk); break; }
-            /* Dual MAS: binutils { "mas", 0xB800, 0xFC00,
-             * {OP_Xmem,OP_Ymem,OP_SRC,OP_DST} }, SPRU172C:
-             *     dst = src - Xmem*Ymem   AND   T = Xmem
-             * ⚠️ Computing `T * Xmem` then `T = Ymem` is the SINGLE-operand MAS
-             * semantics applied to the dual form, the same defect already fixed for
-             * mac/mpy; 122 sites. */
             int64_t prod_b8 = (int64_t)(int16_t)xval_b8 * (int64_t)(int16_t)yval_b8;
             if (s->st1 & ST1_FRCT) prod_b8 <<= 1;
             int src_b8 = (op >> 9) & 1;
@@ -5273,11 +3577,7 @@ static inline __attribute__((always_inline)) int c54x_exec_one_op(C54xState *s, 
         }
 ba_handler:
         if (hi8 == 0xBA) {
-            /* LDMM MMR, dst — load the MMR value into the accumulator.
-             * Per SPRU172C: dst[15:0] = MMR, dst[31:16] = sign extension (SXM) or 0.
-             * ⚠️ `sext40(v << 16)` puts the MMR in the wrong half: the boot stub at
-             * 0x0000 (LDMM SP,B) must return B = the current SP, and with the shift
-             * B[15:0] is 0 for every caller that reads B as a 16-bit SP. */
+            /* LDMM MMR, dst — load the MMR value into the accumulator. */
             uint16_t mmr = op & 0x7F;
             int dst = (op >> 4) & 1;
             int64_t v = (int64_t)(int16_t)data_read(s, mmr);
@@ -5285,21 +3585,7 @@ ba_handler:
             else     s->a = sext40(v);
             return consumed + s->lk_used;
         }
-        /* Parallel LD||MAC family: 0xA800-0xAFFF, ONE word.
-         * binutils (tic54x_paroptab):
-         *   0xA800/0xFE00  ld Xmem,dst || mac  Ymem
-         *   0xAA00/0xFE00  ld Xmem,dst || macr Ymem
-         *   0xAC00/0xFE00  ld Xmem,dst || mas  Ymem
-         *   0xAE00/0xFE00  ld Xmem,dst || masr Ymem
-         * SPRU172C: dst = Xmem << 16; the OTHER accumulator gets +/- T*Ymem
-         * (rounded for the R variants); T IS UNCHANGED. bit 8 selects dst.
-         *
-         * ⚠️ The wrong decodings all cost a word: 0xA8/0xA9 as a 2-word `AND #lk`
-         * (the real one is 0xF030), 0xAC/0xAD as a 2-word `MACP Smem,pmad` (really
-         * 0x7800), 0xAE/0xAF as a 2-word `MACD Smem,pmad` (really 0x7A00, and it
-         * also wrote T). Those three swallow one word too many at each of 233
-         * sites; 0xAA/0xAB as a silent stub is the right length but does nothing,
-         * at 193 sites. */
+        /* Parallel LD||MAC family: 0xA800-0xAFFF, ONE word. */
         if ((op & 0xF800) == 0xA800) {
             int xar_l  = ((op >> 4) & 0x03) + 2;
             int yar_l  = ( op       & 0x03) + 2;
@@ -5307,17 +3593,14 @@ ba_handler:
             int ymod_l = (op >> 2) & 0x03;
             uint16_t xv_l = data_read(s, s->ar[xar_l]);
             uint16_t yv_l = data_read(s, s->ar[yar_l]);
-            int dst_l  = (op >> 8) & 1;              /* accumulator of the LD   */
-            int soust  = ((op >> 10) & 1);           /* 0xAC/0xAE = subtract    */
-            int arrondi= ((op >> 9)  & 1);           /* 0xAA/0xAE = round       */
+            int dst_l  = (op >> 8) & 1;              /* accumulator of the LD */
+            int soust  = ((op >> 10) & 1);           /* 0xAC/0xAE = subtract */
+            int arrondi= ((op >> 9)  & 1);           /* 0xAA/0xAE = round */
             int64_t p_l = (int64_t)(int16_t)s->t * (int64_t)(int16_t)yv_l;
             if (s->st1 & ST1_FRCT) p_l <<= 1;
-            /* SPRU172C: dst_ = rnd(dst_ +/- T*Ymem) -- the RESULT is rounded, as for
-             * MACR/MASR Smem; the old product rounding is kept under
-             * c54x_mac_ancien() (default) like the single-operand MACR. */
             int ld_rnd_ancien = c54x_mac_ancien();
-            if (arrondi && ld_rnd_ancien) p_l = (p_l + 0x8000) & ~0xFFFFLL;   /* [2026-09-21] rnd() clears bits 15-0 */
-            int64_t *acc_ld = dst_l ? &s->b : &s->a;   /* receives the LD  */
+            if (arrondi && ld_rnd_ancien) p_l = (p_l + 0x8000) & ~0xFFFFLL;   /* rnd() clears bits 15-0 */
+            int64_t *acc_ld = dst_l ? &s->b : &s->a;   /* receives the LD */
             int64_t *acc_op = dst_l ? &s->a : &s->b;   /* receives the MAC */
             int64_t r_l = soust ? (*acc_op - p_l) : (*acc_op + p_l);
             if (arrondi && !ld_rnd_ancien) r_l = (r_l + 0x8000) & ~0xFFFFLL;
@@ -5336,25 +3619,7 @@ ba_handler:
             *acc = sext40(*acc & ((int64_t)op2 << 16));
             return consumed + s->lk_used;
         }
-        /* 0xA000-0xA1FF is one instruction. binutils has a single entry on that
-         * range:
-         *     { "add", 1,3,3, 0xA000, 0xFE00, {OP_Xmem,OP_Ymem,OP_DST} }
-         *   ADD Xmem, Ymem, dst  ->  dst = (Xmem << 16) + (Ymem << 16)
-         * ⚠️ The accumulator operations it is easily confused with all live in
-         * 0xF0xx-0xF4xx (ld 0xF482, neg 0xF484, abs 0xF485, sat 0xF483,
-         * sfta 0xF460, sftl 0xF0E0); none of them is at 0xA0.
-         *
-         * [2026-08-22] Measured on the last instruction of the correlator loop
-         * body (RPTB 0x84b0, REA=0x84c6):
-         *     0x84c6 : 0xA09A = add *AR3+, *AR4+, A
-         * Low byte 0x9A gives Xar=AR3 (*AR+) and Yar=AR4 (*AR+), the correlator's
-         * two INPUT pointers (0x2a27 and 0x2ae7 in the burst buffer); this is the
-         * instruction that slides the window by one word per lag. Decoded as an
-         * accumulator op it became a 77-bit SFTL, no pointer advanced, all 50 lags
-         * correlated the same window (distinct = 3/50 and 5/50), the argmax became
-         * meaningless and the SCH never decoded. gr-gsm confirms the semantics:
-         * the reference restarts at each lag and the input slides.
-         * ⚠️ Global effect: ADD Xmem,Ymem,dst is not used only by the correlator. */
+        /* 0xA000-0xA1FF is one instruction. */
         if ((op & 0xFE00) == 0xA000) {
             int xmod = (op >> 6) & 0x03;
             int xar  = ((op >> 4) & 0x03) + 2;
@@ -5386,9 +3651,6 @@ ba_handler:
             }
             return consumed + s->lk_used;
         }
-        /* AExx/AFxx: MACD Smem, pmad, dst — MAC + data move (2 words)
-         * dst += T * Smem, then data(Smem) → data(dmad)
-         * pmad in second word auto-increments during RPT */
         if (hi8 == 0xAE || hi8 == 0xAF) {
             addr = resolve_smem(s, op, &ind);
             op2 = prog_fetch(s, s->pc + 1);
@@ -5403,7 +3665,7 @@ ba_handler:
             uint16_t psrc = s->rpt_active ? s->mvpd_src : op2;
             data_write(s, addr, prog_fetch(s, psrc));
             s->mvpd_src = psrc + 1;
-            s->t = sval;  /* T = old Smem value (before overwrite) */
+            s->t = sval;
             return consumed + s->lk_used;
         }
         /* ACxx/ADxx: MACP Smem, pmad, dst — MAC + program fetch (2 words) */
@@ -5423,9 +3685,6 @@ ba_handler:
             s->mvpd_src = psrc + 1;
             return consumed + s->lk_used;
         }
-        /* ⚠️ 0xB3 is MACR Xmem,Ymem,B (1 word, handled with the MAC family above),
-         * not a 2-word `LD #lk,dst`: the extra word drifts PC inside the RPTBD
-         * routine at 0x820e..0x820f and loops forever at 0x821a. */
         /* ADD #lk, src[, dst] */
         if (hi8 == 0xA2) {
             op2 = prog_fetch(s, s->pc + 1);
@@ -5449,42 +3708,9 @@ ba_handler:
         goto unimpl;
 
     case 0xC: case 0xD:
-        /* ================================================================
-         * Parallel family: ST src,Ymem || <op> Xmem,dst (ONE word,
-         * SPRU172C 4-177..4-185).
-         *
-         * The whole 0xC000-0xDFFF range is ONE family: binutils has four "st"
-         * entries of mask 0xFC00 plus those at 0xD000/D400/D800/DC00, all flagged
-         * FL_PAR. ⚠️ Splitting it into unrelated instructions costs words, because
-         * some of the impostors are 2 words: RPTB is really 0xF072, RPTBD 0xF272,
-         * PSHD 0x4B00, RPT Smem 0x4700, SACCD 0x9E00, DELAY 0x4D00 -- none of them
-         * lives here.
-         *
-         * [2026-08-22] Measured: the FB/SB correlator kernel (PDROM
-         * 0xf16c..0xf17e, `rptbd 0xf178` loop) is built on this family --
-         *     0xf172 c780 = ST||SUB    0xf173 ce91 = ST||MPY
-         *     0xf176 c709 = ST||SUB    0xf178 ce98 = ST||MPY
-         * Decoded as 2-word RPTB they swallowed the next word AND overwrote
-         * rea/rsa/rptb_active/BRAF of the live rptbd loop containing them, so the
-         * correlation surface was computed from a different program than the
-         * silicon runs: false peak, false argmax, a_sync_demod[D_TOA] an arbitrary
-         * word (TOA = -7791 / -3691 / +8026 / -28903, outside 0..156) and
-         * d_fb_det = 1 about once in 95.
-         *
-         * Semantics (SPRU172C, encoding `1100xxSD`/`1101RSD` XXXXYYYY):
-         *   store : Ymem = (src << ASM) >> 16          (src = b9, NOT b8)
-         *   op    : C0-C3 dst += Xmem<<16 | C4-C7 dst = Xmem<<16 - dst
-         *           C8-CB dst  = Xmem<<16 | CC-CF dst = T*Xmem
-         *           D0-D7 dst += T*Xmem   | D8-DF dst -= T*Xmem  (R = b10, round)
-         *   Xmem is read BEFORE the store ("If src is equal to dst, the value
-         *   stored in Ymem is the value of src before the execution").
-         *   This family NEVER writes T.
-         *
-         * ⚠️ Global effect: the family also serves the filters, the Viterbi and the
-         * I/Q buffers.
-         * ================================================================ */
+        /* Parallel family: ST src,Ymem || <op> Xmem,dst (ONE word, SPRU172C 4-177..4-185). */
         {
-            int s_acc = (op >> 9) & 1;        /* S = b9: source acc of the ST  */
+            int s_acc = (op >> 9) & 1;        /* S = b9: source acc of the ST */
             int d_acc = (op >> 8) & 1;        /* D = b8: destination of the op */
             int xmod  = (op >> 6) & 3;
             int xar   = ((op >> 4) & 3) + 2;  /* Xmem : AR2..AR5 */
@@ -5504,17 +3730,11 @@ ba_handler:
             data_write(s, yaddr, (uint16_t)((sh >> 16) & 0xFFFF));
 
             switch ((op >> 10) & 7) {         /* bits 12:10 = sub-class */
-            /* FIX_PAR_ST_DSTBAR — per SPRU172C 4-177/4-185,
-             * "|| ADD Xmem, dst : dst = dst_ + Xmem << 16" and
-             * "|| SUB Xmem, dst : dst = (Xmem << 16) - dst_", where dst_ is the
-             * OTHER accumulator (dst = A means dst_ = B), not dst itself.
-             * The SB demodulator (0x76e4/0x76f5 `c0dc`) uses it 896 times per
-             * burst. */
             case 0: { /* C0-C3 : || ADD Xmem,dst */
                 int64_t other = d_acc ? s->a : s->b;
                 *dstp = sext40(other + (xs << 16));
                 break; }
-            case 1: { /* C4-C7 : || SUB Xmem,dst  ->  Xmem<<16 - dst_ */
+            case 1: { /* C4-C7 : || SUB Xmem,dst -> Xmem<<16 - dst_ */
                 int64_t other = d_acc ? s->a : s->b;
                 *dstp = sext40((xs << 16) - other);
                 break; }
@@ -5555,27 +3775,14 @@ unimpl:
     return consumed + s->lk_used;
 }
 
-/* The main execution loop and the DSP idle fast-forward
- * (CALYPSO_DSP_IDLE_FF, CALYPSO_DSP_IDLE_RANGE) live in calypso_c54x.c. */
-
-/* ================================================================
- * Run loop (moved from calypso_c54x.c: it is the only caller of c54x_exec_one_op)
- * ================================================================ */
 extern int c54x_rapide;
 extern int g_last_intr_vec;
 
-/* Fast-forward of the firmware's idle dispatcher loops (layer1.highram.elf):
- * 0xe9ac..0xe9b7 in the PROM1 mirror and 0xcc62..0xcc6f, the mailbox poll in PROM0. */
 static inline bool dsp_idle_fast_forward(C54xState *s, int *consumed_out)
 {
     if (!((s->pc >= 0xe9ac && s->pc <= 0xe9b7) || (s->pc >= 0xcc62 && s->pc <= 0xcc6f)))
         return false;
 
-    /* Task slots in both write pages - DSP word addresses:
-     *   page 0 : 0x0800 (d_task_d), 0x0802 (d_task_u),
-     *            0x0804 (d_task_md), 0x0807 (d_task_ra)
-     *   page 1 : 0x0814, 0x0816, 0x0818, 0x081B (offsets +0x14)
-     */
     if (s->data[0x0800] | s->data[0x0802] | s->data[0x0804] | s->data[0x0807] |
         s->data[0x0814] | s->data[0x0816] | s->data[0x0818] | s->data[0x081B]) {
         return false;  /* something pending → exec normally */
@@ -5585,23 +3792,12 @@ static inline bool dsp_idle_fast_forward(C54xState *s, int *consumed_out)
         return false;
     }
 
-    /* Fast-forward this dispatcher iteration.
-     *
-     * Cycle budget: a real C54x at 65 MHz gives 1 cycle = 15 ns. The
-     * dispatcher body is ~8 instructions per pass (matches the 8 hot PCs
-     * observed), so one pass = 8 cycles = 120 ns of DSP time. The caller caps
-     * the fast-forward run length per c54x_run invocation so the skips never
-     * overshoot the n_insns budget.
-     *
-     * Wall-clock alignment (CLK IND cadence) belongs to the TDMA timer in
-     * calypso_trx.c, not to this function. */
+    /* Fast-forward this dispatcher iteration. */
     *consumed_out = 8;
     return true;
 }
 
 /* sp_low watermark, coalesced per PC */
-
-
 
 int c54x_run(C54xState *s, int n_insns)
 {
@@ -5609,23 +3805,9 @@ int c54x_run(C54xState *s, int n_insns)
 
     /* Run counter, used by the BOOT trace further down. */
 
-
     while (executed < n_insns && s->running && !s->idle) {
-        /* Top-of-loop SP chokepoint. The end-of-loop SP hook is bypassed by
-         * every instruction that exits early (goto unimpl, return, continue, a
-         * handler that leaves the dispatch chain): the SP write happens but is
-         * never accounted. Measured: 61 events captured against an expected
-         * descent of 11k+ words.
-         *
-         * Reading s->sp here, at a mandatory pass-through point, and comparing
-         * it with the previous iteration's value is bypass-proof by
-         * construction - it watches the VALUE at a chokepoint, not the write
-         * sites. The statics persist across c54x_run calls. */
-           /* !c54x_rapide */
+        /* Top-of-loop SP chokepoint. */
 
-        /* DSP idle fast-forward — see dsp_idle_fast_forward() comment.
-         * Skips MAC simulation when DSP is in its empty-task-slot
-         * polling loop, returning host CPU to the rest of QEMU. */
         {
             int ff_cyc;
             if (dsp_idle_fast_forward(s, &ff_cyc)) {
@@ -5636,13 +3818,7 @@ int c54x_run(C54xState *s, int n_insns)
             }
         }
 
-        /* Replay any interrupt that fired while INTM=1.
-         * c54x_interrupt_ex sets IFR but does nothing else when INTM=1;
-         * the real C54x re-evaluates pending interrupts every cycle, so
-         * as soon as INTM clears (via RETE or RSBX INTM) a pending
-         * BRINT0/TINT0/... must dispatch. Without this, a BRINT0 that
-         * arrived inside another ISR is lost and the FB correlator never
-         * receives its I/Q samples (d_fb_det stays 0). */
+        /* Replay any interrupt that fired while INTM=1. */
         if (!(s->st1 & ST1_INTM)) {
             uint16_t pending = s->ifr & s->imr;
             if (pending) {
@@ -5651,17 +3827,12 @@ int c54x_run(C54xState *s, int n_insns)
                 c54x_ifr_clear(s, (uint16_t)(1 << imr_bit), "vector-ex");
                 s->sp--;
                 data_write(s, s->sp, s->pc);
-                /* A C54x interrupt is a far transition: save XPC
-                 * unconditionally and force page 0 for the vector fetch.
-                 * Fetching the vector through the live XPC reads the wrong
-                 * page. */
+                /* A C54x interrupt is a far transition: save XPC unconditionally and force page 0
+                 * for the vector fetch. */
                 s->sp--;
                 data_write(s, s->sp, s->xpc);
                 s->st1 |= ST1_INTM;
-                /* Set g_last_intr_* here too, otherwise the HIGHVEC and DISP
-                 * probes miss replayed interrupts. fg_pc is captured BEFORE
-                 * s->pc is overwritten by the vector. */
-                 g_last_intr_vec = vec; 
+                 g_last_intr_vec = vec;
                 s->xpc = 0;
                 uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
                 s->pc = (iptr * 0x80) + vec * 4;
@@ -5670,80 +3841,33 @@ int c54x_run(C54xState *s, int n_insns)
 
         /* Record PC in ring buffer */
 
-
         /* Track SP changes inside RPTB loops */
-        /* Snapshot for the transfer ring, the A-write ring and the NOP-region
-         * guard. pre_op only serves the !c54x_rapide block at the end of the
-         * loop: no prog_fetch when that block is off. Under C54X_SONDES it is
-         * kept, so that the OVLY-SCRATCH arming message (first call of
-         * c54x_ovly_bas) comes out at the same place. */
-        (/*FIGE*/(c54x_rapide != 0)) ? 0 : prog_fetch(s, s->pc);
-
+        ((c54x_rapide != 0)) ? 0 : prog_fetch(s, s->pc);
 
         /* Execute the instruction. */
         int consumed;
         uint16_t exec_pc = s->pc;
-        /* OVLY-TRACE: the frame handler 0x013b..0x0160 (DARAM overlay) derails
-         * at the RET in 0x0157 with an empty stack. Traces pc/op/sp of the
-         * first pass and dumps the overlay contents, to locate the imbalance
-         * (a PSHM with no matching POPM, or a branch wrongly taken before the
-         * POPMs). One-shot, one frame.
-         * The probe (OVLY-DUMP / OVLY-TRACE) is behind the switch; the
-         * TEST_3FCD crutch it contains stays active. */
+        /* OVLY-TRACE: the frame handler 0x013b..0x0160 (DARAM overlay) derails at the RET in 0x0157
+         * with an empty stack. */
         if (exec_pc == 0xa4e4) {
-            /* @BEQUILLE - INIT_435B (+ SEED_52FD)  (CALYPSO_INIT_435B_OFF=0 => ACTIVE;
-             *              CALYPSO_SEED_52FD picks the value; the four .env profiles set 0)
-             *   masks   : the DSP boot's initialisation of the shadow IMR data[0x435b].
-             *             Task handlers OR and AND bits into that cell (the correlator at
-             *             0xbd3c does ORM 0x10, and so on) and the go-live state machine
-             *             0xa501/0xa582 propagates it into IMR. Nothing ever writes it here
-             *             (STATE435B-WR stays empty), so IMR ends up 0 and the machine
-             *             deadlocks. Injects 0x52ed, or 0x52fd under SEED_52FD, at
-             *             exec_pc == 0xa4e4.
-             *   remove  : when a firmware write to 0x435b is observed before 0xa4e4.
-             *   TRAP    : the name says _OFF, but "=0" ENABLES it.
-             */
-              /* gate tests the VALUE: OFF=0 means active */
-            if (/*FIGE*/s->data[0x435b] == 0) {
-                s->data[0x435b] = /*FIGE*/0x52ed;   /* default 0x52ed: without bit 4 (TINT), which avoids the firmware clobber at 0xa509 that strips bit 12 (frame). 0x52fd sets bit 4 and breaks the frame, which shows the firmware does not use TINT0 */
+            if (s->data[0x435b] == 0) {
+                s->data[0x435b] =0x52ed;
             }
         }
         uint16_t exec_op = prog_fetch(s, s->pc);
-        /* ANNEAU-EXEC: state BEFORE the instruction (see sp_corrupt_vidage).
-         * Evaluated on every pass, hence on every RPT iteration, like AR5-BAS
-         * just above. */
         /* [trou-prog] a PC sliding through the empty program memory 0x2800..0x6fff (NOP) up to the
-         * reset at 0x7000 -> DSP init, TCH state -1, DSP lost. Logged: the jump leading there. */
-        /* Repeat state BEFORE execution: tells "the repeat was already
-         * active" from "the instruction just executed IS the RPT that armed
-         * it". Consumed by the RPT block at the end of the loop. */
+         * reset at 0x7000 -> DSP init, TCH state -1, DSP lost. */
         bool rpt_was_active = s->rpt_active;
-        /* CORR-ENTRY tracker (CALYPSO_CORRELATOR_TRACE=1): captures the
-         * out -> in transition of the FB-det range [0x8d00..0x9000). */
 
-        /* CALA-70C3 forensic probes. The DSP loops for ever on CALA A at
-         * PROM0[0x70c3] with A = 0x0001_70c3, a self-reference. A_H = 0x0001
-         * cannot come from a sign-extended `LD Smem,A`, which yields A_H in
-         * {0x0000, 0xFFFF}, so the writer is an upstream DLD or something that
-         * composes H and L. Three probes:
-         *   1. source of the jump to 0x70c3 (XPC:PC plus the opcode at
-         *      prev_pc), first-hit only to escape post-runaway pollution (the
-         *      XPC MMR is overwritten once SP rampages through
-         *      data[0x18..0x1F]);
-         *   2. a counter on LD@0x70c1 - zero confirms a direct jump that skips
-         *      the LD;
-         *   3. the last writer of A (the PC that put 0x0001_70c3 there).
-         * On by default, about 3 branches per instruction. */
-
+        /* CALA-70C3 forensic probes. */
 
         {
-            /* DISP-ENTRY: predecessor = the PC executed on the previous
-             * iteration. */
+            /* DISP-ENTRY: predecessor = the PC executed on the previous iteration. */
             static uint16_t s_last_run_op = 0;
             g_prev2_op = g_prev_op;     /* second to last (BC after cmpm/bitf ; st) */
             g_prev_op = s_last_run_op;
             /* Reliable TC: set by CMPM/BITF, kept across ANDM/ORM/XORM/ADDM #lk and ST/STM #k
-             * (except STM to ST0), lost on any other instruction. See c54x_tc_par_rmw (c54x_exec.c). */
+             * (except STM to ST0), lost on any other instruction. */
             {
                 uint16_t h = g_prev_op & 0xFF00;
                 if ((g_prev_op & 0xFE00) == 0x6000) g_tc_fiable = 1;
@@ -5753,166 +3877,54 @@ int c54x_run(C54xState *s, int n_insns)
             s_last_run_op = exec_op;
         }
 
-
-        /* @BEQUILLE - KEEP_IMR (+ KEEP_IMR_VAL)  (CALYPSO_KEEP_IMR, EXISTS, default 1
-         *              in hack/native/native_helped/wire; fallback value 0x52fd)
-         *   masks   : the IMR clobber by 0xb37e (STM #0,IMR), which fires ~47 insns
-         *             after go-live armed it, and by 0xa509 (which strips bit 12).
-         *             s->imr is rewritten from the shadow data[0x435b] as soon as
-         *             bit 5 drops, over the whole region [0xa4ca..0xdea0].
-         *             Bit 5 is BRINT0 / vec 21, the "BSP buffer received" interrupt
-         *             that wakes the correlator. Measured: go-live arms IMR=0x52fd
-         *             178 times and 0xb37e wipes it each time; restoring only
-         *             0x3050/0x0050 (bit 5 clear) masks BRINT0 for good, IFR bit 5
-         *             stays pending for ever and the correlator is never dispatched.
-         *             Hence the restore uses the real image, not a constant.
-         *   remove  : when the firmware stops losing bit 5, that is when the go-live
-         *             sequence 0xa4c7 / 0xa51b / 0xa582 runs in the right order.
-         */
-
-
-
-
-        /* CALA-71DA (CALYPSO_CALA_71DA, read-only): the generic
-         * save/dispatch/restore wrapper at 0x71c0-0x71f2 (19 PSHM; ST0=0,
-         * ST1=0x6900; CALA at 0x71da; 19 POPM; RET) dispatches to the address
-         * in A. Logs A just before the CALA, to tell whether this dispatcher
-         * ever calls anything other than a no-op stub - the same closed
-         * self-referential loop as data[0x4387] -> 0xab38. */
-
-
-
-        /* Silent capture of the LUT slot read at 0x834d
-         * (LD (DP<<7|0x07)<<1,A). One compare per instruction and no log, so
-         * no timing impact. Feeds the BLACKHOLE-CALA probe (self-CALA at
-         * 0x70c3). */
+        /* Silent capture of the LUT slot read at 0x834d (LD (DP<<7|0x07)<<1,A). */
         uint16_t ds_before = s->delay_slots;  /* delay slots are counted in WORDS */
-        /* SHADOW-DADST pre-capture (read-only). Gated on the DADST/DSADT
-         * opcode (0x5a/0x5b/0x5e/0x5f) everywhere, not on PC 0x9a80, which
-         * varies between runs (narrow versus wide). This family falls into
-         * SFTL (case 0x5). Captures the state BEFORE, for the A and B deltas,
-         * the AR5 walk and the shadow-correct result; the logged PC shows
-         * where it actually runs. */
-/* [2026-09-23] sonde */
-        /* PISTE-PC: step-by-step trace of a PC RANGE, with the real opcode as
-         * the core sees it and the registers BEFORE execution. Env:
-         * CALYPSO_PISTE_LO / CALYPSO_PISTE_HI / CALYPSO_PISTE_N (default 400).
-         * Motivation: the stage that rewrites the soft-bit buffer at 0x2a00
-         * emits 142 zeros on 7 of 12 SB jobs and sane values on the other 5.
-         * Unlike the probes in c54x_mem.c, the PC printed here is the one
-         * BEFORE the advance, so it is the instruction's real PC. */
+        /* SHADOW-DADST pre-capture (read-only). */
+/* sonde */
+        /* PISTE-PC: step-by-step trace of a PC RANGE, with the real opcode as the core sees it and
+         * the registers BEFORE execution. */
         int64_t a_avant_piste = s->a, b_avant_piste = s->b;
         consumed = c54x_exec_one_op(s, exec_op);
-        if (s->cyc_tab) {        /* optional cycle count, see c54x_cycles_table() */
+        if (s->cyc_tab) {
             uint16_t v = s->cyc_tab[exec_op];
             unsigned c = consumed == 0 ? (v >> 5) & 31u : v & 31u;   /* 0: the instruction set the PC */
             if (rpt_was_active) { if (s->cyc_rpt_suite && (v & 0x400)) c = 1; s->cyc_rpt_suite = true; }
             else s->cyc_rpt_suite = false;
             s->cyc_compte += c;
         }
-        /* [2026-09-21] OVERFLOW AND OVM. The core computed 40-bit results and
-         * never set OVA/OVB nor honoured OVM (grep: OVM appeared in comments
-         * only). On silicon every ALU/MAC/shift result that leaves the 32-bit
-         * range sets OVdst and, with OVM=1, is saturated to 0x7FFFFFFF /
-         * 0xFF80000000 (SPRU172C 3.x "overflow handling"). The normal-burst
-         * demodulator of the ROM sets and resets OVM 20 times per burst and
-         * SATs 214 times: its arithmetic relies on this. Measured before the
-         * fix: the demod of a normal burst was perfect or random depending on
-         * the data (bursts 2 of SI3, 1 of SI1/SI4 only), the same burst in
-         * four positions gave four results, and the ISA scorecard failed NEG,
-         * ABS, RND on exactly these semantics. Applied after the instruction
-         * on the accumulator(s) it wrote; dual 16-bit mode (C16) is exempt
-         * ("unsaturated"). CALYPSO_C54X_OVM=0 restores the old behaviour. */
         {
-            /* CALYPSO_C54X_OVM_LOGIQUE=1: LOGICAL instructions do not saturate (SPRU172C: SFTL,
-             * AND/OR/XOR, ROL/ROR/ROLTC do not depend on OVM). Saturating `sftl a,11` in the FR
-             * codec (PDROM 0xe4c4, reading bits 0-2 of the a_dd_0 header with OVM=1) would turn
-             * the sign-extended header c200 into 0x7fffffff -> bits "111" -> every frame judged
-             * bad -> parameters replaced -> mute speech. */
             /* Decoded only when an accumulator changed: the loop below skips unchanged ones anyway. */
             const bool acc_change = s->a != a_avant_piste || s->b != b_avant_piste;
             bool op_logique = acc_change && (((exec_op & 0xFC80) == 0xF080 || (exec_op & 0xFCF0) == 0xF030 || (exec_op & 0xFCF0) == 0xF040 || (exec_op & 0xFCF0) == 0xF050 || (exec_op & 0xFCFF) == 0xF063 || (exec_op & 0xFCFF) == 0xF064 || (exec_op & 0xFCFF) == 0xF065 || (exec_op & 0xFE00) == 0x1800 || (exec_op & 0xFE00) == 0x1A00 || (exec_op & 0xFE00) == 0x1C00 || (exec_op & 0xFEFC) == 0xF490) != 0);
-            if (acc_change && /*FIGE*/!(s->st1 & ST1_C16) && !op_logique) {
+            if (acc_change &&!(s->st1 & ST1_C16) && !op_logique) {
                 for (int k = 0; k < 2; k++) {
                     int64_t *acc = k ? &s->b : &s->a;
                     if (*acc == (k ? b_avant_piste : a_avant_piste)) continue;
                     int64_t v = sext40(*acc);
                     if (v > 0x7FFFFFFFLL || v < -0x80000000LL) {
                         s->st0 |= k ? ST0_OVB : ST0_OVA;
-                        /* The saturated negative value must be -2^31 SIGN-EXTENDED, like every
-                         * accumulator of the core (sext40): (int64_t)0xFF80000000LL is a POSITIVE
-                         * int64, and a following arithmetic shift (STH src,ASM,Smem...) would yield
-                         * +0x7fc0 instead of -64 (scaling of the SCH soft values, PROM0 0x7e6f mpyr /
-                         * 0x7e70 sfta a,3 / 0x7e71 sth a,asm -> wrong SB as soon as the soft values
-                         * saturate). CALYPSO_SAT_NEG_ANCIEN=1 = positive int64 variant. */
-                        if (s->st1 & ST1_OVM) *acc = /*FIGE*/(v < 0) ? (-2147483648) : 0x7FFFFFFFLL;
+                        if (s->st1 & ST1_OVM) *acc =(v < 0) ? (-2147483648) : 0x7FFFFFFFLL;
                     }
                 }
             }
         }
 
-
-        /* INT3-CYCLE-TRACE (CALYPSO_INT3_CYCLE_TRACE=1): records the branch
-         * decisions taken during the INT3 ISR cycle. */
-
         /* SP changes, logged only after init (insn > 490M). */
 
-        /* SP-FLOOR guard plus delta histogram. Trips on the FIRST descent of
-         * SP below SP_FLOOR: that snapshot is taken BEFORE the MMR
-         * self-corruption (SP lives at MMR data[0x18]), so it captures the
-         * cause, not the crash. The running delta histogram identifies leaking
-         * call/return pairs (a far push of 2 words against a near pop of 1
-         * loses one word per pair). On by default, a few branches per
-         * instruction. */
         #define SP_FLOOR 0x0080
         #undef SP_FLOOR
 
+        /* DUAL-OP-INTERPRET diagnostic. */
 
-        /* DUAL-OP-INTERPRET diagnostic. Compares the decoder's AR field
-         * interpretation (3-bit fields) with the SPRU172C dual-operand
-         * encoding (2-bit AR fields plus an offset of 2, AR2..AR5 only). When
-         * the two disagree on which AR is used and SP-CATASTROPHE has just
-         * fired, the encoding is the suspect. 100 entries. */
-
-        /* Snapshot the just-executed PC/op into C54xState so other
-         * tracers (in particular INTM-TRANS at top of next iteration)
-         * can attribute post-instruction state changes to the cause. */
         s->last_exec_pc = exec_pc;
         s->last_exec_op = exec_op;
 
-
-        /* RPT: after executing an instruction while a repeat is active,
-         * re-execute the SAME instruction (do not advance PC) until the count
-         * reaches 0. */
+        /* RPT: after executing an instruction while a repeat is active, re-execute the SAME
+         * instruction (do not advance PC) until the count reaches 0. */
         if (s->rpt_active && !s->idle) {
-            /* RPT #k repeats the next instruction k+1 times (TI SPRU172C).
-             * The RPT handler sets rpt_active = 1, advances the PC and returns;
-             * this block runs immediately afterwards with rpt_active already
-             * true, so without the guard below the RPT instruction itself would
-             * consume one repetition and the repeated instruction would run
-             * only k times.
-             *
-             * Measured (READA-ITER probe on the table loader at 0xb4c4):
-             *     rpt #0x02 ; reada *AR1+
-             *     #1 addr=0x43d5 rpt_count=1   <- should be 2
-             *     #2 addr=0x43d6 rpt_count=0
-             *     (no #3)      -> data[0x43d7] NEVER initialised
-             * The first loop of the same loader, `rpt #0x4d`, writes
-             * 0x4387..0x43d3 = 77 words = k, whereas k+1 = 78 would reach
-             * 0x43d4. Both loops are short by exactly one copy.
-             *
-             * Scope: EVERY RPT loop of the firmware, including the block copy
-             * `rpt #0x0b ; mvdd` that feeds a_cd[3..14], which copied only 11
-             * of the 12 L2 payload words. Handling it here, once, covers every
-             * form (RPT #k8, #lk, Smem, RPTZ).
-             *
-             * This is not an error in the computation of rpt_count - the eight
-             * setters are correct - it is the loop consuming one iteration too
-             * many. */
+            /* RPT #k repeats the next instruction k+1 times (TI SPRU172C). */
             if (!rpt_was_active) {
-                /* The instruction just executed IS the RPT, so it must
-                 * not consume a repetition. The handler already advanced
-                 * the PC, so loop again without decrementing. */
+                /* The instruction just executed IS the RPT, so it must not consume a repetition. */
                 s->cycles++;
                 executed++;
                 continue;
@@ -5932,39 +3944,11 @@ int c54x_run(C54xState *s, int n_insns)
         if (consumed > 0)
             s->pc += consumed;
         s->pc &= 0xFFFF;  /* the C54x PC is 16 bits (23 with XPC, but it wraps at 16) */
-        /* consumed == 0 means PC was set by branch */
 
-
-        /* On-chip TIMER0 tick: the missing clock. Go-live arms IMR bit 4
-         * (TINT, vec 20) and waits for the timer, but the TIM/PRD/TCR
-         * registers alone never decrement, so TINT never fires. TIM is ticked
-         * here (through the TDDR prescaler) once per instruction; on underflow
-         * it reloads from PRD and fires TINT. Gate CALYPSO_DSP_TIMER_OFF for
-         * A/B, on by default. The firmware starts the timer (clearing TSS) and
-         * configures PRD/TDDR. */
-        /* @BEQUILLE - TINT0_PERINSN  (CALYPSO_TINT0_PERINSN, EXISTS, default OFF)
-         *   masks   : the absence of a DSP time base. Fires TINT every 2000
-         *             insns, unrelated to the TDMA cadence.
-         *   remove  : superseded by the faithful TIMER0 tick just below.
-         *   TRAP    : this code IS executed; only the absence of the environment
-         *             variable keeps it quiet.
-         */
-        /* @BEQUILLE - TINT0_MASTER  (CALYPSO_TINT0_MASTER, EXISTS, default OFF
-         *              outside the WIRE profile - calypso.env/wire.env only set it
-         *              under CALYPSO_WIRE=1)
-         *   masks   : the ROM's TIMER0 configuration (TCR/PRD). The firmware stops the
-         *             timer (TSS=1) in an init that never runs, so PRD is forced to
-         *             0xFFFF and TIM is ticked DESPITE TSS. On real hardware TINT0 is
-         *             the TDMA master clock.
-         *   remove  : when the ROM's TIMER0 init sequence executes (TCR programmed,
-         *             TSS=0).
-         */
-        /* Under TINT0_MASTER the ROM is modelled as having configured and
-         * started the timer, so TIM ticks despite TSS. With PRD left at its
-         * reset value the underflow comes every ~65536 insns, which is
-         * about one TDMA frame at 13 MHz. The underflow fires TINT through
-         * c54x_fire_tint(), which HONOURS the IMR - nothing is forced. */
-        if (/*FIGE*/((!(s->data[TCR_ADDR] & TCR_TSS)) != 0)) {
+        /* On-chip TIMER0 tick: the missing clock. */
+        /* Under TINT0_MASTER the ROM is modelled as having configured and started the timer, so TIM
+         * ticks despite TSS. */
+        if (((!(s->data[TCR_ADDR] & TCR_TSS)) != 0)) {
             if (s->timer_psc == 0) {
                 s->timer_psc = s->data[TCR_ADDR] & TCR_TDDR_MASK;
                 if (s->data[TIM_ADDR] == 0) {
@@ -5978,44 +3962,12 @@ int c54x_run(C54xState *s, int n_insns)
             }
         }
 
-        /* BRANCH-TRACE: consumed == 0 means the PC was set by a TAKEN branch,
-         * call or return, since a sequential instruction goes through
-         * `s->pc += consumed` above. Logs EVERY taken control transfer in the
-         * boot/init window (insn < 6000), filtering out the PC=0 storm, with
-         * the site, the branch opcode, the target and the condition state (TC,
-         * A == 0, A, ARx, IMR, INTM). The point is to see WHICH conditional
-         * branch diverts the firmware from installing vectors and enabling
-         * interrupts into the idle guard. It discriminates (a) a taken BC/BANZ
-         * whose target short-circuits the IPTR write, which is then never
-         * reached, from (b) the code reaching that write with no effect, which
-         * would be an MMR bug. 700 lines. */
-
-        /* Delayed-branch slot countdown, counted in WORDS, not instructions.
-         * A delayed branch (RCD, CALLD, RETD, BD, CCD) sets delayed_pc and
-         * delay_slots = 2; the following instructions execute as pipeline
-         * slots, and the branch commits by forcing PC to delayed_pc once the
-         * two words are done.
-         *
-         * Per SPRU172C the C54x ALWAYS has 2 words of delay: one 2-word
-         * instruction OR two 1-word instructions. Decrementing once per
-         * instruction executes only ONE delay-slot instruction, which is right
-         * for a single 2-word slot (STM #k) but SKIPS the second of two 1-word
-         * slots. When that second instruction is a PSHM/PSHD (PROM0 sites
-         * 0xb53a, 0xc9a2, 0xcaab, the power-scan code the mobile runs during
-         * cell search), the push is lost: ~58 words of cumulative over-pop,
-         * POPM ST0 at 0x94f3 picks up the orphan 0x80fd, DP becomes 0x0fd, the
-         * dispatcher at 0x8341 reads a garbage LUT, CALAD 0x70c3 is a
-         * self-CALA, 0x70c4 (28868) lands in d_fb_det/a_pm, and rxlev/TOA are
-         * poisoned into NO_CELL_FOUND. See doc/SP_CATASTROPHE_70c4_SEQUENCE.
-         *
-         * So decrement by the number of WORDS executed (consumed), and do NOT
-         * count the arming iteration (ds_before == 0 is the branch itself; the
-         * delay starts with the next instruction). */
+        /* Delayed-branch slot countdown, counted in WORDS, not instructions. */
         const uint16_t pc_sequentiel = (uint16_t)s->pc;   /* PC after `s->pc += consumed`, before any delayed commit */
         if (s->delay_slots > 0) {
             if (ds_before == 0) {
-                /* The delayed branch's own iteration: decrement nothing;
-                 * delay_slots (= 2) counts WORDS. */
+                /* The delayed branch's own iteration: decrement nothing; delay_slots (= 2) counts
+                 * WORDS. */
             } else {
                 int wexec = (consumed > 0) ? consumed : 1;
                 if (s->delay_slots > wexec) s->delay_slots -= wexec;
@@ -6025,37 +3977,8 @@ int c54x_run(C54xState *s, int n_insns)
             }
         }
 
-
-        /* === RPTB (block repeat) end-of-body check ===
-         * Must run AFTER PC advance and delayed-branch settle so the
-         * redirect to RSA is the final word on s->pc for this iteration.
-         * Triggers when PC has overshot REA (= reached REA+1 or beyond,
-         * accounting for 2-word instructions at the body's tail). Skip
-         * during RPT (single-instruction repeat has priority).
-         *
-         * [2026-10-03] Only a SEQUENTIAL step that crosses REA loops back: the
-         * instruction just executed started at or before REA, the PC was
-         * advanced by its own words (no taken branch, no delayed commit), and
-         * now lies past REA. A call or branch to a target beyond REA does not
-         * end the block on the C54x. The old `pc >= rea + 1` did: in the CHED
-         * speech-quality loop (PROM0 `rptb 0x9b2a` at 0x9ad3), `calad b` to
-         * the 0x9b2c table (`retd ; stl b,@0x62`) restarted the block at RSA
-         * instead of calling, skipping the rest of the body (0x9ae6..0x9b2a)
-         * on every iteration: the SD values tested against d_sd_min_thr_tchfs
-         * were never computed, and B_BFI was set on 100 % of the speech
-         * frames. CALYPSO_RPTB_GE=1 restores the old test. */
-        /* [2026-12-03] A CALL THAT IS THE LAST INSTRUCTION OF THE BLOCK. The hardware compares
-         * the fetch address with REA: once the last word of the block is fetched, the next
-         * address is RSA (or REA+1 when BRC is exhausted), whatever the instruction does. A call
-         * ending exactly at REA therefore comes back INTO the loop. The sequential test below
-         * never saw it (the call leaves the block, its RET lands on REA+1 non-sequentially): the
-         * block ran ONCE. That is the read loop of the osmocom-bb DSP dumper (bl_stage3.S,
-         * `rptb ; call drom_read_xplt` / `prom_read_xplt`): one word copied per block, the rest of
-         * the API RAM stale, a "ROM dump" without any relation to the ROM. Here the return
-         * address just pushed (REA+1) becomes RSA and BRC is counted down, or the block ends.
-         * CALYPSO_RPTB_CALL_FIN=0 restores the previous behaviour. */
         {
-            if (/*FIGE*/(s->rptb_active != 0) && !s->rpt_active && consumed == 0 && exec_pc <= s->rea && s->data[s->sp] == (uint16_t)(s->rea + 1)) {
+            if ((s->rptb_active != 0) && !s->rpt_active && consumed == 0 && exec_pc <= s->rea && s->data[s->sp] == (uint16_t)(s->rea + 1)) {
                 const uint16_t opx = prog_fetch(s, exec_pc);
                 const int mots = (opx == 0xF074 || (opx & 0xFF00) == 0xF900) ? 2
                                : (opx == 0xF4E3 || opx == 0xF5E3) ? 1 : 0;
@@ -6070,7 +3993,7 @@ int c54x_run(C54xState *s, int n_insns)
                 }
             }
         }
-        const bool rptb_fin = /*FIGE*/(s->rptb_active && consumed > 0 && (uint16_t)s->pc == pc_sequentiel && exec_pc <= s->rea && (uint16_t)s->pc > s->rea);
+        const bool rptb_fin =(s->rptb_active && consumed > 0 && (uint16_t)s->pc == pc_sequentiel && exec_pc <= s->rea && (uint16_t)s->pc > s->rea);
         if (s->rptb_active && !s->rpt_active && rptb_fin) {
             if (s->brc > 0) {
                 s->brc--;
@@ -6086,49 +4009,11 @@ int c54x_run(C54xState *s, int n_insns)
 
         executed++;
 
-        /* SP-LEDGER: periodic dump to check that net_words tends to 0 over a
-         * long run - the push/pop balance metric. About one compare per
-         * instruction. */
+        /* SP-LEDGER: periodic dump to check that net_words tends to 0 over a long run - the
+         * push/pop balance metric. */
 
-        /* Yield throttle (CALYPSO_DSP_YIELD=N). The c54x runs synchronously
-         * inside tdma_tick on the main thread; every N instructions c54x_run
-         * returns so the main loop can pump I/O (osmocon) and then deliver
-         * interrupts to the DSP.
-         *   small N = frequent yields = fast osmocon, slower DSP
-         *   large N or 0 = rare yields or off, the DSP keeps the whole budget
-         *
-         * The break MUST happen at a clean boundary: after `s->pc += consumed`
-         * AND after the delay slots have committed (delay_slots == 0).
-         * Otherwise (a) the current instruction is re-executed on re-entry,
-         * double-popping, and (b) an interrupt delivered by the main loop would
-         * land in the middle of a RETD/RCD delay slot and corrupt the deferred
-         * return. Both lead to SP over-pop, garbage DP and the self-CALA at
-         * 0x70c3. */
-        /* Yield only at an INTERRUPTIBLE point. The yield hands control to
-         * the main loop, which delivers the interrupt to the DSP, and on a
-         * real C54x an interrupt is only taken with INTM=0, outside a
-         * critical section. Breaking on a plain instruction counter lands
-         * in the middle of a dispatch sequence (INTM=1, DP inherited before
-         * the LDP), and the interrupt on resume then corrupts DP/ST0,
-         * giving a CALAD into the LUT (the 0x9207 wedge) or a self-CALA.
-         *
-         * The guards are the four non-interruptible states of the C54x:
-         *   delay_slots == 0 : not inside a delayed branch (RETD/RCD/CALLD/BD)
-         *   !rpt_active      : not inside an RPT - a single repeat is NOT
-         *                      interruptible on hardware until RC is
-         *                      exhausted, whereas RPTB is
-         *   INTM == 0        : interruptible, outside a critical section
-         *   plus the break happening after the PC and delay commit, so
-         *   never mid-instruction
-         * The hard cap at 4x forces a yield when INTM stays 1 abnormally
-         * long, to avoid starving the main loop; that case is traced
-         * below. */
-        if (/*FIGE*/s->delay_slots == 0 && !s->rpt_active && ((executed >= 32768 && !(s->st1 & ST1_INTM)) || executed >= 131072)) {
-            /* Evidence for the gate: log the first breaks and every
-             * cap-forced break (INTM=1, tolerated but illegal). Never
-             * seeing a cap-forced break over N runs while 0x9207
-             * disappears proves the gate rather than merely observing
-             * it. */
+        /* Yield only at an INTERRUPTIBLE point. */
+        if (s->delay_slots == 0 && !s->rpt_active && ((executed >= 32768 && !(s->st1 & ST1_INTM)) || executed >= 131072)) {
             break;   /* clean, interruptible boundary: the main loop serves I/O and interrupts */
         }
     }

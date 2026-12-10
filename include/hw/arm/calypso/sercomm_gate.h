@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * sercomm_gate.h — Sercomm DLCI router (HDLC demux)
  *
  * Emulates the hardware separation between:
@@ -16,10 +20,7 @@
 
 #include "hw/arm/calypso/calypso_uart.h"
 
-/* Feed raw bytes from PTY into the sercomm HDLC parser.
- * Complete frames are routed by DLCI:
- *   4 (bursts) → calypso_trx_rx_burst (BSP emulation)
- *   * (L1CTL, debug, console) → re-wrap → UART FIFO (firmware) */
+/* Feed raw bytes from PTY into the sercomm HDLC parser. */
 void sercomm_gate_feed(CalypsoUARTState *s, const uint8_t *buf, int size);
 
 /* Bind UDP CLK listener starting at base_port. */

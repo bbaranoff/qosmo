@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_tint0.c -- TINT0 master clock for Calypso GSM virtualization
  *
  * Emulates the C54x DSP Timer 0 as a QEMU virtual timer.
@@ -19,7 +23,6 @@
 #include <stdlib.h>  /* getenv */
 #include "hw/arm/calypso/calypso_debug.h"
 
-
 /* calypso_trx.c implements the actual frame work (DSP run, IRQs, UART) */
 extern void calypso_tint0_do_tick(uint32_t fn);
 /* The orch CLK->BTS is driven from TINT0, at 2x rate via an internal half-tick. */
@@ -37,19 +40,12 @@ static void tint0_tick_cb(void *opaque)
 {
     tint0.fn = (tint0.fn + 1) % GSM_HYPERFRAME;
 
-    /* In the current Calypso machine calypso_tint0_start() is never called:
-     * the frame tick comes from calypso_tdma_tick() in calypso_trx.c. */
-
-    /* No forced page tic-toc here: the DSP itself writes d_dsp_page
-     * each frame (PC=0xf321 / 0xf5ec); the trx api hook mirrors the
-     * value into ARM space. We let the firmware drive the toggle. */
+    /* In the current Calypso machine calypso_tint0_start() is never called: the frame tick comes
+     * from calypso_tdma_tick() in calypso_trx.c. */
 
     /* Delegate frame work to calypso_trx */
     calypso_tint0_do_tick(tint0.fn);
 
-    /* Re-arm the timer, gated by CALYPSO_PCB_TICK_THREADS. When threading is
-     * active the PCB spawns a self-pacing tint0 thread, so the QEMUTimer must
-     * NOT be re-armed or every frame ticks twice. */
     if (tint0.running) {
         timer_mod_ns(tint0.timer,
                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TINT0_PERIOD_NS);
@@ -59,8 +55,7 @@ static void tint0_tick_cb(void *opaque)
 qemu_notify_event();
 }
 
-/* Public invoker for the PCB tick thread: runs the same body as the QEMUTimer
- * callback. Call it with the BQL held. */
+/* Public invoker for the PCB tick thread: runs the same body as the QEMUTimer callback. */
 void calypso_tint0_tick_invoke(void);
 void calypso_tint0_tick_invoke(void)
 {
@@ -78,12 +73,6 @@ void calypso_tint0_start(void)
     }
 
     tint0.running = true;
-    /* Do NOT force tint0.fn = 0 here. A real GSM BTS never restarts the frame
-     * counter at 0, it only advances; resetting it on every TINT0 start makes
-     * the firmware believe it just synchronized to a fresh hyperframe. Whoever
-     * owns the master clock seeds fn through calypso_tint0_set_fn() from a
-     * network-derived source before calling start; otherwise fn keeps whatever
-     * the static struct holds (0 on first boot only). */
     timer_mod_ns(tint0.timer,
                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TINT0_PERIOD_NS);
 }

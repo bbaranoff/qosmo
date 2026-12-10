@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_xio.c - two DSP XIO windows: API Control (F900) and the DSP INTH
  * (FA00). Both used to fall through into the PORTR/PORTW no-op, so writes such
  * as the 0x0c00 the firmware stores into the DSP INTH were dropped.
@@ -35,42 +39,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define XIO_APIC_BASE  0xF900   /* API Control  (CAL207 7.2.2)         */
+#define XIO_APIC_BASE  0xF900   /* API Control (CAL207 7.2.2) */
 #define XIO_APIC_END   0xF9FF
-#define XIO_INTH_BASE  0xFA00   /* DSP INTH     (CAL207 7.2.2, 3.7.6)  */
+#define XIO_INTH_BASE  0xFA00   /* DSP INTH (CAL207 7.2.2, 3.7.6) */
 #define XIO_INTH_END   0xFAFF
 
-/* ---- API_CONF @ XIO:F900 - CAL207 9.1, Table 14 (3 R/W bits) ----------------
- *   bit 0                 reserved, must be 0
- *   bit 1  API_HOM        0 = API in SAM mode, 1 = API in HOM mode
- *   bit 2  BRIDGE_CLK_EN  1 = force the ARM-RHEA bridge and DMA clock
- * CAL207 gives reset as "???? ???? ???? ?010", i.e. API_HOM=1 (HOM) out of reset.
- *
- * WARNING: the two TI documents contradict each other. CAL000 7.2.1 states "SAM
- * mode is the default configuration when the DSP exits from a reset phase".
- * Unresolved. The firmware writes API_CONF=0x0000 (SAM) early in boot anyway
- * (0xb416, 0xb36f), as if it trusted neither.
- *
- * CAL207 9.1 on BRIDGE_CLK_EN: "each time the DSP software want to access to
- * these registers [DMA1_CTRL/DMA2_CTRL], it must set the BRIDGE_CLK_EN bit to
- * '1', then access to these registers and then set back BRIDGE_CLK_EN bit to '0'
- * in order to conserve power." The firmware does exactly that (0xb3b1 -> 0xb3c6).
- *
- * CAL207 9.2.3: the DSP cannot reach the APIC directly; SMODE and HINT are read
- * and written through bits 2 and 3 of BSCR (MMR data 0x0029). Hence the
- * `orm *(0x0029), #0x0004` at 0xa68d, right before the mode switch. */
 #define APIC_HOM           0x0002
 #define APIC_BRIDGE_CLK_EN 0x0004
 
-/* ---- DSP INTH @ XIO:FA00/FA01 - CAL207 15.2 --------------------------------
- * FA00 CNTRL_REG (13 bits): edge/level assignment of the 12 channels.
- *      bits 11:0  CHx  1 = channel x is EDGE-triggered, 0 = LEVEL
- *      bit 12     INT4 switch: 0 = channel 4 -> INT4N (0x58), 1 -> nNMI (0x04)
- * FA01 CLEAR_REG (12 bits, W): writing 1 in a bit clears that channel (required
- *      for channels assigned as LEVEL and shared).
- * Channel N maps to INTNn, confirmed by measurement: the firmware writes 0x0380
- * (channels 7, 8, 9 as edge) and CAL207 15.1 marks exactly INT7n, INT8n and
- * INT9n as "edge". */
+/* ---- DSP INTH @ XIO:FA00/FA01 - CAL207 15.2 -------------------------------- FA00 CNTRL_REG (13
+ * bits): edge/level assignment of the 12 channels. */
 #define INTH_CNTRL_REG  0x00
 #define INTH_CLEAR_REG  0x01
 #define INTH_INT4_SWITCH 0x1000
@@ -140,12 +118,8 @@ bool calypso_xio_misc(bool write, uint16_t pa, uint16_t *val, uint16_t pc)
 
     char b[24];
     bits16(*val, b);
-    /* Dedupe on the (register, value, PC) triple: each combination is logged
-     * once, then summarised periodically. Deduping on "value differs from the
-     * previous one" does not work here - the firmware toggles API_CONF between
-     * 0x0002 (HOM) and 0x0000 (SAM) every frame, so that test is always true:
-     * 2238 lines out of 20000, 11% of the QEMU log, for two alternating
-     * values. */
+    /* Dedupe on the (register, value, PC) triple: each combination is logged once, then summarised
+     * periodically. */
     static struct { uint16_t pa, val, pc; unsigned long long n; } seen[32];
     static int nseen = 0;
     int i, k = -1;

@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_asm4532.h - model of the ASM4532 antenna switch.
  *
  * Position in the chain (osmocom wiki TypicalCalypsoModemDesign):
@@ -28,18 +32,17 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* Called from calypso_tsp.c on every tsp_act_update() (TSP_ACT_L/U write),
- * with the COMPLETE state of the 16 TSPACT lines. */
+/* Called from calypso_tsp.c on every tsp_act_update() (TSP_ACT_L/U write), with the COMPLETE state
+ * of the 16 TSPACT lines. */
 void calypso_asm4532_tspact_update(uint16_t tspact, uint32_t fn);
 
 /* true = the antenna is switched to the PA output (TRENA asserted). */
 bool calypso_asm4532_tx_connected(void);
 
-/* true = GSM900 band selected for transmission (GSM_TXEN asserted),
- * false = DCS1800. Only meaningful if tx_connected(). */
+/* true = GSM900 band selected for transmission (GSM_TXEN asserted), false = DCS1800. */
 bool calypso_asm4532_band_gsm(void);
 
 /* Counters for the barriers and diagnostics. */
 uint32_t calypso_asm4532_tx_windows(void);
 
-#endif /* HW_ARM_CALYPSO_ASM4532_H */
+#endif

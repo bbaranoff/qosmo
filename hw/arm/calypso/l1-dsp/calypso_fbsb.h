@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_fbsb.h - QEMU-side FBSB (FCCH/SCH burst search) tracking
  *
  * Follows the FBSB sequence by watching d_task_md transitions and reading
@@ -43,16 +47,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* NDB cell offsets - DSP data word addresses.
- *
- * Anchored on osmocom-bb dsp_api.h:18, BASE_API_NDB = 0xFFD001A8: NDB starts
- * at DSP word 0x0800 + 0x1A8/2 = 0x08D4, which is d_dsp_page (field 0 of
- * T_NDB_MCU_DSP); d_dsp_state is field 14, hence 0x08E2. Cross-checked at
- * runtime (the only ARM write to 0x08E2 is dsp.c:215, ndb->d_dsp_state = 3 =
- * C_DSP_IDLE3) and against the DSP ROM, which reads 0x08D4 as the page
- * selector and never references 0x08E2 in any of the 5 program ROMs.
- * An off-by-one-word here is read as a real address: keep both constants and
- * the comment above in agreement. */
+/* NDB cell offsets - DSP data word addresses. */
 #define NDB_D_DSP_PAGE       0x08D4
 #define NDB_D_DSP_STATE      0x08E2
 #define NDB_D_FB_DET         0x08F8
@@ -62,17 +57,16 @@
 #define NDB_A_SYNC_DEMOD_ANG 0x08FC
 #define NDB_A_SYNC_DEMOD_SNR 0x08FD
 
-/* d_task_md values used by the firmware (subset).
- * From osmocom-bb dsp_api.h, verified against l1s_pm_cmd / l1s_fbdet_cmd. */
+/* d_task_md values used by the firmware (subset). */
 #define DSP_TASK_NONE       0
 #define DSP_TASK_PM         1   /* PM_DSP_TASK (power measurement, NOT FB) */
 #define DSP_TASK_FB         5   /* FB_DSP_TASK (frequency burst, idle) */
-#define DSP_TASK_SB         6   /* SB_DSP_TASK (sync burst, idle)      */
+#define DSP_TASK_SB         6   /* SB_DSP_TASK (sync burst, idle) */
 #define DSP_TASK_TCH_FB     8   /* TCH_FB_DSP_TASK (dedicated) */
 #define DSP_TASK_TCH_SB     9   /* TCH_SB_DSP_TASK (dedicated) */
 #define DSP_TASK_ALLC      24   /* ALLC_DSP_TASK (CCCH read while FULL BCCH/CCCH) */
 
-/* FBSB orchestration state. One instance per Calypso. */
+/* FBSB orchestration state. */
 typedef enum {
     FBSB_IDLE = 0,
     FBSB_FB0_SEARCH,
@@ -96,10 +90,7 @@ typedef struct CalypsoFbsb {
     uint8_t          fb1_attempt;
     uint8_t          sb_attempt;
 
-    /* ARM view of the same cells: `api` points at api_ram, i.e. what the
-     * firmware actually reads (prim_fbsb.c read_fb_result), while `ndb` points
-     * at the DSP-side data[]. The two views can diverge, and that divergence
-     * is the diagnostic. */
+    /* ARM view of the same cells: `api` points at api_ram, i.e. */
     uint16_t        *api;
 
     /* Bookkeeping. */
@@ -118,4 +109,4 @@ void calypso_fbsb_on_dsp_task_change(CalypsoFbsb *s, uint16_t d_task_md,
 /* Trace helper: single-line dump of current state. */
 void calypso_fbsb_dump(const CalypsoFbsb *s, const char *tag);
 
-#endif /* CALYPSO_FBSB_H */
+#endif

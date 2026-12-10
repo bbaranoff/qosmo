@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_st7558.c - the Motorola C123 display: Sitronix ST7558 LCD, 96x65
  * monochrome pixels, I2C slave 0x3c (firmware: fb/fb_st7558.c).
  *

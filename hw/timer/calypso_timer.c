@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 
 #include "qemu/osdep.h"
 #include "hw/sysbus.h"
@@ -112,7 +116,6 @@ void calypso_timer_lost_frame_tick(uint32_t fn)
 static uint64_t calypso_timer_read(void *opaque, hwaddr offset, unsigned size)
 {
     CalypsoTimerState *s = CALYPSO_TIMER(opaque);
-
 
     switch (offset) {
     case 0x00: return s->ctrl;

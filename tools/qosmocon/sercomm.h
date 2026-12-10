@@ -1,3 +1,7 @@
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 #ifndef _SERCOMM_H
 #define _SERCOMM_H
 
@@ -10,7 +14,7 @@
 #define HDLC_C_P_BIT	(1 << 4)
 #define HDLC_C_F_BIT	(1 << 4)
 
-/* a low sercomm_dlci means high priority.  A high DLCI means low priority */
+/* a low sercomm_dlci means high priority. */
 enum sercomm_dlci {
 	SC_DLCI_HIGHEST = 0,
 	SC_DLCI_DEBUG   = 4,
@@ -45,10 +49,9 @@ int sercomm_register_rx_cb(uint8_t dlci, dlci_cb_t cb);
 
 /* Driver Interface */
 
-/* fetch one octet of to-be-transmitted serial data. returns 0 if no more data */
+/* fetch one octet of to-be-transmitted serial data. */
 int sercomm_drv_pull(uint8_t *ch);
-/* the driver has received one byte, pass it into sercomm layer.
-   returns 1 in case of success, 0 in case of unrecognized char */
+/* the driver has received one byte, pass it into sercomm layer. */
 int sercomm_drv_rx_char(uint8_t ch);
 
 static inline struct msgb *sercomm_alloc_msgb(unsigned int len)

@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * QEMU shims that let the DSP run outside QEMU.
  *
  * [2026-09-16] Measured before writing a line: across the 26631 lines of the

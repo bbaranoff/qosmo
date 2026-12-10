@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 #include "qemu/osdep.h"
 #include "qemu/main-loop.h"
 #include "qemu/bswap.h"
@@ -25,8 +29,6 @@
 #define GSMTAP_CHANNEL_ACCH     0x80
 #define GSMTAP_CHANNEL_SACCH    (GSMTAP_CHANNEL_SDCCH4 | GSMTAP_CHANNEL_ACCH)
 #define GSMTAP_CHANNEL_TCH_ACCH (GSMTAP_CHANNEL_TCH_F | GSMTAP_CHANNEL_ACCH)
-/* SI rotation slots: SI1..SI6 (0x19..0x1e), then SI2bis, SI2ter, SI2quater,
- * SI13 - see si_slot(). */
 #define SI_SLOTS                10
 
 #define SHM_RACH        "/dev/shm/calypso_rach"
@@ -59,10 +61,7 @@
 #define TCH_UL_SLOTS        16
 #define TCH_UL_SLOT_SZ      64
 #define KC_PUBLISH_EVERY    22
-/* Delay, in publish_kc() calls (~100 ms each), before announcing a switch to
- * cleartext. The firmware clears d_a5mode on every DM_REL_REQ, including during
- * an Assignment Command where the Kc is reloaded right after, while the BTS
- * never stops ciphering. */
+/* Delay, in publish_kc() calls (~100 ms each), before announcing a switch to cleartext. */
 #define KC_CLEAR_GRACE      5
 #define KC_RECLEN           32
 
@@ -905,12 +904,8 @@ static void feed_l2_23(uint8_t *dst, bool *valid, uint32_t *tick,
     *tick = g.tick;
 }
 
-/* The BCCH SIs that the rotation serves to the firmware: SI1..SI6
- * (0x19..0x1e) plus SI2bis (0x02), SI2ter (0x03), SI2quater (0x07) and SI13
- * (0x00). As soon as BTS 0 has a neighbour in another band (BTS 1 DCS1800,
- * ARFCN 614), osmo-bsc emits an SI2ter and announces it in the SI3 rest
- * octets; the mobile (gsm322.c, gsm322_c_scan_sysinfo_bcch) then requires
- * that SI2ter before selecting the cell. SI13 is used by GPRS (data bar). */
+/* The BCCH SIs that the rotation serves to the firmware: SI1..SI6 (0x19..0x1e) plus SI2bis (0x02),
+ * SI2ter (0x03), SI2quater (0x07) and SI13 (0x00). */
 static int si_slot(uint8_t mt)
 {
     if (mt >= 0x19 && mt <= 0x1e) {
@@ -1130,8 +1125,6 @@ static void publish_kc(void)
         return;
     }
     if (!algo && have_last && last[4]) {
-        /* Ciphered -> clear: wait and see whether the Kc comes back
-         * (assignment in progress). */
         if (++clear_pending < KC_CLEAR_GRACE) {
             return;
         }

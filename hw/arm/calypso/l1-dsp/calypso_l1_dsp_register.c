@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * Registers the C54x layer 1 with the platform.
  *
  * [2026-09-16] State: the DSP core is ported and linked, but the seam is not
@@ -20,8 +24,6 @@
 
 static const CalypsoL1Ops c54x_ops = {
     .name = "c54x",
-    /* .init, .frame_tick, .api_read_override, .api_write_observed, ...:
-     * see the header comment above. */
 };
 
 static void calypso_l1_dsp_register_type(void)

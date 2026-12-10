@@ -1,30 +1,8 @@
-/* calypso_vsp.c - voice serial port (VSP) of the Calypso DSP.
- *
- * The 3606 ROM contains the whole voice path: DL decoder (task 0x7355, codec
- * through the dispatcher *(0x3f64) code 43), UL encoder (task 0x7400, code 34),
- * and the per-sample ISR 0xc14a (vector 20, IMR bit 4) which reads DRR (data
- * 0x20, mvkd 0x20) and writes DXR (data 0x21, mvmd bh,0x21) at 8 kHz, with a
- * 31-coefficient FIR and the d_audio_gain_ul/dl gains. On the Calypso this SP0
- * port is wired to the ABB (TWL3025, voice codec) through the VSP. Without this
- * model MMR 0x20-0x22 are inert, IRQ 20 is never raised, the 0x3e00 (UL) /
- * 0x4000 (DL) rings are never filled nor drained, and speech goes through GAPK
- * on the host.
- *
- * This model does not hook data_read/data_write (c54x_rapide fast path): for
- * every sample it sets DRR, raises IRQ 20 if the ROM has armed the port (IMR
- * bit 4, SPC = 0xC8: XRST|RRST), runs the ISR, then collects DXR. Rate: 960
- * samples per 26 frames (exactly 8 kHz relative to the fn), i.e. 36 or 37 per
- * frame -- the ROM's regulation (0xc4f7, ring gap > 60) skips frames if the
- * rate drifts.
- *
- * Exchange with the host: two shm rings (calypso_vsp.h), non-blocking; an
- * empty UL ring yields silence, a full DL ring overwrites the oldest sample.
- * pont/vsp_audio.py connects them to PulseAudio (gsm_mic.monitor -> UL, DL ->
- * gsm_audio), the same points as GAPK and as the "voice" stage of banc-max.
- *
- * CALYPSO_VSP=1 enables it (default 0: GAPK on the host). The mobile must then
- * run with `io-handler l1phy` (BANC_VOCODEUR=rom) so that the firmware lifts
- * the vocoder mutes (prim_tch.c:101-111). */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/* calypso_vsp.c - voice serial port (VSP) of the Calypso DSP. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,7 +57,7 @@ static struct {
 long calypso_vsp_trame(C54xState *dsp, calypso_vsp_courir_fn courir, uint32_t fn)
 {
     if (!calypso_vsp_actif() || !dsp || !dsp->running) return 0;
-    {   /* CALYPSO_VSP_SHM=0: no rings (offline replay, without touching the bench) */
+    {
         static int shm = -1;
         if (shm < 0) { const char *e = calypso_getenv("CALYPSO_VSP_SHM"); shm = !(e && *e == '0'); }
         if (shm && !v.ul) v.ul = anneau_ouvrir(VSP_SHM_UL);
@@ -99,13 +77,9 @@ long calypso_vsp_trame(C54xState *dsp, calypso_vsp_courir_fn courir, uint32_t fn
         int16_t ech = 0;
         if (v.ul) {
             uint32_t ecrit = __atomic_load_n(&v.ul->ecrit, __ATOMIC_ACQUIRE);
-            /* BOUNDED read lag. A DSP running late at startup (camping, ~1000 slow
-             * frames) would otherwise leave the microphone up to VSP_SHM_N (2 s) behind
-             * for the whole life of the stack. CALYPSO_VSP_UL_MAX_MS (default 120) bounds
-             * that lag: beyond it the read position jumps to half of it, and the jump
-             * is counted. */
+            /* BOUNDED read lag. */
             static uint32_t ul_max_ech;
-            if (!ul_max_ech) {                ul_max_ech = /*FIGE*/960;  }
+            if (!ul_max_ech) {                ul_max_ech =960;  }
             uint32_t file = ecrit - v.lu_ul;
             if (file > v.file_ul_max) v.file_ul_max = file;
             if (file > ul_max_ech) { v.lu_ul = ecrit - ul_max_ech / 2; v.saut_ul++; }
@@ -113,7 +87,7 @@ long calypso_vsp_trame(C54xState *dsp, calypso_vsp_courir_fn courir, uint32_t fn
             else v.sous_ul++;
             if (abs(ech) > v.ul_max) v.ul_max = abs(ech);
         }
-        if (!v.ul) {   /* CALYPSO_VSP_UL_FICHIER=path: microphone read from an s16le file (replay) */
+        if (!v.ul) {
             static FILE *fu; static int lu;
             if (!lu) { lu = 1; }
             if (fu && fread(&ech, 2, 1, fu) != 1) { rewind(fu); if (fread(&ech, 2, 1, fu) != 1) ech = 0; }
@@ -127,7 +101,7 @@ long calypso_vsp_trame(C54xState *dsp, calypso_vsp_courir_fn courir, uint32_t fn
         v.rint++;
         /* DXR -> loudspeaker sample */
         int16_t sortie = (int16_t)dsp->data[VSP_DXR];
-        {   /* CALYPSO_VSP_DL_FICHIER=path: raw s16le copy of the output (replay, offline analysis) */
+        {
             static FILE *f; static int lu;
             if (!lu) { lu = 1; }
             if (f) fwrite(&sortie, 2, 1, f);

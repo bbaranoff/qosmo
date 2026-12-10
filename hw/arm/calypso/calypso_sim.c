@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -66,36 +70,28 @@ static SimFile sim_files[] = {
         0xFF, 0xFF, 0xFF,
         0x00, 0x00,
         0xFF, 0x00 } },
-    /* EF_BCCH (BA list): only ARFCN 1 (bit 6 of byte 0, MSB first). With 0xFF the list
-     * would cover almost every ARFCN and the search would scan 1..409 at random. */
+    /* EF_BCCH (BA list): only ARFCN 1 (bit 6 of byte 0, MSB first). */
     { 0x6F74, 0x7F20, EF_TRANSPARENT, 16, 0,
       { 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } },
     { 0x6F46, 0x7F20, EF_TRANSPARENT, 17, 0,
       { 0x01, 'Q','E','M','U','-','S','I','M', ' ',' ',' ',' ',' ',' ',' ',' ' } },
-    /* Required by Magnetite: the TI stack reads Kc and PHASE at activation and a
-     * "file not found" there ends in "SIM Invalid". GSM 11.11:
-     * Kc = 8 bytes + CKSN (0x07 = no key); PHASE 0x03 = phase 2+;
-     * HPLMN 0xFF = search disabled; FPLMN empty (0xFF). */
+    /* Required by Magnetite: the TI stack reads Kc and PHASE at activation and a "file not found"
+     * there ends in "SIM Invalid". */
     { 0x6F20, 0x7F20, EF_TRANSPARENT, 9, 0,
       { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07 } },
-    /* ECC (112) and LP (English): read right after activation; a "file not found"
-     * there makes the MMI display "SIM Invalid" (activation SIM_NO_ERROR, cause 0x80FF). */
     { 0x6FB7, 0x7F20, EF_TRANSPARENT, 3, 0,
       { 0x11, 0xF2, 0xFF } },
     { 0x6F05, 0x7F20, EF_TRANSPARENT, 1, 0,
       { 0x01 } },
-    /* EF_ADN (phonebook): the SST announces ADN (service 1). Without this file the SIM
-     * driver sets crdFun = SIM_NO_OPERATION -> SS_INV -> CME_ERR_SimWrong -> "SIM Invalid". */
+    /* EF_ADN (phonebook): the SST announces ADN (service 1). */
     { 0x6FAE, 0x7F20, EF_TRANSPARENT, 1, 0,
       { 0x03 } },
     { 0x6F31, 0x7F20, EF_TRANSPARENT, 1, 0,
       { 0xFF } },
     { 0x6F7B, 0x7F20, EF_TRANSPARENT, 12, 0,
       { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF } },
-    /* EF_SMS: SMS storage capacity (memory.total = number of records). Without this file
-     * g_max_messages = 0 -> ALLOC_MEMORY(0) in smsidle_sms_cb -> "mfwAlloc invalid" and
-     * "Messages: full". 4 free records of 176 bytes. */
+    /* EF_SMS: SMS storage capacity (memory.total = number of records). */
     { 0x6F3C, 0x7F20, EF_LINEAR_FIXED, 704, 176,
       { 0 } },
     /* SMS init: EF SMSP (1 free record), SMSS and CBMI empty */
@@ -107,10 +103,6 @@ static SimFile sim_files[] = {
       { 0xFF, 0xFF } },
     { 0x6F48, 0x7F20, EF_TRANSPARENT, 2, 0,
       { 0xFF, 0xFF } },
-    /* EFs Magnetite requests: after every received SMS the phone reads EF_ACM (6F39), and
-     * the whole SMS menu (read, memory status) stays on "Please wait" if any of them is
-     * missing. Neutral contents (GSM 11.11): counters at zero, no tariff, empty
-     * phonebooks (free records = FF). */
     { 0x6F39, 0x7F20, EF_CYCLIC, 9, 3,          /* EF_ACM: 3 records of 3 bytes, 0 */
       { 0 } },
     { 0x6F37, 0x7F20, EF_TRANSPARENT, 3, 0,     /* EF_ACMmax: 0 = no limit */
@@ -133,10 +125,6 @@ static SimFile sim_files[] = {
       { 0xFF } },
     { 0x6F4B, 0x7F10, EF_LINEAR_FIXED, 13, 13,  /* EF_EXT2 */
       { 0xFF } },
-    /* CPHS (firmware built with FF_CPHS): 6F11/6F13/6F14/6F16 must exist, otherwise the
-     * Messages menu (which carries the CPHS voice mail) stays on "Please wait". CPHS info
-     * (6F16): phase 2, no service allocated; empty indicators (0x55 = no message / no
-     * forwarding), operator name absent. */
     { 0x6F16, 0x7F20, EF_TRANSPARENT, 3, 0,     /* CPHS info: phase 2, services 00 00 */
       { 0x02, 0x00, 0x00 } },
     { 0x6F11, 0x7F20, EF_TRANSPARENT, 2, 0,     /* CPHS voice message waiting */
@@ -213,15 +201,10 @@ struct CalypsoSim {
 
     bool        powered;
     bool        atr_manual_done;   /* ATR already delivered for this reset (TI manual mode) */
-    /* card responses deferred by a transmission time (the TI driver waits for
-     * the procedure byte AFTER it has finished transmitting and switched SIO
-     * to reception; a synchronous response inside the DTX write arrives too
-     * early and makes it restart the command) */
     bool        defer;
     uint8_t     pend[APDU_MAX_LEN + 16];
     int         pend_len;
     QEMUTimer  *resp_timer;
-    /* IT TX after one character time (see calypso_sim_reg_write, DTX) */
     QEMUTimer  *tx_timer;
     int64_t     last_tx_ns;
 };
@@ -273,8 +256,6 @@ static void fire_wt(void *opaque)
 {
     CalypsoSim *s = opaque;
     if (rx_count(s) > 0) return;
-    /* response being transmitted (proportional delay, resp_delai_ns): the card is
-     * "talking"; on a real card the waiting time restarts at every byte -> no WT. */
     if (s->pend_len > 0) { timer_mod_ns(s->wt_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + WT_DELAY_NS); return; }
     s->it |= CALYPSO_SIM_IT_WT;
     SIM_LOG("WT timeout fired (RX FIFO empty)");
@@ -314,16 +295,7 @@ static void update_irq(CalypsoSim *s)
 }
 
 #define RESP_DELAY_NS 1500000   /* floor of a response: about one byte + margin */
-/* Delay proportional to the response size. With a fixed 1.5 ms per response, the whole
- * Magnetite SMS initialisation (4 x 176 bytes of EF_SMS, SMSP, CBMI) finishes before the
- * idle screen subscribes to E_SMS_READY (smsidle_start, end of power-on): the event is
- * lost, sms_initialised stays FALSE and the Messages menu stays on "Please wait"
- * (SmsRead_R_exec_cb).
- * Byte time from the clock the firmware programs in CONF1 (osmocom-bb calypso/sim.h):
- * SCLK = 13 MHz / 4 (CONFSCLKDIV = 0) or / 8 (= 1); ETU = F / SCLK with F = 372 (ISO 7816-3
- * default, CONFETUPERIOD = 0) or 512 (= 1); a character is 12 ETU (start, 8 data, parity,
- * 2 guard). At 3.25 MHz and F = 372: 8737 bit/s, 1373.5 us per byte.
- * CALYPSO_SIM_US_OCTET=N forces N us per byte (0 = fixed delay RESP_DELAY_NS). */
+/* Delay proportional to the response size. */
 static int64_t ns_octet(const CalypsoSim *s)
 {
     static long force = -2;
@@ -399,38 +371,26 @@ static int build_select_response(CalypsoSim *s, SimFile *f, uint8_t *out)
     out[p++] = (f->fid >> 8) & 0xFF;
     out[p++] =  f->fid       & 0xFF;
     if (f->structure == EF_DF || f->structure == EF_MF) {
-        /* GSM 11.11 9.2.1, response to SELECT of an MF/DF:
-         *  6 type (01 MF, 02 DF); 7-12 RFU; 13 file characteristics;
-         *  14 number of DFs; 15 number of EFs; 16 number of CHVs; 17 RFU;
-         *  18 CHV1 status; 19 UNBLOCK CHV1; 20 CHV2; 21 UNBLOCK CHV2.
-         * Byte 13 must not announce "5 V only" (b5 = 0): the TI SIM driver
-         * (sim.c, test 27.17.1.5.2) would power the card off and reject it.
-         * 0x11 = clock stop allowed, 3 V technology. CHV1 initialised
-         * (0x83), 3 attempts, same for CHV2 and the unblock codes. */
-        out[p++] = (f->structure == EF_MF) ? 0x01 : 0x02;   /* 6 */
-        out[p++] = 0x00; out[p++] = 0x00; out[p++] = 0x00;  /* 7-9 */
-        out[p++] = 0x00; out[p++] = 0x00; out[p++] = 0x00;  /* 10-12 */
+        out[p++] = (f->structure == EF_MF) ? 0x01 : 0x02;
+        out[p++] = 0x00; out[p++] = 0x00; out[p++] = 0x00;
+        out[p++] = 0x00; out[p++] = 0x00; out[p++] = 0x00;
         out[p++] = 0x91;                                    /* 13: + b8 CHV1 disabled (no "Enter PIN1") */
         out[p++] = 0x02;                                    /* 14 DFs */
         out[p++] = 0x09;                                    /* 15 EFs */
         out[p++] = 0x04;                                    /* 16 CHVs */
-        out[p++] = 0x00;                                    /* 17 */
-        out[p++] = 0x83; out[p++] = 0x8A;                   /* 18-19 */
-        out[p++] = 0x83; out[p++] = 0x8A;                   /* 20-21 */
-        out[p++] = 0x00; out[p++] = 0x00; out[p++] = 0x00;  /* 22-24 */
+        out[p++] = 0x00;
+        out[p++] = 0x83; out[p++] = 0x8A;
+        out[p++] = 0x83; out[p++] = 0x8A;
+        out[p++] = 0x00; out[p++] = 0x00; out[p++] = 0x00;
     } else {
         out[p++] = 0x04;
         out[p++] = 0x00;
         out[p++] = 0x00; out[p++] = 0x00;
         out[p++] = 0x00;
-        /* file status (byte 11): b1 = 1 -> file not invalidated. With b1 = 0,
-         * app_check_imsi_loci_validation() considers IMSI/LOCI invalid ->
-         * rehabilitation -> SIM_NO_OPERATION ("SIM Invalid") */
+        /* file status (byte 11): b1 = 1 -> file not invalidated. */
         out[p++] = 0xAB;
-        /* bytes 13-15 (GSM 11.11 9.2.1): length of the following data (2), structure,
-         * record length. The SIM entity derives the record count of EF SMS from them:
-         * a record length of 0 means an SMS capacity of 0 -> mfwAlloc(0) in a loop and
-         * "Messages: full" in the MMI. */
+        /* bytes 13-15 (GSM 11.11 9.2.1): length of the following data (2), structure, record
+         * length. */
         out[p++] = 0x02;
         out[p++] = (f->structure == EF_TRANSPARENT) ? 0x00
                 : (f->structure == EF_LINEAR_FIXED) ? 0x01 : 0x03;
@@ -504,17 +464,9 @@ static void cmd_get_response(CalypsoSim *s, uint8_t le)
     s->resp_len = 0;
 }
 
-/* Stored records. A free SMS record starts with the status byte 0x00 (GSM 11.11 10.5.3);
- * 0xFF is not a free record, and the Magnetite SMS stack would find no room
- * ("[cmhSMS_checkAccess]: Wrong SIM status", "Messages: full") and answer RP-ERROR to
- * every incoming SMS. One buffer per record file, initialised free (EF_SMS: 00 then FF;
- * the others: FF), read and written per record (UPDATE RECORD is kept). */
+/* Stored records. */
 #define SIM_REC_MAX 1024
-/* SMS centre. With EF_SMSP left free (FF), the C139 asks for "Cent." by hand on an MO SMS
- * and the firmware ends in dar_reset (watchdog reset loop). The bench centre is placed in
- * record 1 (GSM 11.11 10.5.6): indicators E1 = SC address, PID, DCS and VP present, TP-DA
- * absent. The number comes from "sms-service-center" in CALYPSO_SIM_CFG (mobile.cfg),
- * otherwise the bench default. */
+/* SMS centre. */
 static char g_sim_smsc[24] = "+3366612340001";
 static void smsp_remplir(uint8_t *r)          /* r: 28-byte record, already FF */
 {
@@ -604,9 +556,7 @@ static void cmd_read_binary(CalypsoSim *s, uint8_t p1, uint8_t p2, uint8_t le)
     respond_sw(s, 0x90, 0x00);
 }
 
-/* UPDATE BINARY / UPDATE RECORD: the phone writes LOCI, Kc, FPLMN, SMS... A transparent
- * file is kept in data[] as long as it fits; records go to the per-file record store
- * (rec_store), or are accepted without being kept when the file has none. */
+/* UPDATE BINARY / UPDATE RECORD: the phone writes LOCI, Kc, FPLMN, SMS... */
 static void cmd_update_binary(CalypsoSim *s, uint8_t p1, uint8_t p2, uint8_t lc, const uint8_t *data)
 {
     SimFile *f = find_file(s->selected_ef, 0);
@@ -659,10 +609,7 @@ static void cmd_run_gsm_algo(CalypsoSim *s, uint8_t lc, const uint8_t *data)
     if (lc != 16) { respond_sw(s, 0x67, 0x00); return; }
 
     uint8_t resp[12];
-    /* COMP128v1 with the Ki from mobile.cfg (calypso_comp128.c). The osmocom mobile does not
-     * depend on it (sim test: comp128 done in layer23), but the TI firmware (Magnetite) asks
-     * the card for the computation, and the MSC checks the SRES. Without a Ki, a dummy
-     * SRES (RAND ^ 0xAA, Kc 0) is returned. */
+    /* COMP128v1 with the Ki from mobile.cfg (calypso_comp128.c). */
     if (s->ki_valid) {
         comp128v1(s->ki, data, resp, resp + 4);
         SIM_LOG("RUN_GSM_ALGORITHM COMP128v1 (RAND[0]=0x%02x) → SRES=%02x%02x%02x%02x Kc[0]=0x%02x",
@@ -688,13 +635,6 @@ static void dispatch_apdu(CalypsoSim *s)
     SIM_LOG("APDU CLA=%02x INS=%02x P1=%02x P2=%02x P3=%02x dlen=%d",
             cla, ins, p1, p2, p3, dlen > 0 ? dlen : 0);
 
-    /* T=0: a command that RETURNS data (GET RESPONSE, READ BINARY/RECORD,
-     * STATUS, FETCH) starts with the procedure byte (ACK = INS) before the
-     * data, then SW1 SW2. The TI driver (sim32.c, moderx 1) requires it;
-     * without it the first data byte is taken for an invalid ACK and
-     * SIM_GetResponse fails. Outgoing commands already received their ACK
-     * after the header (apdu_tx_byte); commands without data (moderx 5)
-     * wait directly for SW1 SW2. */
     if (ins == 0xC0 || ins == 0xB0 || ins == 0xB2 || ins == 0xF2 || ins == 0x12) {
         rx_push(s, ins);
     }
@@ -730,12 +670,7 @@ static void apdu_tx_byte(CalypsoSim *s, uint8_t b)
     }
 }
 
-/* Resynchronisation. If the TI driver has not seen the ACK (SIM_ERR_WAIT after 159 to 1815
- * ticks, at least 0.7 s), the layer above sends a fresh header while the rest of the
- * command is still expected; taking "a0 a4" for the FID (SELECT 0xa0a4) would leave every
- * following command shifted by 2 bytes (CLA=00 INS=00 -> 6D00 forever -> "SIM Invalid").
- * Within a command the bytes follow each other at ~1 ms: a silence of more than 500 ms
- * means the terminal abandoned the command, and the received byte opens a new APDU. */
+/* Resynchronisation. */
 #define APDU_ABANDON_NS 500000000LL
 static void apdu_tx_byte_inner(CalypsoSim *s, uint8_t b)
 {
@@ -842,13 +777,8 @@ void calypso_sim_reg_write(CalypsoSim *s, hwaddr off, uint16_t val)
             SIM_LOG("CMDSTOP");
         }
         if (val & (CALYPSO_SIM_CMD_CARDRST | CALYPSO_SIM_CMD_IFRST)) {
-            /* The TI SIM driver (Magnetite, sim.c SIM_ManualStart) never writes
-             * START: CLKEN, STOP, then SWRST in automatic mode, and it waits for
-             * the ATR. The ATR is not delivered here (SWRST + CLKEN): the card
-             * would answer before SIM_ManualStart has set VCC, SIO and the
-             * clock, and the sequence would never finish. The manual-mode ATR
-             * is delivered on CONF1 (SCLKEN / SRSTLEV, below). osmocom writes
-             * START first, so the card is powered and the ATR is delivered. */
+            /* The TI SIM driver (Magnetite, sim.c SIM_ManualStart) never writes START: CLKEN, STOP,
+             * then SWRST in automatic mode, and it waits for the ATR. */
             SIM_LOG("RESET → ATR delivered (synchronous) pc=0x%08x lr=0x%08x", sim_guest_pc(), sim_guest_lr());
             s->apdu_pos = 0;
             s->apdu_expected = 0;
@@ -862,11 +792,6 @@ void calypso_sim_reg_write(CalypsoSim *s, hwaddr off, uint16_t val)
         break;
     case CALYPSO_SIM_REG_STAT:    s->stat   = val; break;
     case CALYPSO_SIM_REG_CONF1: {
-        /* Manual mode (BYPASS) of the TI SIM driver: it powers the card
-         * (SVCCLEV), releases SIO, starts the clock (SCLKEN) and waits for the
-         * ATR, then raises SRSTLEV if it does not come. On silicon the card
-         * answers when leaving reset: the ATR is delivered on the rising edge
-         * of SCLKEN or of SRSTLEV, once per reset. */
         uint16_t old = s->conf1;
         s->conf1 = val;
         if (val != old) {
@@ -900,17 +825,8 @@ void calypso_sim_reg_write(CalypsoSim *s, hwaddr off, uint16_t val)
     case CALYPSO_SIM_REG_DTX:
         SIM_LOG("DTX <- 0x%02x", (unsigned)(val & 0xff));
         apdu_tx_byte(s, (uint8_t)(val & 0xFF));
-        /* Byte sent: IT TX (the TI driver, sim32.c, only sends the next byte of
-         * a command on this IT, STAT TXPAR at 1). Acknowledged when SIM_IT is
-         * read, like NATR/WT/OV. */
-        /* ... but after one character time, not immediately. Raised at once, the IT
-         * would send the 5 header bytes within a few us and the ACK would follow 1.5 ms
-         * after the FIRST byte. SIM_Command_Base writes the first byte (SIM_WriteBuffer)
-         * and only then sets moderx to 6 (waiting for the ACK): a SIM task preempted
-         * 1.5 ms between the two would receive the ACK in moderx 5 (stored as SW1), wait
-         * for an ACK that no longer comes, SIM_ERR_WAIT, header resent -> loss of
-         * synchronisation (see APDU_ABANDON_NS). A byte lasts 12 ETU (ns_octet, 1.37 ms
-         * at 3.25 MHz), the header ~7 ms as on a real card. */
+        /* Byte sent: IT TX (the TI driver, sim32.c, only sends the next byte of a command on this
+         * IT, STAT TXPAR at 1). */
         timer_mod_ns(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + ns_octet(s));
         break;
     case CALYPSO_SIM_REG_MASKIT: {
@@ -945,7 +861,7 @@ static void load_config_from_file(CalypsoSim *s, const char *path)
             in_test_sim = true;
             continue;
         }
-        if (strncmp(p, "sms-service-center ", 19) == 0) {   /* -> EF_SMSP, see rec_store */
+        if (strncmp(p, "sms-service-center ", 19) == 0) {
             sscanf(p + 19, "%23s", g_sim_smsc);
             SIM_LOG("SMS centre (EF_SMSP) from %s: %s", path, g_sim_smsc);
             continue;

@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore); C54x
+ * emulation with the support of TI's C54x documentation (SPRU131, SPRU172) and Calypso DSP ROM.
+ * Not affiliated with or endorsed by Osmocom or TI.
+ */
+/*
  * c54x_irq.c - interrupts: IFR/IMR, frame IT, level hold.
  *
  * Split out of calypso_c54x.c on 2026-09-18 (one file per role).
@@ -8,67 +13,31 @@
 #include "c54x_internal.h"
 #include "hw/arm/calypso/calypso_debug.h"
 
-/* @BEQUILLE - FRAME_IT_LEVEL  (CALYPSO_FRAME_IT_LEVEL, EQ1, default OFF)
- *   masque  : the firmware's INTM=0 window, too rare to catch the frame IT.
- *             Re-asserts IFR bit 12 on EVERY instruction until vector 28 is
- *             taken, because the c54x IFR latches events and has no level mode.
- *   retirer : once the firmware's INTM duty cycle is wide enough to catch the
- *             IT as it comes.
- */
-/* @BEQUILLE - FRAME_IT_PRIO  (CALYPSO_FRAME_IT_PRIO, EQ1, default OFF)
- *   masque  : interrupt priority. Forces b=12 instead of ctz(pend) so the frame
- *             IT wins over BRINT0/bit 5; on the c54x, priority is fixed by the
- *             vector number and is not configurable.
- *   retirer : once BRINT0 and the frame IT no longer compete for the same
- *             window (BSP delivery at the right rate).
- */
-
 bool c54x_irq_level_check(C54xState *s)
 {
-    /* Level hold: keep bit 12 pending in the IFR until the frame IT has been
-     * vectored (vec 28), so the next INTM=0 window picks it up. */
-    /* [2026-08-04] INT10n (bit 14) is a LEVEL line: the DMA line.
-     *
-     * CAL000 5.1 gives the sense of each line:
-     *     INT0n  (level) -> RIF receive        INT8n  (edge) -> TPU frame
-     *     INT1n  (level) -> RIF transmit       INT9n  (edge) -> TPU programmable
-     *     INT10n (level) -> DMA interrupt      INT7n  (edge) -> CYPHER
-     * Posting bit 14 once on the edge loses the event whenever INTM is 1 at
-     * that instant: over the 15 logged vec=30 requests, IMR=0x52ed (bit 14
-     * unmasked) and IFR=0x4000 (bit 14 pending) with INTM=1 all 15 times, and
-     * "IRQ-LEVEL take" never fires. The DSP then never services DMA
-     * completion, its internal queues overflow (116 writes at 0x434e/0x434f)
-     * and it raises DSP_ERR_DMA_PEND.
-     *
-     * The level source is the channel IRQ_STATE, which CAL207 11.3.5 describes
-     * as "cleared after being read": the line drops when the firmware reads the
-     * register, as on silicon. */
+    /* Level hold: keep bit 12 pending in the IFR until the frame IT has been vectored (vec 28), so
+     * the next INTM=0 window picks it up. */
+    /* INT10n (bit 14) is a LEVEL line: the DMA line. */
     if (calypso_rhea_dma_irq_level()) {
         s->ifr |= (1u << C54X_IT_DMA_BIT);
     }
 
     if ((s->st1 & ST1_INTM) || s->delay_slots != 0) return false;
-    /* Do not vector until the ROM has relocated IPTR: reset value 0x1ff puts the
-     * vector table at 0xff80, which is garbage. Wait for a relocated IPTR
-     * (typically 0x001). */
+    /* Do not vector until the ROM has relocated IPTR: reset value 0x1ff puts the vector table at
+     * 0xff80, which is garbage. */
     if (((s->pmst >> PMST_IPTR_SHIFT) & 0x1FF) == 0x1FF) return false;
     uint16_t pend = (uint16_t)(s->ifr & s->imr);
     if (!pend) return false;
     int b = __builtin_ctz(pend);          /* lowest set bit = highest priority */
-    /* Priority: the frame IT (bit 12 / vec 28) outranks lower bits such as
-     * BRINT0 (bit 5), which would steal the rare window and re-mask INTM. */
+    /* Priority: the frame IT (bit 12 / vec 28) outranks lower bits such as BRINT0 (bit 5), which
+     * would steal the rare window and re-mask INTM. */
     int vec = b + 16;                     /* C54x: maskable IMR bit b -> vector b+16 */
-    /* Bit 3 is the DSP timer: the frame IT is raised on bit 12 / vector 28 at
-     * the source, so vec = b + 16 holds with no exception. */
+    /* Bit 3 is the DSP timer: the frame IT is raised on bit 12 / vector 28 at the source, so vec =
+     * b + 16 holds with no exception. */
     c54x_ifr_clear(s, (uint16_t)(1u << b), "vector-level");
     s->sp--; data_write(s, s->sp, (uint16_t)s->pc);
-    /* [2026-07-22] Push XPC ONLY in extended mode (xpc != 0), as a standard c54x
-     * does. The firmware leaves the ISR through POPM ST1 + RCD (pops 1 word =
-     * PC), not RETE (pops 2). With xpc == 0 (no paging), pushing XPC leaves an
-     * orphan word that is never popped: SP drifts +1 per IT until it wraps, the
-     * bootstub RET at 0xab38 pops mem[0x5ac8]=0 instead of mem[0x5ac7], and the
-     * PC=0 storm follows. Legacy behaviour: CALYPSO_IT_PUSH_XPC_ALWAYS=1. */
-    if (/*FIGE*/s->xpc != 0) { s->sp--; data_write(s, s->sp, s->xpc); }
+    /* Push XPC ONLY in extended mode (xpc != 0), as a standard c54x does. */
+    if (s->xpc != 0) { s->sp--; data_write(s, s->sp, s->xpc); }
     s->st1 |= ST1_INTM;
     s->xpc = 0;
     uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
@@ -76,32 +45,3 @@ bool c54x_irq_level_check(C54xState *s)
     return true;
 }
 
-
-/* [2026-07-28] Unified gate for emulation fixes.
- *   CALYPSO_FIXES=FIX_ONE,FIX_TWO   enables the named fixes
- *   CALYPSO_FIXES=all               enables them all
- *   (unset)                         none; original behaviour strictly unchanged
- *
- * Protocol: land all safe fixes behind this gate at once, test under full load
- * (camp + LU + SMS, not a bare boot), and once a fix is confirmed delete the
- * CONDITION, not the fix - drop the `if (calypso_fix_enabled("FIX_..."))` and
- * its braces so the code becomes unconditional and the name leaves the gate
- * list. This is a temporary airlock, never a configuration option: an airlock
- * empties. Never let a validated fix grow old in it. */
-/* [2026-08-04] FIX_F4XX_SRCDST - the F4xx/F5xx family had src and dst swapped.
- *
- * TI SPRU172C (Mnemonic Instruction Set, March 2001), instruction pages:
- *     ADD form 9 : 15..10 = 111101   bit9 = S   bit8 = D   7..5 = 000  SHIFT
- *     LD  form   : 15..10 = 111101   bit9 = S   bit8 = D   7..5 = 010  SHIFT
- *     (same field layout for SUB, SFTA, SFTL, NEG, ABS, MACA, *,ASM,*)
- * So bit 9 = SRC and bit 8 = DST, as in the F0-F3 family (OR form 4), where the
- * one-word block already had it right. 22 handlers had the opposite assignment
- * (`src = (op>>8)&1, dst = (op>>9)&1`).
- *
- * The blast radius is why the escape gate exists: CALYPSO_FIX_F4XX_SRCDST=0
- * restores the pre-2026-08-04 behaviour exactly, to isolate a regression
- * without touching code. Default 1: the fix matches the vendor documentation.
- *
- * WARNING: not validated under load. No bench currently combines "c54x active"
- * with "full LU" (shunt_legit forces CALYPSO_DSP_RUN_C54X=0). Remove the gate
- * only once a camp->LU run has exercised it. */

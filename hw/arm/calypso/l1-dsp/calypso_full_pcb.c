@@ -1,4 +1,8 @@
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_full_pcb.c — Calypso PCB-level orchestrator (locks + async log)
  *
  * Provides shared mutexes used by the autonomous components (TRX, BSP,
@@ -44,10 +48,6 @@ struct CalypsoPcb {
 
 static CalypsoPcb *g_pcb = NULL;
 
-/* === Async log queue =====================================================
- * High-freq fprintf sites from ARM TCG main thread enqueue here, a
- * dedicated drain thread writes to stderr. Avoids stdio-lock+write
- * blocking TCG (~10-100µs per inline fprintf cumulating to jitter). */
 #define ASYNC_LOG_QSIZE  4096
 #define ASYNC_LOG_MAXMSG 256
 typedef struct { char msg[ASYNC_LOG_MAXMSG]; } AsyncLogEntry;
@@ -144,7 +144,6 @@ CalypsoPcb *calypso_pcb_init(qemu_irq *inth_inputs)
     return g_pcb;
 }
 
-/* No-op kept for API compat with calypso_soc.c. */
 void calypso_pcb_start_threads(CalypsoPcb *pcb) { (void)pcb; }
 void calypso_pcb_stop_threads(CalypsoPcb *pcb)  { (void)pcb; }
 

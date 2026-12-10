@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 #include "qemu/osdep.h"
 #include "hw/arm/calypso/calypso_trf6151.h"
 #include "hw/arm/calypso/calypso_tsp.h"
@@ -7,9 +11,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-
-/* Fake air: every synthesizer programming is sent to c54x_exe
- * (calypso_rf_arfcn.h). Opened on the first write; without /dev/shm, nothing. */
+/* Fake air: every synthesizer programming is sent to c54x_exe (calypso_rf_arfcn.h). */
 static void rf_arfcn_publier(uint32_t fn)
 {
     static CalypsoRfArfcnShm *m;
@@ -33,7 +35,7 @@ static void rf_arfcn_publier(uint32_t fn)
     e->qbit = (int16_t)calypso_tpu_qbit();
     e->arfcn = (int16_t)calypso_trf6151_arfcn();
     e->gain_db = (int16_t)calypso_trf6151_total_gain_db();
-    e->reserve = (int16_t)calypso_trf6151_rf_flags();   /* see calypso_rf_arfcn.h */
+    e->reserve = (int16_t)calypso_trf6151_rf_flags();
     __atomic_store_n(&m->widx, m->widx + 1, __ATOMIC_RELEASE);
 }
 
@@ -81,10 +83,7 @@ void calypso_tsp_move(uint8_t addr, uint8_t data, uint32_t fn)
                        ((uint32_t)tsp.tx[2] << 8) | tsp.tx[3];
             }
             calypso_trf6151_tsp_write(dev_idx, dout);
-            /* Live trace (`touch /dev/shm/tsp_trace`, 6000 lines): every TSP write. In
-             * Magnetite idle mode, no programming towards the BA-list neighbour (277 on
-             * the TI L1 side) is seen by the TRF6151 decoding: its measurement windows
-             * are classified "cell" by the fake air. */
+            /* Live trace (`touch /dev/shm/tsp_trace`, 6000 lines): every TSP write. */
             {
                 static unsigned n_appels, n_lignes; static int on;
                 if (n_appels++ % 256 == 0) on = (access("/dev/shm/tsp_trace", F_OK) == 0);

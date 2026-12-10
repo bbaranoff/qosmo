@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
+/*
  * calypso_uwire.c - the Calypso uWire controller (0xFFFE4000) and, behind
  * its chip select 0, the 96x64 colour LCD of the Motorola C139/C140.
  *
@@ -52,26 +56,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(CalypsoUwireState, CALYPSO_UWIRE)
 #define CSR_CS_CMD  (1 << 12)
 #define CSR_CSRB    (1 << 14)
 
-#define LCD_W     96            /* C139 / TD014 / SSD1963 */
+#define LCD_W     96
 #define LCD_H     64
 #define LCD_MAX   132           /* largest panel modelled (Pirelli: 128x128) */
 
-/* [2026-12-03] THE COLOUR PANELS OF THE OTHER osmocom-bb BOARDS (property "lcd-type",
- * calypso_soc.c reads CALYPSO_LCD). All publish the same shared image as the C139
- * (magic "C139LCD", width, height, RGB565), so the phone window shows them as is.
- *   1  c139 / td014   Motorola C139/C140 (compal_e86): uWire CS0, cursor 0x10-0x15,
- *                     16-bit pixels in two words (Magnetite r2d and osmocom fb_td014.c)
- *   2  ssd1963        Sony Ericsson J100i (se_j100, fb_ssd1963.c): uWire CS0, column
- *                     0x2a, page 0x2b, RAM write 0x2c, one RGB332 byte per pixel
- *   3  ssd1783        Motorola C155 (compal_e99, fb_ssd1783.c): uWire CS0, column 0x15,
- *                     page 0x75, RAM write 0x5c, RGB332 with bits 7 and 5 swapped; 98x67
- *   4  s6b33b1x       Pirelli DP-L10 (fb_s6b33b1x.c): NOT on uWire but on CS4
- *                     (0x02800000): commands and parameters at +0 (column 0x42, page
- *                     0x43, two parameters each), RGB565 pixels at +2; 128x128
- *   5  k2xx           Sony Ericsson K200i/K220i (se_k2xx, fb_k2xx.c): same controller
- *                     family on CS3 (0x02000000) behind a CL761: commands at +0 (column
- *                     0x43, page 0x42), pixels at +2 written TWICE, one « RBG323 » byte;
- *                     +4/+6 are the CL761 registers (ignored); 128x128 */
 enum { LCD_AUCUN, LCD_C139, LCD_SSD1963, LCD_SSD1783, LCD_S6B33B1X, LCD_K2XX };
 #define MAGNIFY   3
 #define SHM_DEFAULT "/dev/shm/calypso_lcd"
@@ -90,7 +78,6 @@ struct CalypsoUwireState {
     MemoryRegion cs4;   /* the Pirelli panel, memory mapped on CS4 */
     bool debug;
 
-    /* C139 LCD */
     uint16_t ram[LCD_MAX * LCD_MAX];
     int xs, xe, ys, ye, cx, cy;
     int cmd;            /* command waiting for its parameter, -1 otherwise */
@@ -249,9 +236,7 @@ static void ssd_word(CalypsoUwireState *s, uint16_t w)
     }
 }
 
-/* S6B33B1X (Pirelli DP-L10) on CS4: commands AND their parameters at +0, pixels at +2.
- * Nothing tells a command from a parameter on the bus, so the number of parameters of
- * each command (S6B33B1X datasheet, the ones fb_s6b33b1x.c sends) is counted. */
+/* S6B33B1X (Pirelli DP-L10) on CS4: commands AND their parameters at +0, pixels at +2. */
 static int s6b_params(uint8_t c)
 {
     switch (c) {
@@ -419,7 +404,7 @@ static void uwire_realize(DeviceState *dev, Error **errp)
     s->cmd = -1;
     s->pix_hi = -1;
     if (s->lcd_enabled && !s->lcd_type) {
-        s->lcd_type = LCD_C139;             /* the former boolean property */
+        s->lcd_type = LCD_C139;
     }
     s->w = s->lcd_type >= LCD_S6B33B1X ? 128 : s->lcd_type == LCD_SSD1783 ? 98 : LCD_W;
     s->h = s->lcd_type >= LCD_S6B33B1X ? 128 : s->lcd_type == LCD_SSD1783 ? 67 : LCD_H;

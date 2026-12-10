@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 
 #include "qemu/osdep.h"
 #include "hw/irq.h"
@@ -55,15 +59,6 @@ static void calypso_inth_set_irq(void *opaque, int irq, int level)
     if (level) {
         s->levels |= (1u << irq);
     } else if ((s->ilr[irq] & 0x2) && (irq == 4 || irq == 5 || irq == 15)) {
-        /* EDGE-CONFIGURED SOURCE (ILR bit 1, irq_config(..., edge=1)): the
-         * edge is LATCHED in IT_REG until IRQ_NUM is read (below, for 4/5/15)
-         * or until the software clears it. The line falling must not clear the
-         * bit: the TPU frame IRQ (IRQ 4) is a 1 ms pulse (calypso_trx.c
-         * FRAME_IRQ_PULSE_NS) and, if the ARM is still inside a long handler
-         * (UART/L1CTL during speech), the IRQ would be LOST. The firmware does
-         * not detect a lost TDMA frame: its frame counter would slip by one for
-         * the rest of the channel (a_a5fn = fn-1: speech deciphered with the
-         * wrong stream, wrong FACCH, lost SACCH, LOS ~15 s later). */
     } else {
         s->levels &= ~(1u << irq);
     }
@@ -90,9 +85,6 @@ static uint64_t calypso_inth_read(void *opaque, hwaddr offset, unsigned size)
         uint16_t num = s->ith_v;
         s->last_num = num;
 
-        /* An EDGE-configured source (ILR bit 1: the jiffies TIMER2, which never lowers its
-         * line) is acknowledged by the IRQ_NUM read, like 4/5/15; otherwise it stays pending
-         * and the ARM re-enters the IRQ in a loop (C123 keypad: keypad_poll never reached). */
         if (num == 4 || num == 5 || num == 15 || (s->ilr[num] & 0x2)) {
             s->levels &= ~(1u << num);
         }
@@ -173,10 +165,7 @@ static void calypso_inth_write(void *opaque, hwaddr offset, uint64_t value,
     default:
         if (offset >= 0x20 && offset < 0x60) {
             int idx = (offset - 0x20) / 2;
-            /* ILR = 7 bits (FIQ/nIRQ, SENSE_EDGE, PRIORITY[4:0]). The firmware writes 0xfffe
-             * for TIMER2 (default_irq_prio 0xff read as int8_t -1, irq.c irq_config): with a
-             * 0x1FFF mask bit 8 would be taken for the FIQ flag (calypso_inth_update) and the
-             * jiffies timer would go to FIQ, never acknowledged (ARM stuck in fiq()). */
+            /* ILR = 7 bits (FIQ/nIRQ, SENSE_EDGE, PRIORITY[4:0]). */
             s->ilr[idx] = value & 0x7F;
 
             if (idx == 7) {
@@ -211,7 +200,6 @@ bool calypso_inth_irq_masked(int irq)
     return !g_inth || (g_inth->mask & (1u << irq));
 }
 
-/* State for traces (CALYPSO_PONT_ATTENTE_TRACE): IT_REG, mask, source in service. */
 void calypso_inth_etat(uint32_t *levels, uint32_t *mask, unsigned *svc, unsigned *last)
 {
     *levels = g_inth ? g_inth->levels : 0; *mask = g_inth ? g_inth->mask : 0;

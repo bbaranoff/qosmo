@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 #ifndef CALYPSO_TRX_H
 #define CALYPSO_TRX_H
 
@@ -62,20 +66,16 @@
 #define ULPD_GSM_TIMER        0x28
 
 void calypso_trx_init(MemoryRegion *sysmem, qemu_irq *irqs);
-/* load_elf symbol callback: the firmware addresses used to park the idle ARM */
 void calypso_trx_fw_symbol(const char *nom, int info, uint64_t val, uint64_t taille);
 /* Wake the lockstep timer when the ARM acknowledges a frame interrupt. */
 void calypso_trx_frame_eoi(void);
-/* RESET_DSP line of the CNTL_RST register (calypso_soc.c): with an external
- * DSP, the asserted -> released edge restarts the C54x boot ROM (PONT_RESET). */
+/* RESET_DSP line of the CNTL_RST register (calypso_soc.c): with an external DSP, the asserted ->
+ * released edge restarts the C54x boot ROM (PONT_RESET). */
 void calypso_trx_dsp_reset_line(bool active);
-/* L1CTL_RACH_CONF seen by the sercomm tap: the frame the firmware reports to
- * layer 2/3 for the oldest unconfirmed access attempt. This is THE value
- * gsm48_rr stores in cr_hist and later compares with the request reference
- * of the IMMEDIATE ASSIGNMENT. */
+/* L1CTL_RACH_CONF seen by the sercomm tap: the frame the firmware reports to layer 2/3 for the
+ * oldest unconfirmed access attempt. */
 void calypso_trx_rach_conf(uint32_t fn);
-/* Dedicated channel learnt from the L1CTL stream: kind 0 = SDCCH/4,
- * 1 = SDCCH/8, 0xFF = released. Relayed to the DSP by PONT_DCCH. */
+/* Dedicated channel learnt from the L1CTL stream: kind 0 = SDCCH/4, 1 = SDCCH/8, 0xFF = released. */
 void calypso_trx_dcch(int genre, int ss, int tn);
 void calypso_tpu_run_scenario(uint16_t *tpu_ram, uint32_t fn, uint16_t *tpu_regs);
 void calypso_tpu_sequencer_tick(uint32_t fn);

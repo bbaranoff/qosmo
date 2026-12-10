@@ -1,3 +1,7 @@
+/*
+ * Code written with the support of Osmocom's work (osmocom-bb, libosmocore).
+ * Not affiliated with or endorsed by Osmocom.
+ */
 /* Serial communications layer, based on HDLC */
 
 /* (C) 2010 by Harald Welte <laforge@gnumonks.org>
@@ -55,7 +59,6 @@ static inline void sercomm_unlock(unsigned long *flags)
 
 #endif
 
-
 enum rx_state {
 	RX_ST_WAIT_START,
 	RX_ST_ADDR,
@@ -84,7 +87,7 @@ static struct {
 		uint8_t dlci;
 		uint8_t ctrl;
 	} rx;
-	
+
 } sercomm;
 
 #ifndef HOST_BUILD
@@ -128,14 +131,12 @@ void sercomm_sendmsg(uint8_t dlci, struct msgb *msg)
 	hdr[0] = dlci;
 	hdr[1] = HDLC_C_UI;
 
-	/* This functiion can be called from any context: FIQ, IRQ
-	 * and supervisor context.  Proper locking is important! */
+	/* This functiion can be called from any context: FIQ, IRQ and supervisor context. */
 	sercomm_lock(&flags);
 	msgb_enqueue(&sercomm.tx.dlci_queues[dlci], msg);
 	sercomm_unlock(&flags);
 
 #ifndef HOST_BUILD
-	/* tell UART that we have something to send */
 	uart_irq_enable(sercomm.uart_id, UART_IRQ_TX_EMPTY, 1);
 #endif
 }
@@ -157,9 +158,6 @@ unsigned int sercomm_tx_queue_depth(uint8_t dlci)
 int sercomm_drv_pull(uint8_t *ch)
 {
 	unsigned long flags;
-
-	/* we may be called from interrupt context, but we stiff need to lock
-	 * because sercomm could be accessed from a FIQ context ... */
 
 	sercomm_lock(&flags);
 
@@ -185,15 +183,11 @@ int sercomm_drv_pull(uint8_t *ch)
 	}
 
 	if (sercomm.tx.state == RX_ST_ESCAPE) {
-		/* we've already transmitted the ESCAPE octet,
-		 * we now need to transmit the escaped data */
 		*ch = *sercomm.tx.next_char++;
 		sercomm.tx.state = RX_ST_DATA;
 	} else if (sercomm.tx.next_char >= sercomm.tx.msg->tail) {
-		/* last character has already been transmitted,
-		 * send end-of-message octet */
+		/* last character has already been transmitted, send end-of-message octet */
 		*ch = HDLC_FLAG;
-		/* we've reached the end of the message buffer */
 		msgb_free(sercomm.tx.msg);
 		sercomm.tx.msg = NULL;
 		sercomm.tx.next_char = NULL;
@@ -244,14 +238,11 @@ int sercomm_drv_rx_char(uint8_t ch)
 {
 	uint8_t *ptr;
 
-	/* we are always called from interrupt context in this function,
-	 * which means that any data structures we use need to be for
-	 * our exclusive access */
 	if (!sercomm.rx.msg)
 		sercomm.rx.msg = sercomm_alloc_msgb(SERCOMM_RX_MSG_SIZE);
 
 	if (msgb_tailroom(sercomm.rx.msg) == 0) {
-		//cons_puts("sercomm_drv_rx_char() overflow!\n");
+		// cons_puts("sercomm_drv_rx_char() overflow!\n");
 		msgb_free(sercomm.rx.msg);
 		sercomm.rx.msg = sercomm_alloc_msgb(SERCOMM_RX_MSG_SIZE);
 		sercomm.rx.state = RX_ST_WAIT_START;
