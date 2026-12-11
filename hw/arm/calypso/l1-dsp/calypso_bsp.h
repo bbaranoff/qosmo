@@ -74,6 +74,10 @@ void calypso_bsp_deliver_buffered(uint32_t current_fn);
 /* FB-STREAM: pops the next (I,Q) pair from the ring of decimated FCCH samples fed by the DL bursts. */
 bool calypso_bsp_fb_stream_next(uint16_t *outI, uint16_t *outQ);
 
+/* TI firmware (Magnetite) on the ARM: MS_MAGNETITE, or the PONT_RESET_FW_TI flag of the DSP reset. */
+void calypso_bsp_set_firmware_ti(int ti);
+int calypso_bsp_firmware_ti(void);
+
 uint16_t calypso_bsp_rssi_apm(void);
 uint16_t calypso_bsp_rssi_apm_k(int k);
 int calypso_bsp_pm_mav_texte(char *buf, size_t n);

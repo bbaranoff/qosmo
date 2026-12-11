@@ -667,6 +667,12 @@ static void api_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
     }
 }
 
+static bool g_firmware_ti;
+void calypso_trx_set_firmware_ti(bool ti)
+{
+    g_firmware_ti = ti;
+}
+
 void calypso_trx_dsp_reset_line(bool active)
 {
     static bool precedent;
@@ -676,9 +682,9 @@ void calypso_trx_dsp_reset_line(bool active)
          * the ARM COPY_BLOCKs. */
         /* The reset goes to c54x_exe asynchronously. */
         s->api_ram[API_BL_STATUS / 2] = 0;
-        pont_send(s, PONT_RESET, 0, 0, 0);
+        pont_send(s, PONT_RESET, 0, g_firmware_ti ? PONT_RESET_FW_TI : 0, 0);
         fprintf(stderr, "[trx] DSP bridge: RESET_DSP released by the firmware -> "
-                "PONT_RESET (fn=%u)\n", s->fn);
+                "PONT_RESET (fn=%u%s)\n", s->fn, g_firmware_ti ? ", TI firmware" : "");
     }
     precedent = active;
 }

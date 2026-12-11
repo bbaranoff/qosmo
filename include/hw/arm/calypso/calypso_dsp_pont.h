@@ -44,7 +44,7 @@
 enum CalypsoPontType {
     PONT_HELLO    = 1,  /* QEMU -> DSP: a = API RAM words expected, b = magic */
     PONT_HELLO_OK = 2,  /* DSP -> QEMU: a = API RAM words served, b = magic */
-    PONT_RESET    = 3,  /* QEMU -> DSP: the ARM wrote DL_STATUS (a = value) */
+    PONT_RESET    = 3,  /* QEMU -> DSP: the ARM wrote DL_STATUS (a = value, b = PONT_RESET_* flags) */
     PONT_TICK     = 4,  /* QEMU -> DSP: one TDMA frame, a = fn, b = d_dsp_page */
     PONT_DONE     = 5,  /* DSP -> QEMU: frame played, a = flags, b = insns */
     PONT_GO       = 6,  /* QEMU -> DSP: ARM l1_sync done, deliver the burst (2 phases) */
@@ -52,6 +52,9 @@ enum CalypsoPontType {
     PONT_DCCH     = 7,
     PONT_BYE      = 8,  /* either side: clean end */
 };
+
+/* PONT_RESET.b flags */
+#define PONT_RESET_FW_TI    (1u << 0)   /* the ARM runs the TI firmware (flash boot, Magnetite) */
 
 /* PONT_DONE.a flags */
 #define PONT_DONE_API_IRQ   (1u << 0)   /* busy -> IDLE edge: raise IRQ 15 */

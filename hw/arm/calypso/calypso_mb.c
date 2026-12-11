@@ -126,6 +126,7 @@ static void calypso_machine_init(MachineState *machine)
         memcpy(memory_region_get_ram_ptr(&s->bootrom), vectors, sizeof(vectors));
     } else {
         s->soc.flash_boot = true;
+        calypso_trx_set_firmware_ti(true);
         calypso_uart_romload_passthrough();
         fprintf(stderr, "[calypso] booting from flash at 0x00000000 (no -kernel)\n");
     }

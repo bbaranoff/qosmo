@@ -55,6 +55,24 @@ static int rach_force_bsic(void);
 /* calypso_api.h declares it but pulls in all the QEMU state: bare prototype. */
 extern uint32_t calypso_trx_get_fn(void);
 
+/* TI firmware (FreeCalypso Magnetite) instead of the osmocom layer1: MS_MAGNETITE, or announced by
+ * QEMU with the DSP reset (flash boot, PONT_RESET_FW_TI). The TI L1 opens its SB window at the end
+ * of the frame before the SCH and reads its BCCH blocks there: the stream is aligned for it below
+ * (sb_fin_trame, bsp_bcch_calage). */
+static int g_firmware_ti;
+void calypso_bsp_set_firmware_ti(int ti)
+{
+    g_firmware_ti = ti;
+}
+int calypso_bsp_firmware_ti(void)
+{
+    return g_firmware_ti || calypso_getenv("MS_MAGNETITE") != NULL;
+}
+static int sb_fin_trame(void)
+{
+    return calypso_bsp_firmware_ti();
+}
+
 unsigned calypso_daram_last_fn;
 unsigned g_depot_fn, g_depot_seq;
 
@@ -845,9 +863,7 @@ static bool bsp_dedie_trame(uint32_t fn)
         return true;
     }
     if (g_dedie_genre == 1 && !g_dedie_ti) {
-        static int attente = -1;
-        if (attente < 0) {                           attente =(calypso_getenv("MS_MAGNETITE") != NULL); }
-        if (attente) return false;
+        if (calypso_bsp_firmware_ti()) return false;
     }
     unsigned p51 = fn % 51u;
     unsigned ss = (unsigned)g_dedie_ss & 7u;
@@ -1006,7 +1022,7 @@ int calypso_bsp_sb_retenter(void)
     g_dernier_sch.livre_sb = 1;
     /* The SCH is delivered at this tick: it is the one that sets the ARM-tick offset, exactly like
      * the native delivery in an SB window (bsp_ts0_livrer). */
-    int64_t off =(int64_t)g_dernier_sch.fn - (int64_t)g_tick_courant - 0;
+    int64_t off =(int64_t)g_dernier_sch.fn - (int64_t)g_tick_courant - sb_fin_trame();
     if (!g_off_rac_vu) g_off_mobile = (int64_t)g_dernier_sch.fn - (int64_t)g_tick_courant;   /* what the mobile just learnt */
     if (!g_bcch_verrou) g_ts0_offset = off;
     return 1;
@@ -1018,11 +1034,7 @@ static unsigned g_nb_garde_w;
 static unsigned long g_nb_relivres, g_nb_expires, g_pm_servies;
 static int nb_retenter_on(void)
 {
-    static int on = -1;
-    if (on < 0) {
-        on =(calypso_getenv("MS_MAGNETITE") ? 1 : 2);
-    }
-    return on == 1 || (on == 2 && g_dedie_ti);
+    return calypso_bsp_firmware_ti() || g_dedie_ti;
 }
 static int pm_sur_cellule(void);   /* does the measurement target the cell frequency? */
 static void nb_garde_poser(uint32_t fn, uint32_t tick, const uint8_t *bits)
@@ -1135,31 +1147,37 @@ int calypso_bsp_nb_retenter(void)
 /* SB_FIN_TRAME: the BCCH reading (p51 2..5) tells where the L1 believes the block is. */
 static void bsp_bcch_calage(uint32_t tick, unsigned p, bool nb)
 {
-    static uint8_t arme[7];
-    static int tard, tot;
+    /* NB windows armed while frames p51 48..50 then 0..9 were delivered (slots 0..12): the run of
+     * four is where the L1 reads its BCCH block (p51 2..5, slots 5..8). Shifted by d frames twice
+     * in a row, the stream moves by -d. */
+    static uint8_t arme[13];
+    static int d_prec = 99, d_n;
     /* THE DEDICATED PHASE IS NOT "NO BCCH READ". */
     {   static uint32_t prec;        if ((g_bcch_verrou != 0) && (uint32_t)(tick - prec) > 51u) g_bcch_vu_tick += tick - prec;
         prec = tick;
     }
-    if (p >= 1 && p <= 6) {
-        arme[p] = nb;
+    int k = p >= 48 ? (int)p - 48 : p <= 9 ? (int)p + 3 : -1;
+    if (k >= 0) {
+        arme[k] = nb;
         if (nb) g_bcch_vu_tick = tick;
     }
-    if (p == 6) {
-        bool bon = arme[2] && arme[3] && arme[4] && arme[5] && !arme[6];
-        bool retard = !arme[2] && arme[3] && arme[4] && arme[5] && arme[6];
-        bool avance = arme[1] && arme[2] && arme[3] && arme[4] && !arme[5];
-        if (retard) { tard++; tot = 0; }
-        else if (avance) { tot++; tard = 0; }
-        else if (bon) {
-            tard = tot = 0;
-            g_bcch_verrou = 1;
+    if (p == 9) {
+        int d = 99;
+        for (int j = 0; j + 3 < 13; j++) {
+            if (arme[j] && arme[j + 1] && arme[j + 2] && arme[j + 3] &&
+                (j == 0 || !arme[j - 1]) && (j + 4 >= 13 || !arme[j + 4])) { d = j - 5; break; }
         }
-        if (tard >= 2 || tot >= 2) {
-            int d = tard >= 2 ? -1 : +1;
-            g_ts0_offset = (g_ts0_offset + d + BSP_FN_MAX) % BSP_FN_MAX;
-            if (g_off_mobile != INT64_MIN) g_off_mobile += d;   /* the RACH dating follows */
-            tard = tot = 0;
+        if (d == 0) {
+            d_n = 0; d_prec = 0;
+            g_bcch_verrou = 1;
+        } else if (d != 99) {
+            d_n = (d == d_prec) ? d_n + 1 : 1; d_prec = d;
+            if (d_n >= 2) {
+                g_ts0_offset = (g_ts0_offset - d + BSP_FN_MAX) % BSP_FN_MAX;
+                if (g_off_mobile != INT64_MIN) g_off_mobile -= d;   /* the RACH dating follows */
+                g_bcch_verrou = 0;
+                d_n = 0; d_prec = 99;
+            }
         }
         memset(arme, 0, sizeof arme);
     }
@@ -1290,10 +1308,15 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
         /* All the SCHs of the first 200, then 1 in 10: it must be visible on every resync. */
     }
     if (sb && one_shot && nwin >= 190) {
-        int64_t off =(int64_t)g_ts0[i].fn - (int64_t)tick_fn - 0;
+        int64_t off =(int64_t)g_ts0[i].fn - (int64_t)tick_fn - sb_fin_trame();
         if (!g_off_rac_vu) g_off_mobile = (int64_t)g_ts0[i].fn - (int64_t)tick_fn;   /* voir sb_retenter */
         if (!g_bcch_verrou) g_ts0_offset = off;
     }
+    /* TI firmware: the BCCH (p51 2..5) and CCCH blocks tell which frame the L1 believes it reads. */
+    if (sb_fin_trame() && g_dedie_tn <= 0)
+        bsp_bcch_calage(tick_fn, g_ts0[i].fn % 51u, nwin >= 150 && nwin < 190);
+    if (sb_fin_trame() && g_dedie_tn <= 0 && !g_dedie_ti)
+        bsp_ccch_calage(tick_fn, g_ts0[i].fn % 51u, nwin >= 150 && nwin < 190);
     g_ts0[i].joue = 1;
     if (devie) return;                       /* garde / remplissage faits ci-dessus */
     calypso_bsp_rx_burst(0, g_ts0[i].fn, iq, 2 * total);
@@ -1357,11 +1380,8 @@ static void bsp_horloge_publier(uint32_t fn_bts, uint32_t tick_fn, int cale)
 static struct { int actif; uint32_t fn_sch; uint32_t tick; uint16_t a0[2]; unsigned n, ok, ko; } g_sc;
 static int sb_double_on(void)
 {
-    static int on = -1;
-    /* ...BUT ON DURING THE FIRST SYNCHRONISATION (no value: 2). */
-    if (on < 0) {                  on =(calypso_getenv("MS_MAGNETITE") ? 0 : 2);
-                   }
-    return on == 1 || (on == 2 && !g_bcch_verrou);
+    /* ...BUT ON DURING THE FIRST SYNCHRONISATION, and never for the TI firmware. */
+    return !calypso_bsp_firmware_ti() && !g_bcch_verrou;
 }
 /* a_sch[0..4] of R page pg: words (0x50|0x78 + 0x1E)/2 of the API RAM (calypso_api.h) */
 static const uint16_t *sc_a_sch(int pg)
@@ -1389,7 +1409,7 @@ static void bsp_ts0_service(uint32_t tick_fn)
     if (g_sc.actif) {
         if (tick_fn == g_sc.tick + 1) {
             if (sc_rom_a_decode()) {
-                int64_t off =(int64_t)g_sc.fn_sch - (int64_t)g_sc.tick - 0;
+                int64_t off =(int64_t)g_sc.fn_sch - (int64_t)g_sc.tick - sb_fin_trame();
                 if (off < 0) off += BSP_FN_MAX;
                 g_sc.ok++; if (!g_bcch_verrou) g_ts0_offset = off;
             } else {
@@ -1403,6 +1423,20 @@ static void bsp_ts0_service(uint32_t tick_fn)
         int64_t w = ((int64_t)tick_fn + g_ts0_offset) % (int64_t)BSP_FN_MAX; if (w < 0) w += BSP_FN_MAX;
         unsigned i = (unsigned)w % BSP_TS0_RING;
         bsp_horloge_publier((uint32_t)w, tick_fn, 1);
+        /* TI firmware, offset locked by the BCCH reading: its SB window opens at the end of the
+         * frame before the SCH, so an SB window armed during frame w receives SCH w+1 (otherwise
+         * every SB re-read while camping misses: SB_I flag 0, NET_I 0, cell abandoned). */
+        if (sb_fin_trame() && g_bcch_verrou && g_dedie_tn <= 0 && calypso_rhea_dma_rx_armed() &&
+            calypso_rhea_dma_one_shot() && calypso_rhea_dma_get_len_words() / 2 >= 190) {
+            uint32_t fn1 = (uint32_t)((w + 1) % BSP_FN_MAX);
+            unsigned j = fn1 % BSP_TS0_RING;
+            if (g_ts0[j].valid && g_ts0[j].fn == fn1 && bsp_ts0_est_sb(g_ts0[j].bits)) {
+                bsp_ts0_livrer(tick_fn, j);
+                g_dernier_sch.valide = 0;
+                g_ts0[i].joue = 1;
+                return;
+            }
+        }
         if (g_ts0[i].valid && g_ts0[i].fn == (uint32_t)w && sb_double_on() && g_dedie_tn <= 0 &&
             bsp_ts0_est_fcch(g_ts0[i].bits) && calypso_rhea_dma_rx_armed() && calypso_rhea_dma_one_shot() &&
             calypso_rhea_dma_get_len_words() / 2 >= 190) {
