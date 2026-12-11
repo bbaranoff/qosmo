@@ -14,7 +14,7 @@
 # If the ARM is running, "demo" stops it first (interrupt) and goes on at the next
 # stop event (gdb.events.stop): nothing is read until the target is stopped.
 # Reads go through the cmd.gdb panel commands (fn, l1, tasks), loaded beforehand.
-import gdb, time
+import gdb, os, time
 
 
 def ex(c):
@@ -96,7 +96,7 @@ def hello(libre=None):
         out("[demo]        (_end not found: ELF without symbols?)"); return
     adr = (adr + 0x100) & ~0xf
     # ANSI colours in the string itself: osmocon copies the sercomm console byte for byte
-    # (hdlc_console_cb -> write(1, ...)), so "tail -f osmocon.log" in a terminal shows it in colour.
+    # (hdlc_console_cb -> write(1, ...)), so "tail -f" of its log in a terminal shows it in colour.
     # hello (green) a (white) 40c3 (purple): "hello a 40c3", written to RAM then output by puts().
     if libre:   # "demo dit <text>": the text as typed, in bold purple
         texte = "\033[1;35m%s\033[0m \033[36m(0x%x, fn=%s)\033[0m\n" % (libre, adr, fn)
@@ -108,9 +108,17 @@ def hello(libre=None):
     out("[demo]        %d bytes written at 0x%08x: %s" % (len(msg), adr, ex("x/s 0x%x" % adr).strip()))
     out("[demo]        rendered: " + texte.rstrip("\n"))
     out(ex("call (int)puts((const char *)0x%x)" % adr))
-    out("[demo]        (watch: tail -f /tmp/c54x-pont/osmocon.log)")
+    out("[demo]        (watch: tail -f %s)" % journal_console())
     pause_etape()
 
+
+def journal_console():
+    """Where the firmware's console lands: QOSMOCON_LOG, else osmo-all's log of qosmocon, else the
+    older bench's osmocon.log (the first that exists)."""
+    for f in (os.environ.get("QOSMOCON_LOG"), "/tmp/osmo-all/qosmocon.log", "/tmp/c54x-pont/osmocon.log"):
+        if f and os.path.exists(f):
+            return f
+    return "the console of qosmocon (its terminal, or the log it writes)"
 
 def fin():
     out(ex("continue &"))
