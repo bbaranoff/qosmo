@@ -122,17 +122,6 @@ static int armio_key_bit(const char *name)
     return -1;
 }
 
-static const char *armio_key_name(int bit)
-{
-    const struct armio_key *k;
-    for (k = armio_keys(); k->name; k++) {
-        if (k->bit == bit) {
-            return k->name;
-        }
-    }
-    return "?";
-}
-
 static void armio_update_irq(CalypsoArmioState *s)
 {
     int active = (s->keys != 0) && ((s->kbc & 0x1f) == 0);
@@ -308,11 +297,6 @@ static const QemuInputHandler armio_input_handler = {
 };
 
 /* ---- registres ------------------------------------------------------------ */
-
-static uint32_t armio_guest_pc(void)
-{
-    return (first_cpu && first_cpu->cc && first_cpu->cc->get_pc) ? (uint32_t)first_cpu->cc->get_pc(first_cpu) : 0;
-}
 
 static uint64_t armio_read(void *opaque, hwaddr offset, unsigned size)
 {
