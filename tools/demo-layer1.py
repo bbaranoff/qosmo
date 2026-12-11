@@ -5,7 +5,7 @@
 #                   printf in the firmware (visible in osmocon.log), then the ARM resumes
 #   demo etat       state only (pc, stack, fn, cell, DSP mailbox); stays stopped
 #   demo trame      runs until the next TDMA frame (tdma_sched_execute); stays stopped
-#   demo hello      call printf(...) in the firmware -> sercomm console (osmocon.log); stays stopped
+#   demo hello      call printf(...) in the firmware -> sercomm console (the log of qosmocon); stays stopped
 #   demo dit <text> same, with your own text (ex: demo dit hello 40c3); stays stopped
 #   demo go         the ARM resumes (continue &)
 #
@@ -90,7 +90,7 @@ def hello(libre=None):
     # by hand just above the bss (_end + 0x100): free area (no heap, the stacks are at
     # the very top of RAM, TOP_OF_RAM 0x83fff0 in board/compal/macros.S), then puts() on it.
     fn = val("l1s.current_time.fn")
-    out("[demo] ===== 5. MAKING THE FIRMWARE TALK: the string written to free RAM, then call puts() -> sercomm console (osmocon.log)")
+    out("[demo] ===== 5. MAKING THE FIRMWARE TALK: the string written to free RAM, then call puts() -> sercomm console (the log of qosmocon)")
     adr = val("(unsigned long)&_end")
     if adr is None:
         out("[demo]        (_end not found: ELF without symbols?)"); return
@@ -117,7 +117,8 @@ def journal_console():
     older bench's osmocon.log (the first that exists)."""
     for f in (os.environ.get("QOSMOCON_LOG"), "/tmp/osmo-all/qosmocon.log", "/tmp/c54x-pont/osmocon.log"):
         if f and os.path.exists(f):
-            return f
+            r = os.path.relpath(f)
+            return r if not r.startswith("..") else f      # in the current folder: its short name
     return "the console of qosmocon (its terminal, or the log it writes)"
 
 def fin():
