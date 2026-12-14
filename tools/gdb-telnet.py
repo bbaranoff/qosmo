@@ -127,7 +127,12 @@ def session(conn, args):
                     break
                 if not data:
                     break
-                if b'\x03' in data or bytes([IAC, IP]) in data or bytes([IAC, BRK]) in data:
+                out = filter_telnet(data, state)
+                # [2026-12-14] Ctrl-C is looked for AFTER the telnet filter (it turns IAC IP/BRK into
+                # 0x03): in the raw bytes, the option negotiation of the client at connection (IAC DO
+                # SGA = ff fd 03) looked like a Ctrl-C and sent SIGINT to the child before it had
+                # become gdb - « session closed » at once, with a KeyboardInterrupt traceback.
+                if b'\x03' in out:
                     # real SIGINT to gdb: breaks a loop (trace_*, every) or a
                     # foreground execution; the following `interrupt` stops the
                     # target if it was running in the background (continue &).
@@ -135,7 +140,6 @@ def session(conn, args):
                         os.killpg(os.getpgid(pid), signal.SIGINT)
                     except OSError:
                         pass
-                out = filter_telnet(data, state)
                 if out:
                     os.write(fd, out)
             if fd in r:
