@@ -3643,7 +3643,7 @@ static inline bool dsp_idle_fast_forward(C54xState *s, int *consumed_out)
  * ring; when the DSP executes opcode 0x0000 many times in a row (it walks through empty memory,
  * e.g. after a jump through a null pointer) the ring is printed once: the last lines are the
  * jump that left the code. */
-#define SAUTS_N 48
+#define SAUTS_N 256
 static struct { uint16_t de, op, vers, sp; uint8_t xde, xvers; char type; uint64_t insn; } g_sauts[SAUTS_N];
 static unsigned g_sauts_i, g_zeros_suite;
 static bool g_deraille_dit;
@@ -3756,8 +3756,24 @@ int c54x_run(C54xState *s, int n_insns)
         if (g_espion_n) {
             espion(s, exec_pc, exec_op);
         }
+        /* always on, three times: the Schur recursion of the FR encoder (ROM 1:e1b0) about to
+         * load a block-repeat count of 256 or more at 1:e20a (it is 0..6): the registers of the
+         * derailment that follows */
+        if (exec_pc == 0xe20a && s->xpc == 1 && (uint16_t)(s->b & 0xffff) >= 0x100) {
+            static unsigned n;
+            if (n++ < 3) {
+                uint16_t dp = (uint16_t)((s->st0 & 0x1ff) << 7);
+                printf("[deraille] 1:e20a brc <- %04x: ar1=%04x st0=%04x st1=%04x (cpl=%d) dp=%04x [dp+6]=%04x [sp+6]=%04x sp=%04x ar2-5=%04x %04x %04x %04x ar7=%04x [ar7+2]=%04x (insn %llu)\n",
+                       (unsigned)(s->b & 0xffff), s->ar[1], s->st0, s->st1, (s->st1 >> 14) & 1, dp, s->data[(uint16_t)(dp + 6)],
+                       s->data[(uint16_t)(s->sp + 6)], s->sp, s->ar[2], s->ar[3], s->ar[4], s->ar[5], s->ar[7],
+                       s->data[(uint16_t)(s->ar[7] + 2)], (unsigned long long)s->insn_count);
+                fflush(stdout);
+            }
+        }
         consumed = c54x_exec_one_op(s, exec_op);
-        if (consumed == 0 && !rpt_was_active) {
+        /* real transfers only: a repeat (RPT) also "sets the PC" and would fill the ring */
+        if (consumed == 0 && !rpt_was_active &&
+            (xpc_avant != (uint8_t)s->xpc || (uint16_t)(s->pc - exec_pc) > 2)) {
             saut_note(s, 'S', exec_pc, xpc_avant, exec_op);
         }
         if (exec_op == 0) {
