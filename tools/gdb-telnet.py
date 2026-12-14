@@ -107,6 +107,9 @@ def session(conn, args):
             # its generation may be that of a build rootfs.
             os.environ['OSMO_GDB_TOOLS'] = tools
             cmd += ['-x', panel]
+        lighting = os.path.join(tools, 'lighting.gdb')  # lighting, cours-sb: osmo-gtk's page « Puces » lights up
+        if os.path.isfile(lighting):
+            cmd += ['-x', lighting]
         if args.elf:
             cmd.append(args.elf)
         try:
