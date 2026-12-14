@@ -3674,19 +3674,40 @@ static void deraille_dire(C54xState *s, uint16_t pc)
 
 /* CALYPSO_C54X_ESPION=<xpc>:<pc>[,...] (hex): the registers printed each time the DSP is about to execute
  * one of these addresses (the first 40 times each). A diagnostic, off without the variable. */
-static struct { uint8_t x; uint16_t pc; unsigned n; } g_espions[8];
+static struct { uint8_t x; uint16_t pc; unsigned n; } g_espions[16];
 static int g_espion_n = -1;
 
 static void espion(C54xState *s, uint16_t pc, uint16_t op)
 {
     for (int k = 0; k < g_espion_n; k++) {
-        if (g_espions[k].pc == pc && g_espions[k].x == (uint8_t)s->xpc && g_espions[k].n++ < 40) {
+        if (g_espions[k].pc == pc && g_espions[k].x == (uint8_t)s->xpc && g_espions[k].n++ < 60) {
             uint16_t dp = (uint16_t)((s->st0 & 0x1ff) << 7);
             printf("[espion] %x:%04x op=%04x a=%010llx b=%010llx t=%04x st0=%04x st1=%04x sp=%04x brc=%04x ar0-7=%04x %04x %04x %04x %04x %04x %04x %04x | dp=%04x [dp+6]=%04x [dp+42]=%04x [sp+6]=%04x (insn %llu)\n",
                    (unsigned)s->xpc, pc, op, (unsigned long long)(s->a & 0xFFFFFFFFFFULL), (unsigned long long)(s->b & 0xFFFFFFFFFFULL),
                    s->t, s->st0, s->st1, s->sp, s->brc, s->ar[0], s->ar[1], s->ar[2], s->ar[3], s->ar[4], s->ar[5], s->ar[6], s->ar[7],
                    dp, s->data[(uint16_t)(dp + 6)], s->data[(uint16_t)(dp + 0x42)], s->data[(uint16_t)(s->sp + 6)],
                    (unsigned long long)s->insn_count);
+            /* CALYPSO_C54X_ESPION_MEM=<addr>[,...] (hex, data space): these words too, and with a
+             * leading '*' the word the address points to plus 9 (d_ctrl_tch of the API page) */
+            static int nm = -1; static uint16_t am[12]; static bool ind[12];
+            if (nm < 0) {
+                const char *e = getenv("CALYPSO_C54X_ESPION_MEM");
+                nm = 0;
+                while (e && *e && nm < 12) {
+                    unsigned a = 0; int lu = 0;
+                    ind[nm] = (*e == '*'); if (ind[nm]) e++;
+                    if (sscanf(e, "%x%n", &a, &lu) < 1) break;
+                    am[nm++] = (uint16_t)a; e += lu; if (*e == ',') e++;
+                }
+            }
+            if (nm) {
+                printf("[espion]   %x:%04x mem", (unsigned)s->xpc, pc);
+                for (int m = 0; m < nm; m++) {
+                    if (ind[m]) printf(" [[%04x]+9]=%04x", am[m], s->data[(uint16_t)(s->data[am[m]] + 9)]);
+                    else printf(" [%04x]=%04x", am[m], s->data[am[m]]);
+                }
+                printf("\n");
+            }
             fflush(stdout);
         }
     }
@@ -3698,7 +3719,7 @@ int c54x_run(C54xState *s, int n_insns)
     if (g_espion_n < 0) {
         const char *e = getenv("CALYPSO_C54X_ESPION");
         g_espion_n = 0;
-        while (e && *e && g_espion_n < 8) {
+        while (e && *e && g_espion_n < 16) {
             unsigned x = 0, pc = 0; int lu = 0;
             if (sscanf(e, "%x:%x%n", &x, &pc, &lu) < 2) break;
             g_espions[g_espion_n].x = (uint8_t)x; g_espions[g_espion_n++].pc = (uint16_t)pc;
@@ -3771,6 +3792,30 @@ int c54x_run(C54xState *s, int n_insns)
             }
         }
         consumed = c54x_exec_one_op(s, exec_op);
+        /* CALYPSO_C54X_GUET=<addr>[,...] (hex, data space): who changes these words (the first 300
+         * changes), the instruction and the value before and after. A diagnostic, off without it. */
+        {
+            static int ng = -1; static uint16_t ag[8], vg[8]; static unsigned dits;
+            if (ng < 0) {
+                const char *e = getenv("CALYPSO_C54X_GUET");
+                ng = 0;
+                while (e && *e && ng < 8) {
+                    unsigned a = 0; int lu = 0;
+                    if (sscanf(e, "%x%n", &a, &lu) < 1) break;
+                    ag[ng] = (uint16_t)a; vg[ng] = s->data[ag[ng]]; ng++; e += lu; if (*e == ',') e++;
+                }
+            }
+            for (int m = 0; m < ng; m++) {
+                if (s->data[ag[m]] != vg[m]) {
+                    if (dits++ < 300) {
+                        printf("[guet] [%04x] %04x -> %04x by %x:%04x op=%04x sp=%04x (insn %llu)\n", ag[m], vg[m], s->data[ag[m]],
+                               (unsigned)xpc_avant, exec_pc, exec_op, s->sp, (unsigned long long)s->insn_count);
+                        fflush(stdout);
+                    }
+                    vg[m] = s->data[ag[m]];
+                }
+            }
+        }
         /* real transfers only: a repeat (RPT) also "sets the PC" and would fill the ring */
         if (consumed == 0 && !rpt_was_active &&
             (xpc_avant != (uint8_t)s->xpc || (uint16_t)(s->pc - exec_pc) > 2)) {
