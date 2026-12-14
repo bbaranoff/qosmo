@@ -70,6 +70,13 @@ static SimFile sim_files[] = {
         0xFF, 0xFF, 0xFF,
         0x00, 0x00,
         0xFF, 0x00 } },
+    /* EF_LOCIGPRS: mandatory for the osmocom « mobile » in « sim reader » (a "file not found" there is
+     * « SIM reading failed »). No P-TMSI, no signature, no routing area, status "not updated". */
+    { 0x6F53, 0x7F20, EF_TRANSPARENT, 14, 0,
+      { 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFE, 0xFF,
+        0x01 } },
     /* EF_BCCH (BA list): only ARFCN 1 (bit 6 of byte 0, MSB first). */
     { 0x6F74, 0x7F20, EF_TRANSPARENT, 16, 0,
       { 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -205,6 +212,8 @@ struct CalypsoSim {
     uint8_t     pend[APDU_MAX_LEN + 16];
     int         pend_len;
     QEMUTimer  *resp_timer;
+    int         resp_reports;
+    int64_t     tx_it_lu_ns;   /* when the driver last read IT TX (end of its transmission) */
     QEMUTimer  *tx_timer;
     int64_t     last_tx_ns;
 };
@@ -320,6 +329,20 @@ static void resp_fire(void *opaque)
 {
     CalypsoSim *s = opaque;
     int i;
+    /* [2026-12-14] THE CARD ANSWERS AFTER THE TERMINAL HAS FINISHED SENDING. The osmocom driver
+     * (calypso/sim.c) arms its reception once the IT TX of its last byte is served; a byte delivered
+     * while that IT is still pending is taken in the same interrupt, before the reception is armed,
+     * and lost: « SIM failed, replace SIM! » (seen on the ACK of SELECT, one « sim reader » in two).
+     * So: not before IT TX has been read, and a guard time after it. */
+    int64_t maintenant = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (s->pend_len && (timer_pending(s->tx_timer) || (s->it & CALYPSO_SIM_IT_TX)
+                        || maintenant - s->tx_it_lu_ns < 400000)
+        && s->resp_reports < 25) {          /* 5 ms at most: a driver that never reads IT TX still gets its answer */
+        s->resp_reports++;
+        timer_mod_ns(s->resp_timer, maintenant + 200000);
+        return;
+    }
+    s->resp_reports = 0;
     bool was = s->defer;
     s->defer = false;
     for (i = 0; i < s->pend_len; i++) {
@@ -730,6 +753,9 @@ uint16_t calypso_sim_reg_read(CalypsoSim *s, hwaddr off)
                                   CALYPSO_SIM_IT_OV   |
                                   CALYPSO_SIM_IT_TX);
 
+        if (edge_seen & CALYPSO_SIM_IT_TX) {
+            s->tx_it_lu_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        }
         s->it &= ~edge_seen;
         update_irq(s);
 
