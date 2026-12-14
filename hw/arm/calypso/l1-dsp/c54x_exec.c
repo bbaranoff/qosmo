@@ -3639,9 +3639,72 @@ static inline bool dsp_idle_fast_forward(C54xState *s, int *consumed_out)
 
 /* sp_low watermark, coalesced per PC */
 
+/* DERAILMENT TRAP. The last control transfers (branch, call, return, interrupt) are kept in a
+ * ring; when the DSP executes opcode 0x0000 many times in a row (it walks through empty memory,
+ * e.g. after a jump through a null pointer) the ring is printed once: the last lines are the
+ * jump that left the code. */
+#define SAUTS_N 48
+static struct { uint16_t de, op, vers, sp; uint8_t xde, xvers; char type; uint64_t insn; } g_sauts[SAUTS_N];
+static unsigned g_sauts_i, g_zeros_suite;
+static bool g_deraille_dit;
+
+static inline void saut_note(C54xState *s, char type, uint16_t de, uint8_t xde, uint16_t op)
+{
+    typeof(g_sauts[0]) *e = &g_sauts[g_sauts_i++ % SAUTS_N];
+    e->de = de; e->xde = xde; e->op = op; e->vers = s->pc; e->xvers = (uint8_t)s->xpc; e->sp = s->sp;
+    e->type = type; e->insn = s->insn_count;
+}
+
+static void deraille_dire(C54xState *s, uint16_t pc)
+{
+    g_deraille_dit = true;
+    printf("[deraille] DSP executing 0x0000 at pc=%04x xpc=%x (insn %llu) sp=%04x st0=%04x st1=%04x pmst=%04x imr=%04x ifr=%04x: last %d control transfers, oldest first\n",
+           pc, (unsigned)s->xpc, (unsigned long long)s->insn_count, s->sp, s->st0, s->st1, s->pmst, s->imr, s->ifr, SAUTS_N);
+    for (unsigned k = 0; k < SAUTS_N; k++) {
+        typeof(g_sauts[0]) *e = &g_sauts[(g_sauts_i + k) % SAUTS_N];
+        if (!e->type) continue;
+        printf("[deraille]   %c %x:%04x op=%04x -> %x:%04x sp=%04x (insn %llu)\n",
+               e->type, e->xde, e->de, e->op, e->xvers, e->vers, e->sp, (unsigned long long)e->insn);
+    }
+    printf("[deraille] stack:");
+    for (int k = 0; k < 12; k++) printf(" %04x", s->data[(uint16_t)(s->sp + k)]);
+    printf("\n");
+    fflush(stdout);
+}
+
+/* CALYPSO_C54X_ESPION=<xpc>:<pc>[,...] (hex): the registers printed each time the DSP is about to execute
+ * one of these addresses (the first 40 times each). A diagnostic, off without the variable. */
+static struct { uint8_t x; uint16_t pc; unsigned n; } g_espions[8];
+static int g_espion_n = -1;
+
+static void espion(C54xState *s, uint16_t pc, uint16_t op)
+{
+    for (int k = 0; k < g_espion_n; k++) {
+        if (g_espions[k].pc == pc && g_espions[k].x == (uint8_t)s->xpc && g_espions[k].n++ < 40) {
+            uint16_t dp = (uint16_t)((s->st0 & 0x1ff) << 7);
+            printf("[espion] %x:%04x op=%04x a=%010llx b=%010llx t=%04x st0=%04x st1=%04x sp=%04x brc=%04x ar0-7=%04x %04x %04x %04x %04x %04x %04x %04x | dp=%04x [dp+6]=%04x [dp+42]=%04x [sp+6]=%04x (insn %llu)\n",
+                   (unsigned)s->xpc, pc, op, (unsigned long long)(s->a & 0xFFFFFFFFFFULL), (unsigned long long)(s->b & 0xFFFFFFFFFFULL),
+                   s->t, s->st0, s->st1, s->sp, s->brc, s->ar[0], s->ar[1], s->ar[2], s->ar[3], s->ar[4], s->ar[5], s->ar[6], s->ar[7],
+                   dp, s->data[(uint16_t)(dp + 6)], s->data[(uint16_t)(dp + 0x42)], s->data[(uint16_t)(s->sp + 6)],
+                   (unsigned long long)s->insn_count);
+            fflush(stdout);
+        }
+    }
+}
+
 int c54x_run(C54xState *s, int n_insns)
 {
     int executed = 0;
+    if (g_espion_n < 0) {
+        const char *e = getenv("CALYPSO_C54X_ESPION");
+        g_espion_n = 0;
+        while (e && *e && g_espion_n < 8) {
+            unsigned x = 0, pc = 0; int lu = 0;
+            if (sscanf(e, "%x:%x%n", &x, &pc, &lu) < 2) break;
+            g_espions[g_espion_n].x = (uint8_t)x; g_espions[g_espion_n++].pc = (uint16_t)pc;
+            e += lu; if (*e == ',') e++;
+        }
+    }
 
     while (executed < n_insns && s->running && !s->idle) {
         {
@@ -3670,7 +3733,9 @@ int c54x_run(C54xState *s, int n_insns)
                 s->st1 |= ST1_INTM;
                 s->xpc = 0;
                 uint16_t iptr = (s->pmst >> PMST_IPTR_SHIFT) & 0x1FF;
+                uint16_t pc_it = s->pc;
                 s->pc = (iptr * 0x80) + vec * 4;
+                saut_note(s, 'I', pc_it, (uint8_t)s->data[s->sp], (uint16_t)vec);
             }
         }
 
@@ -3687,7 +3752,21 @@ int c54x_run(C54xState *s, int n_insns)
 
         uint16_t ds_before = s->delay_slots;  /* delay slots are counted in WORDS */
         int64_t a_avant = s->a, b_avant = s->b;
+        const uint8_t xpc_avant = (uint8_t)s->xpc;
+        if (g_espion_n) {
+            espion(s, exec_pc, exec_op);
+        }
         consumed = c54x_exec_one_op(s, exec_op);
+        if (consumed == 0 && !rpt_was_active) {
+            saut_note(s, 'S', exec_pc, xpc_avant, exec_op);
+        }
+        if (exec_op == 0) {
+            if (++g_zeros_suite == 64 && !g_deraille_dit) {
+                deraille_dire(s, exec_pc);
+            }
+        } else {
+            g_zeros_suite = 0;
+        }
         if (s->cyc_tab) {
             uint16_t v = s->cyc_tab[exec_op];
             unsigned c = consumed == 0 ? (v >> 5) & 31u : v & 31u;   /* 0: the instruction set the PC */
