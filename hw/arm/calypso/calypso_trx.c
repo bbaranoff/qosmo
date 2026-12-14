@@ -988,14 +988,36 @@ static void arm_veille(CPUState *cs, run_on_cpu_data d)
 
 /* Small sleep asked by the firmware itself (calypso_soc.c, CNTL_ARM_CLK): called from the vCPU,
  * inside the write; the vCPU stops at the end of the current block and stays halted until an
- * interrupt line rises. */
+ * interrupt line rises - OR, AT THE LATEST, 1 ms later (CALYPSO_ARM_SOMMEIL_US). On silicon only
+ * an interrupt restarts the clock; here the bound keeps the firmware's idle loop turning a
+ * thousand times a second, so a wake-up source this model does not raise cannot leave the phone
+ * asleep ("Searching for Networks" for ever, seen once with an unbounded halt): the loop polls
+ * as it did when the vCPU span, for about a hundredth of the host CPU. */
+static QEMUTimer *sommeil_timer;
+
+static void sommeil_borne(void *o)
+{
+    if (first_cpu && first_cpu->halted) {
+        cpu_interrupt(first_cpu, CPU_INTERRUPT_EXITTB);
+    }
+}
+
 void calypso_trx_arm_sommeil(void)
 {
+    static int64_t borne_ns = -1;
     CPUState *cs = first_cpu;
-    if (cs) {
-        cs->halted = 1;
-        cpu_exit(cs);
+    if (!cs) {
+        return;
     }
+    if (borne_ns < 0) {
+        const char *e = getenv("CALYPSO_ARM_SOMMEIL_US");
+        long us = e && *e ? atol(e) : 1000;
+        borne_ns = (us < 50 ? 50 : us) * 1000LL;
+        sommeil_timer = timer_new_ns(QEMU_CLOCK_REALTIME, sommeil_borne, NULL);
+    }
+    cs->halted = 1;
+    cpu_exit(cs);
+    timer_mod_ns(sommeil_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + borne_ns);
 }
 
 static void veille_scrute(void *o)
