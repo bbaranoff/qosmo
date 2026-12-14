@@ -986,6 +986,18 @@ static void arm_veille(CPUState *cs, run_on_cpu_data d)
     cpu_exit(cs);
 }
 
+/* Small sleep asked by the firmware itself (calypso_soc.c, CNTL_ARM_CLK): called from the vCPU,
+ * inside the write; the vCPU stops at the end of the current block and stays halted until an
+ * interrupt line rises. */
+void calypso_trx_arm_sommeil(void)
+{
+    CPUState *cs = first_cpu;
+    if (cs) {
+        cs->halted = 1;
+        cpu_exit(cs);
+    }
+}
+
 static void veille_scrute(void *o)
 {
     CalypsoTRX *s = o;

@@ -82,4 +82,6 @@ void calypso_trx_dcch(int genre, int ss, int tn);
 void calypso_tpu_run_scenario(uint16_t *tpu_ram, uint32_t fn, uint16_t *tpu_regs);
 void calypso_tpu_sequencer_tick(uint32_t fn);
 
+void calypso_trx_arm_sommeil(void);
+
 #endif

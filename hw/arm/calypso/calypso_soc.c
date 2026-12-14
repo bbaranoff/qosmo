@@ -86,6 +86,26 @@ static void cntl_write(void *opaque, hwaddr offset, uint64_t value, unsigned siz
         return;
     }
     s->extra_conf = (uint16_t)value;
+    /* SMALL SLEEP of the TI firmware (FreeCalypso Magnetite, INT_Small_Sleep, flash 0x1b2840):
+     * when Nucleus has no task and no HISR to run it sets bit 12 of CNTL_ARM_CLK, then clears
+     * bit 0, and loops; on silicon that stops the ARM clock until the next interrupt. Without
+     * it the vCPU spins in that loop: a full host core for an idle phone (the osmocom layer 1
+     * is parked by arm_veille, which only knows its symbols). The vCPU is halted the same way;
+     * any interrupt line of the INTH wakes it (arm_cpu_has_work ignores the CPSR masks, like the
+     * clock gate). The startup write (0x40: bit 12 clear) is not a sleep.
+     * CALYPSO_ARM_SOMMEIL=0 turns it off. */
+    if ((value & 0x1001) == 0x1000 && first_cpu) {
+        static int actif = -1;
+        if (actif < 0) {
+            const char *e = getenv("CALYPSO_ARM_SOMMEIL");
+            actif = !(e && *e == '0');
+            fprintf(stderr, "[clkm] small sleep of the TI firmware (CNTL_ARM_CLK=%04x): vCPU %s\n",
+                    (unsigned)value, actif ? "halted until the next interrupt" : "left running (CALYPSO_ARM_SOMMEIL=0)");
+        }
+        if (actif) {
+            calypso_trx_arm_sommeil();
+        }
+    }
     bool bootrom_enabled = (value >> 8) & 3;
     MemoryRegion *sysmem = get_system_memory();
     if (s->flash_boot) {
