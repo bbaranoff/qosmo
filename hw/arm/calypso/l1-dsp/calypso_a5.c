@@ -170,8 +170,67 @@ static void a5_calculer(C54xState *s, unsigned algo)
         s->ifr |= (uint16_t)(1u << A5_IT_BIT);
 }
 
+/* [2026-12-17] VOCODEUR NATIF (par defaut ; CALYPSO_VOC_NATIF=0 : celui de la ROM, emule). Le vocodeur FR
+ * de la ROM libre (vocodeur.s) est un portage bit-exact de libgsm : emule instruction par instruction il
+ * ne tenait pas le temps reel sur une instance (40 trames de retard par seconde en TCH, puis l'appel
+ * tombe). A l'entree de fr_dec / fr_enc la ROM lit un port : ici libgsm fait le travail sur la memoire du
+ * DSP (D_PAR -> D_S, E_SIN -> E_PAR, gsm_explode), meme resultat, et le port rend 1 : la ROM retourne.
+ * voc_init ecrit le port 2832h : les deux etats libgsm repartent de zero, comme gsm_create(). */
+#include <gsm.h>
+#define VOC_PA_DEC   0x2830
+#define VOC_PA_ENC   0x2831
+#define VOC_PA_INIT  0x2832
+#define VOC_D_PAR    0x6150
+#define VOC_D_S      0x6270
+#define VOC_E_SIN    0x6600
+#define VOC_E_PAR    0x6740
+static gsm g_voc_dec, g_voc_enc;
+static int g_voc_on = -1;
+static unsigned long g_voc_n[2];
+static bool voc_natif(void)
+{
+    if (g_voc_on < 0) {
+        const char *e = getenv("CALYPSO_VOC_NATIF");
+        g_voc_on = !(e && *e == '0');
+        printf("  [voc] vocodeur FR %s\n", g_voc_on ? "natif (libgsm)" : "de la ROM (emule)");
+        fflush(stdout);
+    }
+    return g_voc_on;
+}
+static void voc_reset(void)
+{
+    if (g_voc_dec) gsm_destroy(g_voc_dec);
+    if (g_voc_enc) gsm_destroy(g_voc_enc);
+    g_voc_dec = gsm_create(); g_voc_enc = gsm_create();
+}
+static uint16_t voc_faire(C54xState *s, bool dec)
+{
+    if (!s || !voc_natif()) return 0;
+    if (!g_voc_dec || !g_voc_enc) voc_reset();
+    if (!g_voc_dec || !g_voc_enc) return 0;
+    gsm_signal par[76], pcm[160];
+    gsm_frame fr;
+    if (dec) {
+        for (int i = 0; i < 76; i++) par[i] = (gsm_signal)(int16_t)s->data[VOC_D_PAR + i];
+        gsm_implode(g_voc_dec, par, fr);
+        if (gsm_decode(g_voc_dec, fr, pcm) != 0) return 0;
+        for (int i = 0; i < 160; i++) s->data[VOC_D_S + i] = (uint16_t)pcm[i];
+    } else {
+        for (int i = 0; i < 160; i++) pcm[i] = (gsm_signal)(int16_t)s->data[VOC_E_SIN + i];
+        gsm_encode(g_voc_enc, pcm, fr);
+        if (gsm_explode(g_voc_enc, fr, par) != 0) return 0;
+        for (int i = 0; i < 76; i++) s->data[VOC_E_PAR + i] = (uint16_t)par[i];
+    }
+    if (++g_voc_n[dec ? 0 : 1] == 1 || g_voc_n[dec ? 0 : 1] % 5000 == 0) {
+        printf("  [voc] natif : %lu trames decodees, %lu codees\n", g_voc_n[0], g_voc_n[1]);
+        fflush(stdout);
+    }
+    return 1;
+}
+
 bool calypso_a5_portw(C54xState *s, uint16_t pa, uint16_t val)
 {
+    if (pa == VOC_PA_INIT) { if (voc_natif()) voc_reset(); return true; }
     if (pa < A5_PA_CTRL || pa > A5_PA_CNT1)
         return false;
     switch (pa) {
@@ -211,7 +270,7 @@ bool calypso_a5_portw(C54xState *s, uint16_t pa, uint16_t val)
 
 bool calypso_a5_portr(C54xState *s, uint16_t pa, uint16_t *out)
 {
-    (void)s;
+    if (pa == VOC_PA_DEC || pa == VOC_PA_ENC) { *out = voc_faire(s, pa == VOC_PA_DEC); return true; }
     if (pa < A5_PA_CTRL || pa >= A5_PA_FLUX0 + A5_N_FLUX)
         return false;
     if (pa >= A5_PA_FLUX0)
