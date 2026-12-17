@@ -53,6 +53,7 @@ static void empaqueter(const ubit_t *b, uint16_t *w)
             w[i / 16] |= (uint16_t)(0x8000u >> (i % 16));
 }
 
+static int g_a5_detail;
 static void a5_calculer(C54xState *s, unsigned algo)
 {
     uint8_t key[8];
@@ -82,8 +83,54 @@ static void a5_calculer(C54xState *s, unsigned algo)
         uint32_t ft;
         if ((calypso_bsp_fn_bts_du_tick(calypso_trx_get_fn(), &ft) != 0)) {
             int32_t d = (int32_t)ft - (int32_t)fn;
-            if (d >= -3 && d <= 3 && d != 0) { fn_dl = (uint32_t)((int32_t)ft +0); a5.n_dl_bsp++; }
+            /* [2026-12-17] ALSO A WHOLE NUMBER OF 51-MULTIFRAMES AWAY: the stream an instance reads can
+             * slip by 51*k frames against the firmware's count (its BCCH/CCCH realignments only see the
+             * position in the 51-multiframe). In clear nothing shows; ciphered, the BTS enciphered the
+             * burst with ITS frame, so the downlink keystream must come from the frame of the burst
+             * deposited (ft), or every ciphered block is lost (« quand j'appelle ça déco »). The uplink
+             * keeps the firmware's COUNT: the bridge dates the uplink bursts with it. */
+            int32_t r = d % 51; if (r > 25) r -= 51; if (r < -25) r += 51;
+            if (d != 0 && r >= -3 && r <= 3) {
+                static int32_t d_vu = 0;
+                fn_dl = ft; a5.n_dl_bsp++;
+                if ((d > 3 || d < -3) && d != d_vu) {
+                    printf("  [a5] flux a %d trames du COUNT du firmware : keystream descendant pris sur fn %u\n", (int)d, ft);
+                    fflush(stdout);
+                }
+                d_vu = d;
+            }
             extern unsigned calypso_daram_last_fn;
+        }
+    }
+    /* [2026-12-17] TRACE (CALYPSO_A5_TRACE, default 1): every new Kc, and every 500 computations the
+     * spread between the COUNT the firmware gives (fn) and the BTS frame of the burst the BSP deposits
+     * at this tick (ft): a ciphered connection whose keystream is taken on the wrong frame shows here. */
+    {
+        static int trace = -1; static uint8_t kc_vu[8]; static int kc_ok; static unsigned long h[9], n_h;
+        if (trace < 0) { const char *e = getenv("CALYPSO_A5_TRACE"); trace = !(e && *e == '0'); }
+        if (trace) {
+            uint8_t k[8];
+            for (int i = 0; i < 4; i++) { k[7 - 2 * i] = (uint8_t)(a5.kc[i] & 0xff); k[6 - 2 * i] = (uint8_t)(a5.kc[i] >> 8); }
+            extern uint32_t calypso_trx_get_fn(void);
+            extern int calypso_bsp_fn_bts_du_tick(uint32_t tick, uint32_t *fn);
+            uint32_t ft2 = 0; int ok2 = calypso_bsp_fn_bts_du_tick(calypso_trx_get_fn(), &ft2);
+            int32_t d2 = ok2 ? (int32_t)ft2 - (int32_t)fn : 99;
+            if (!kc_ok || memcmp(kc_vu, k, 8)) {
+                printf("  [a5-trace] new Kc %02x%02x%02x%02x%02x%02x%02x%02x A5/%u COUNT fn=%u bts=%u d=%d (calc %lu)\n",
+                       k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], algo, fn, ft2, (int)d2, a5.n_calculs);
+                memcpy(kc_vu, k, 8); kc_ok = 1; memset(h, 0, sizeof h); n_h = 0; { const char *e = getenv("CALYPSO_A5_DETAIL"); g_a5_detail = (e && *e) ? atoi(e) : 0; }
+            }
+            if (g_a5_detail > 0) {
+                g_a5_detail--;
+                extern unsigned calypso_daram_last_fn;
+                printf("  [a5-c] fn=%u p51=%u p26=%u bts=%u d=%d pris=%u depot=%u\n", fn, fn % 51u, fn % 26u,
+                       ft2, (int)d2, fn_dl, calypso_daram_last_fn);
+            }
+            h[d2 >= -3 && d2 <= 3 ? d2 + 3 : (d2 == 99 ? 8 : 7)]++;
+            if (++n_h % 500 == 0)
+                printf("  [a5-trace] fn=%u d: -3:%lu -2:%lu -1:%lu 0:%lu +1:%lu +2:%lu +3:%lu hors:%lu sans:%lu\n",
+                       fn, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8]);
+            fflush(stdout);
         }
     }
     ubit_t dl[114], ul[114], dl2[114];
@@ -130,6 +177,12 @@ bool calypso_a5_portw(C54xState *s, uint16_t pa, uint16_t val)
     switch (pa) {
     case A5_PA_CTRL: {
         uint16_t avant = a5.ctrl;
+        if (g_a5_detail > 0) {
+            extern uint32_t calypso_trx_get_fn(void);
+            extern int calypso_bsp_fn_bts_du_tick(uint32_t tick, uint32_t *fn);
+            uint32_t ft = 0; calypso_bsp_fn_bts_du_tick(calypso_trx_get_fn(), &ft);
+            printf("  [a5-w] bts=%u p51=%u ctrl %04x->%04x cnt=%04x %04x etat=%04x\n", ft, ft % 51u, avant, val, a5.cnt[0], a5.cnt[1], a5.etat);
+        }
         a5.ctrl = val;
         if (val == 0) {
             a5.etat = 0;
