@@ -498,6 +498,7 @@ uint8_t  calypso_bsp_get_last_att(void)   { return bsp.last_att; }
 #define BSP_FN_MAX   2715648u
 static struct { uint32_t fn; uint8_t bits[148]; uint8_t valid, joue; } *g_ts0;
 static uint32_t g_ts0_next; static int g_ts0_any;
+static uint32_t g_ts0_fn_max;   /* most recent BTS frame stored (the catch-up measures its lateness on it) */
 
 /* Live settings (calypso_bsp.h). */
 int calypso_reglage(const char *nom, int defaut)
@@ -588,6 +589,14 @@ void calypso_bsp_set_dedie_ti(int actif)
 #include <sys/mman.h>
 #include <fcntl.h>
 /* ARFCN of the window of the tick: last programming done before `limite` qbits in frame tick. */
+/* the cell's ARFCN for the fake air (CALYPSO_FAUX_AIR), -1 = off (the default) */
+static int faux_air_cellule(void)
+{
+    static int a = -2;
+    if (a == -2) { const char *e = calypso_getenv("CALYPSO_FAUX_AIR"); a = (e && *e) ? atoi(e) : -1;
+                   if (a >= 0) fprintf(stderr, "[bsp] FAUX_AIR on: the cell only on ARFCN %d\n", a); }
+    return a;
+}
 static int faux_air_arfcn(uint32_t tick, int limite)
 {
     static const CalypsoRfArfcnShm *m;
@@ -773,6 +782,7 @@ static void bsp_ts0_stocker(uint32_t fn, const uint8_t *bits)
     unsigned i = fn % BSP_TS0_RING;
     g_ts0[i].fn = fn; memcpy(g_ts0[i].bits, bits, 148); g_ts0[i].valid = 1; g_ts0[i].joue = 0;
     bsp.bursts_seen++;   /* the drain loop of calypso_bsp_service() stops when this does not move */
+    if (!g_ts0_any || (int32_t)(fn - g_ts0_fn_max) > 0) g_ts0_fn_max = fn;
     if (!g_ts0_any) { g_ts0_any = 1; g_ts0_next = fn; }
 }
 static int g_bsp_tpu_offset = 0;
@@ -1271,6 +1281,15 @@ static void bsp_ts0_livrer(uint32_t tick_fn, unsigned i)
     int nwin = one_shot ? page_prog : 0;
     int marge = nwin >= 190 ? 21 : nwin >= 150 ?2 : 0;
     bool hors_freq = false;
+    /* [2026-12-11] FAKE AIR (CALYPSO_FAUX_AIR=<cell ARFCN>), back: frozen off by e080ca42, its test
+     * removed by 6b5a331c. Without it the BTS bursts reach the phone whatever ARFCN it is tuned to:
+     * the TI L1 (Magnetite) measures the cell everywhere (PM 404 on every ARFCN), never selects it
+     * and loops NET_R / LOS_R. With it, a window tuned elsewhere gets noise. Default off. */
+    if (faux_air_cellule() >= 0) {
+        int a = faux_air_arfcn(tick_fn, (nwin >= 150 && nwin < 190) ? 1250 : 5000);
+        hors_freq = (a >= 0 && a != faux_air_cellule());
+        if (hors_freq) sb = fcch = 0;
+    }
     /* realistic air: which burst (downlink of this timeslot, uplink of the mobile, or noise) and at
      * which level. */
     int amp_ts0 = (one_shot && nwin >= 150 && nwin < 190) ? nb_amp(tick_fn) : 30000;
@@ -1421,7 +1440,80 @@ static void bsp_ts0_service(uint32_t tick_fn)
     if (calypso_bsp_sb_retenter()) return;
     if (g_ts0_offset != INT64_MIN) {
         int64_t w = ((int64_t)tick_fn + g_ts0_offset) % (int64_t)BSP_FN_MAX; if (w < 0) w += BSP_FN_MAX;
+        /* [2026-12-11] CATCHING UP WITH THE LIVE STREAM (CALYPSO_BSP_RATTRAPE=1, Magnetite), back:
+         * frozen off on 2026-12-09 (e080ca42) then removed with the dead paths (6b5a331c), and the
+         * Magnetite no longer registered. At boot the TI firmware's instance falls behind the BTS
+         * (DSP restarts by the firmware, ARM lock waiting) and never catches up on its own: its
+         * uplink is dated in the past, the BTS plays it late or never (RACH lost, LAPDm "Sequence
+         * Error"). Beyond seuil frames of lateness on the last frame received, the offset jumps to
+         * the live stream minus marge and the BCCH lock drops: the L1 resynchronises on an SB.
+         * Never in TI dedicated mode (CALYPSO_BSP_RATTRAPE_DEDIE=1 to allow it): the TI L1 counts its
+         * frames itself and does not read SBs there, so after a jump its A5 frame number is wrong. */
+        {
+            static int rattrape = -1, marge_r = 2, seuil_r = 30, rattrape_dedie = 0;
+            static unsigned sauts;
+            if (rattrape < 0) {
+                const char *e = calypso_getenv("CALYPSO_BSP_RATTRAPE"); rattrape = (e && *e == '1');
+                e = calypso_getenv("CALYPSO_BSP_RATTRAPE_MARGE"); if (e && *e) marge_r = atoi(e);
+                e = calypso_getenv("CALYPSO_BSP_RATTRAPE_SEUIL"); if (e && *e) seuil_r = atoi(e);
+                e = calypso_getenv("CALYPSO_BSP_RATTRAPE_DEDIE"); rattrape_dedie = (e && *e == '1');
+                if (seuil_r <= marge_r) seuil_r = marge_r + 1;
+                if (rattrape) fprintf(stderr, "[bsp] RATTRAPE on: jump to the live stream beyond %d frames late (margin %d)\n", seuil_r, marge_r);
+            }
+            int32_t retard = (int32_t)(g_ts0_fn_max - (uint32_t)w);
+            /* [2026-12-17] AHEAD OF THE STREAM: never possible (no frame can be read before it is received), yet
+             * an instance (osmo-gtk-instances, ms2..ms6) ended ~228 frames ahead of the BTS after its dedicated
+             * channel was released: calypso_bsp_dfn_observe() follows the d_fn of an L1 that had lost sync, the BSP
+             * then waits for frames that do not exist yet, delivers nothing (PM -138 dBm, FBSB 255 for ever) and
+             * the phone never finds the cell again. Outside a dedicated channel, beyond avance_s frames ahead
+             * (CALYPSO_BSP_AVANCE, default 20; 0: off) the offset goes back to the live stream minus marge and the
+             * BCCH lock drops: the L1 resynchronises on an SB, as after a RATTRAPE. */
+            {
+                static int avance_s = -1; static unsigned retours;
+                if (avance_s < 0) { const char *e = calypso_getenv("CALYPSO_BSP_AVANCE"); avance_s = (e && *e) ? atoi(e) : 20; }
+                if (avance_s > 0 && g_ts0_fn_max != 0 && retard < -avance_s && g_dedie_tn <= 0) {
+                    int64_t saut = (int64_t)retard - marge_r;
+                    g_ts0_offset = ((g_ts0_offset + saut) % (int64_t)BSP_FN_MAX + BSP_FN_MAX) % (int64_t)BSP_FN_MAX;
+                    if (g_off_mobile != INT64_MIN) g_off_mobile += saut;
+                    g_bcch_verrou = 0;
+                    w = ((int64_t)tick_fn + g_ts0_offset) % (int64_t)BSP_FN_MAX; if (w < 0) w += BSP_FN_MAX;
+                    if (++retours <= 20 || retours % 100 == 0)
+                        fprintf(stderr, "[bsp] AVANCE #%u: %d frames ahead of the stream, back by %lld (fn %lld)\n",
+                                retours, -retard, (long long)-saut, (long long)w);
+                    retard = (int32_t)(g_ts0_fn_max - (uint32_t)w);
+                }
+            }
+            const bool attendre = g_dedie_ti && !rattrape_dedie && calypso_getenv("MS_MAGNETITE") != NULL;
+            if (rattrape && retard > seuil_r && !attendre) {
+                int64_t saut = retard - marge_r;
+                g_ts0_offset = (g_ts0_offset + saut) % (int64_t)BSP_FN_MAX;
+                g_bcch_verrou = 0;
+                w = ((int64_t)tick_fn + g_ts0_offset) % (int64_t)BSP_FN_MAX; if (w < 0) w += BSP_FN_MAX;
+                if (++sauts <= 20 || sauts % 100 == 0)
+                    fprintf(stderr, "[bsp] RATTRAPE #%u: %d frames late, jump of %lld (fn %lld)\n", sauts, retard, (long long)saut, (long long)w);
+            }
+        }
         unsigned i = (unsigned)w % BSP_TS0_RING;
+        /* [2026-12-17] STARVED FOR TOO LONG: START AGAIN AS AT BOOT. After the bench phone's call, instances 2..4
+         * all lost the cell at once (« no cell » in the frames, PM -138 dBm, FBSB 255 for ever) while air.py
+         * still fed them every burst: their offset pointed at frames that never come. A freshly launched instance
+         * always finds the cell, so beyond famine_s ticks without a stored burst at the frame read (default 460,
+         * ~2 s; CALYPSO_BSP_FAMINE=0: off), outside a dedicated channel, the offset is forgotten and learnt
+         * again from the stream (SB), exactly as at boot. */
+        {
+            static int famine_s = -1; static unsigned n_vide, remises;
+            if (famine_s < 0) { const char *e = calypso_getenv("CALYPSO_BSP_FAMINE"); famine_s = (e && *e) ? atoi(e) : 460; }
+            if (g_ts0[i].valid && g_ts0[i].fn == (uint32_t)w) n_vide = 0;
+            else if (famine_s > 0 && g_dedie_tn <= 0 && ++n_vide > (unsigned)famine_s) {
+                n_vide = 0;
+                if (++remises <= 20 || remises % 100 == 0)
+                    fprintf(stderr, "[bsp] FAMINE #%u: no burst at the frame read for %d ticks (fn %lld, newest %u): offset learnt again\n",
+                            remises, famine_s, (long long)w, g_ts0_fn_max);
+                g_ts0_offset = INT64_MIN;
+                g_bcch_verrou = 0;
+                return;
+            }
+        }
         bsp_horloge_publier((uint32_t)w, tick_fn, 1);
         /* TI firmware, offset locked by the BCCH reading: its SB window opens at the end of the
          * frame before the SCH, so an SB window armed during frame w receives SCH w+1 (otherwise
