@@ -3647,6 +3647,9 @@ static inline bool dsp_idle_fast_forward(C54xState *s, int *consumed_out)
 static struct { uint16_t de, op, vers, sp; uint8_t xde, xvers; char type; uint64_t insn; } g_sauts[SAUTS_N];
 static unsigned g_sauts_i, g_zeros_suite;
 static bool g_deraille_dit;
+/* the DSP has run into zeroed memory since the start (dsp_tester: a test fails on it) */
+bool c54x_deraille(void);
+bool c54x_deraille(void) { return g_deraille_dit; }
 
 static inline void saut_note(C54xState *s, char type, uint16_t de, uint8_t xde, uint16_t op)
 {
