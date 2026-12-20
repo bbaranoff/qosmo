@@ -147,7 +147,7 @@ The variables of the C54x core and its BSP (`CALYPSO_BSP_STREAM`, the diagnostic
 with the external DSP, set them on `c54x_exe`, not on QEMU.
 
 TI's own firmware runs too: a FreeCalypso Magnetite flash image for the C139 boots, registers and
-calls with the external DSP on TI's ROM (`interface instance N`, osmo-gtk's
+calls with the external DSP, on TI's ROM or the free one (`interface instance N`, osmo-gtk's
 `osmo-gtk-instances.sh start magnetite c139-flash.img`).
 
 ## Downlink noise injector
@@ -179,7 +179,7 @@ injector takes 6702. Log: `$LOG_DIR/bruit.log`.
 | `CalypsoL1Ops` interface | 9 callbacks, used by the gr-gsm L1 |
 | `--enable-l1-grgsm` | Working |
 | `--enable-l1-dsp` (C54x inside QEMU) | `l1-dsp/` compiles and links; the ops table is empty except `.name = "c54x"` |
-| External DSP (`CALYPSO_DSP_EXTERN`) | SCH, BCCH SI1-4, location update, SMS, TCH/F speech calls and data calls (TCH/F9.6, free ROM) end to end, A5/1; several phones on one cell; OsmocomBB's firmware and TI's (Magnetite, TI's ROM only) |
+| External DSP (`CALYPSO_DSP_EXTERN`) | SCH, BCCH SI1-4, location update, SMS, TCH/F speech calls and data calls (TCH/F9.6, free ROM) end to end, A5/1; several phones on one cell; OsmocomBB's firmware and TI's (Magnetite), on TI's ROM or the free one |
 | E88 board devices (`calypso_iota.c`, `calypso_rf3166.c`, `calypso_asm4532.c`, `calypso_xio.c`, `calypso_debug.c`, `calypso_invariants.c`, `fw_console.c`, `sercomm_gate.c`, `l1ctl_sock.c`) | Built only with `--enable-l1-dsp`; not wired: their entry point `calypso_pcb_init()` (in `l1-dsp/calypso_full_pcb.c`) is not called from `calypso_soc_realize()` |
 
 ## Known issues
