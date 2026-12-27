@@ -560,6 +560,36 @@ void calypso_bsp_dfn_observe(uint32_t tick, uint16_t dfn, uint16_t task_d)
     if (g_off_mobile != INT64_MIN) g_off_mobile += d;
     d_prec = 99; n_meme = 0;
 }
+/* THE FRAME THE OSMOCOM LAYER1 READS, FROM a_a5fn. d_fn is 0 outside a TCH (dsp_load_tch_param), so
+ * calypso_bsp_dfn_observe() is blind on the BCCH/CCCH: after the SB resync that follows a channel
+ * release the stream stayed one frame off and every block failed the Fire code. l1s_nb_cmd() writes
+ * a_a5fn (T1/T2/T3 of next_time) with EVERY normal burst task, ciphered or not: the burst of tick + 1
+ * must be that frame. A page is only read once (the words stay in the API RAM after the task).
+ * The TI L1 does not write a_a5fn. CALYPSO_BSP_CALE_A5FN=0: off. */
+void calypso_bsp_a5fn_observe(uint32_t tick, uint16_t a5fn0, uint16_t a5fn1, uint16_t task_d)
+{
+    static int on = -1; static uint32_t vu = UINT32_MAX; static unsigned n;
+    if (on < 0) { const char *e = calypso_getenv("CALYPSO_BSP_CALE_A5FN"); on = !(e && *e == '0'); }
+    if (!on || calypso_bsp_firmware_ti() || !(task_d & 0x7fff) || g_ts0_offset == INT64_MIN) return;
+    uint32_t mot = (uint32_t)a5fn1 << 16 | a5fn0;
+    if (mot == vu) return;
+    vu = mot;
+    unsigned t2 = a5fn0 & 0x1f, t3 = (a5fn0 >> 5) & 0x3f, t1 = a5fn1 & 0x7ff;
+    if (t2 > 25 || t3 > 50) return;
+    int64_t fn = 1326 * (int64_t)t1 + 51 * (int64_t)((t3 + 26 - t2 % 26 + 26) % 26) + t3;
+    int64_t w = ((int64_t)tick + 1 + g_ts0_offset) % (int64_t)BSP_FN_MAX; if (w < 0) w += BSP_FN_MAX;
+    int64_t d = fn - w;
+    if (d > BSP_FN_MAX / 2) d -= BSP_FN_MAX;
+    if (d < -(int64_t)(BSP_FN_MAX / 2)) d += BSP_FN_MAX;
+    if (d == 0 || d < -6 || d > 6) return;
+    g_ts0_offset = (g_ts0_offset + d + BSP_FN_MAX) % BSP_FN_MAX;
+    if (g_off_mobile != INT64_MIN && !g_off_rac_vu) g_off_mobile += d;   /* the RACH dating follows */
+    if (++n <= 50 || n % 100 == 0) {
+        printf("  [bsp-cale] tick=%u firmware reads fn=%lld, stream was at %lld: moved by %+d (#%u)\n",
+               tick, (long long)fn, (long long)w, (int)d, n);
+        fflush(stdout);
+    }
+}
 void calypso_bsp_off_mobile_rac(uint32_t tick, uint32_t fn42432)
 {
     int64_t ref = g_off_mobile != INT64_MIN ? g_off_mobile : (g_ts0_offset != INT64_MIN ? g_ts0_offset : 0);
@@ -1424,6 +1454,14 @@ static void bsp_ts0_service(uint32_t tick_fn)
 {
     if (!g_ts0 || !g_ts0_any) return;
     g_tick_courant = tick_fn;
+    {   /* every move of the stream against the ticks (SB, second chance, BCCH, a_a5fn) */
+        static int64_t prec = INT64_MIN; static unsigned n;
+        if (g_ts0_offset != prec) {
+            if (prec != INT64_MIN && g_ts0_offset != INT64_MIN && ++n <= 100)
+                printf("  [bsp-off] tick=%u stream offset %lld -> %lld\n", tick_fn, (long long)prec, (long long)g_ts0_offset);
+            prec = g_ts0_offset;
+        }
+    }
     /* second chance: at the next tick, the ROM's verdict decides the clock */
     if (g_sc.actif) {
         if (tick_fn == g_sc.tick + 1) {

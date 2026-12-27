@@ -35,6 +35,7 @@ int  calypso_bsp_nb_retenter(void);
 void calypso_bsp_off_mobile_a5fn(uint32_t tick, uint32_t fn);
 unsigned calypso_bsp_dedie_entrees(void);
 void calypso_bsp_dfn_observe(uint32_t tick, uint16_t dfn, uint16_t task_d);   /* mobile fn (d_fn) */
+void calypso_bsp_a5fn_observe(uint32_t tick, uint16_t a5fn0, uint16_t a5fn1, uint16_t task_d);   /* mobile fn (a_a5fn), idle included */
 /* Hot-tunable setting: NAME=value in /dev/shm/calypso_reglages (re-read when it changes), else the
  * environment variable NAME, else the default. */
 int calypso_reglage(const char *nom, int defaut);
